@@ -1086,16 +1086,10 @@ def test_proxy(url: str = "", *, timeout: float = 15.0) -> dict:
         profile = proxy_settings.get_profile(upstream=True)
         candidate = profile.proxy_url
         proxy_source = profile.proxy_source
-    result_base = {"proxy_source": proxy_source, "has_proxy": bool(candidate)}
     if not candidate:
-        return {
-            "ok": False,
-            "status": 0,
-            "latency_ms": 0,
-            "error": "no active proxy configured",
-            **result_base,
-        }
-    if not _is_valid_proxy_url(candidate):
+        proxy_source = "direct"
+    result_base = {"proxy_source": proxy_source, "has_proxy": bool(candidate)}
+    if not _is_valid_proxy_url(candidate) and candidate:
         return {
             "ok": False,
             "status": 0,
@@ -1103,7 +1097,11 @@ def test_proxy(url: str = "", *, timeout: float = 15.0) -> dict:
             "error": "invalid proxy url",
             **result_base,
         }
-    session = Session(impersonate="edge101", verify=not proxy_settings.should_skip_ssl_verify(), proxy=candidate)
+    session = Session(
+        impersonate="edge101",
+        verify=not proxy_settings.should_skip_ssl_verify(),
+        proxy=candidate or None,
+    )
     started = time.perf_counter()
     try:
         response = session.get(

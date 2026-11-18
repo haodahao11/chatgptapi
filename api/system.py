@@ -420,8 +420,6 @@ def create_router(app_version: str) -> APIRouter:
                 raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
         else:
             candidate = proxy_settings.get_profile(upstream=True).proxy_url
-        if not candidate:
-            raise HTTPException(status_code=400, detail={"error": "未检测到可用的 Windows 系统代理"})
         return {"result": await run_in_threadpool(test_proxy, candidate)}
 
     @router.get("/api/proxy/view", response_model=ProxyView)
