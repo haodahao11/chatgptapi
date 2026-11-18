@@ -1168,10 +1168,49 @@ def create_router() -> APIRouter:
     router = APIRouter()
 
     @router.get("/api/auth/users", response_model=UserKeyListView)
-    async def list_user_keys(authorization: str | None = Header(default=None)):
+    async def list_user_keys(keyword: str = "", authorization: str | None = Header(default=None)):
         require_admin(authorization)
-        items = await run_in_threadpool(auth_service.list_keys, role="user")
+        items = await run_in_threadpool(
+            auth_service.list_keys,
+            role="user",
+            keyword=keyword,
+            reveal_key=True,
+        )
         return {"items": items}
+
+    @router.get("/api/auth/users/export")
+    async def export_user_keys(
+            keyword: str = "",
+            enabled_only: bool = False,
+            authorization: str | None = Header(default=None),
+    ):
+        require_admin(authorization)
+        items = await run_in_threadpool(
+            auth_service.list_keys,
+            role="user",
+            keyword=keyword,
+            reveal_key=True,
+        )
+        from fastapi.responses import PlainTextResponse
+
+        import csv
+        import io
+
+        buffer = io.StringIO()
+        writer = csv.writer(buffer, lineterminator="\n")
+        writer.writerow(["key", "name"])
+        for item in items:
+            if enabled_only and not item.get("enabled"):
+                continue
+            value = str(item.get("key_value") or "").strip()
+            if not value:
+                continue
+            writer.writerow([value, str(item.get("name") or "")])
+        return PlainTextResponse(
+            content=buffer.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="chatgptapi-user-keys.csv"'},
+        )
 
     @router.post("/api/auth/users", response_model=UserKeyCreateResult)
     async def create_user_key(body: UserKeyCreateRequest, authorization: str | None = Header(default=None)):

@@ -38,6 +38,7 @@ function createUserKeyForm(): UserKeyForm {
 
 export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptions) {
   const userKeys = ref<UserKey[]>([])
+  const userKeyKeyword = ref('')
   const selectedIds = ref<string[]>([])
   const selectAll = ref(false)
   const userKeysLoaded = ref(false)
@@ -165,7 +166,7 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
 
   async function loadUserKeys() {
     await userKeysQuery.run(
-      () => userKeysApi.list(),
+      () => userKeysApi.list(userKeyKeyword.value),
       {
         apply: (response) => {
           userKeys.value = Array.isArray(response.items) ? response.items : []
@@ -331,6 +332,25 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
     }
   }
 
+  async function exportUserKeys(enabledOnly: boolean = false) {
+    userKeyBusy.value = 'export'
+    try {
+      const csv = await userKeysApi.export(userKeyKeyword.value, enabledOnly)
+      const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'chatgptapi-user-keys.csv'
+      link.click()
+      URL.revokeObjectURL(url)
+      toast.success('用户密钥已导出')
+    } catch (error) {
+      toast.error(errorMessage(error, '导出用户密钥失败'))
+    } finally {
+      userKeyBusy.value = ''
+    }
+  }
+
   function toggleSelectAll() {
     selectAll.value = !selectAll.value
     selectedIds.value = selectAll.value ? userKeys.value.map(item => item.id) : []
@@ -351,6 +371,7 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
 
   return {
     userKeys,
+    userKeyKeyword,
     selectedIds,
     selectAll,
     selectedKeys,
@@ -379,6 +400,7 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
     deleteSelectedUserKeys,
     toggleSelectAll,
     toggleSelectItem,
+    exportUserKeys,
     invalidate,
   }
 }

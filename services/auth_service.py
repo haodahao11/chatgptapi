@@ -10,6 +10,7 @@ from time import monotonic
 from typing import Literal
 
 from services.config import config
+from services.key_cipher import decrypt_key, encrypt_key
 from services.storage.base import (
     StorageBackend,
     StorageMutation,
@@ -68,6 +69,7 @@ class AuthService:
         key_hash = self._clean(raw.get("key_hash"))
         if not key_hash:
             return None
+        key_encrypted = self._clean(raw.get("key_encrypted")) or None
         item_id = self._clean(raw.get("id"))
         if not item_id:
             return None
@@ -79,6 +81,7 @@ class AuthService:
             "name": name,
             "role": role,
             "key_hash": key_hash,
+            "key_encrypted": key_encrypted,
             "enabled": bool(raw.get("enabled", True)),
             "allow_chat": bool(raw.get("allow_chat", True)),
             "allow_image": bool(raw.get("allow_image", True)),
@@ -204,8 +207,8 @@ class AuthService:
         return None
 
     @staticmethod
-    def _public_item(item: dict[str, object]) -> dict[str, object]:
-        return {
+    def _public_item(item: dict[str, object], *, reveal_key: bool = False) -> dict[str, object]:
+        result: dict[str, object] = {
             "id": item.get("id"),
             "name": item.get("name"),
             "role": item.get("role"),
@@ -220,12 +223,36 @@ class AuthService:
             "created_at": item.get("created_at"),
             "last_used_at": item.get("last_used_at"),
         }
+        if reveal_key:
+            encrypted = AuthService._clean(item.get("key_encrypted"))
+            if encrypted:
+                try:
+                    result["key_value"] = decrypt_key(encrypted)
+                except Exception:
+                    result["key_value"] = ""
+            else:
+                result["key_value"] = ""
+        return result
 
-    def list_keys(self, role: AuthRole | None = None) -> list[dict[str, object]]:
+    def list_keys(self, role: AuthRole | None = None, *, keyword: str = "", reveal_key: bool = False) -> list[dict[str, object]]:
+        query = self._clean(keyword).lower()
         with self._lock:
             self._reload_locked(suppress_errors=True)
             items = [item for item in self._items if role is None or item.get("role") == role]
-            return [self._public_item(item) for item in items]
+            if query:
+                matched = []
+                for item in items:
+                    fields = [item.get("name"), item.get("id"), item.get("key_hash")]
+                    encrypted = self._clean(item.get("key_encrypted"))
+                    if encrypted:
+                        try:
+                            fields.append(decrypt_key(encrypted))
+                        except Exception:
+                            pass
+                    if any(query in self._clean(field).lower() for field in fields):
+                        matched.append(item)
+                items = matched
+            return [self._public_item(item, reveal_key=reveal_key) for item in items]
 
     def _has_key_hash_locked(self, key_hash: str, *, exclude_id: str = "") -> bool:
         for item in self._items:
@@ -314,6 +341,7 @@ class AuthService:
             "name": display_name,
             "role": "user",
             "key_hash": key_hash,
+            "key_encrypted": encrypt_key(raw_key),
             "enabled": True,
             "allow_chat": bool(allow_chat),
             "allow_image": bool(allow_image),
@@ -390,7 +418,9 @@ class AuthService:
         if "enabled" in updates and updates.get("enabled") is not None:
             next_item["enabled"] = bool(updates.get("enabled"))
         if "key" in updates and updates.get("key") is not None:
-            next_item["key_hash"] = self._build_key_hash_locked(str(updates.get("key") or ""), exclude_id=exclude_id)
+            next_key = str(updates.get("key") or "").strip()
+            next_item["key_hash"] = self._build_key_hash_locked(next_key, exclude_id=exclude_id)
+            next_item["key_encrypted"] = encrypt_key(next_key)
         for field in ("allow_chat", "allow_image"):
             if field in updates and updates.get(field) is not None:
                 next_item[field] = bool(updates.get(field))

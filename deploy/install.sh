@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_OWNER="${REPO_OWNER:-haodahao11}"
-REPO_NAME="${REPO_NAME:-chatgptapi}"
+REPO_OWNER="${REPO_OWNER:-yukkcat}"
+REPO_NAME="${REPO_NAME:-chatgpt2api}"
 BRANCH="${BRANCH:-main}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/chatgpt2api}"
 PORT="${CHATGPT2API_PORT:-${PORT:-3000}}"
@@ -18,6 +18,7 @@ POSTGRES_USER="${POSTGRES_USER_INPUT:-chatgpt2api}"
 POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-}"
 INSTALL_LANG="${INSTALL_LANG:-}"
 CHATGPT2API_IMAGE="${CHATGPT2API_IMAGE:-}"
+CHATGPT2API_KEY_ENCRYPTION_SECRET="${CHATGPT2API_KEY_ENCRYPTION_SECRET:-}"
 
 UI_DEV="/dev/tty"
 if [[ ! -r "${UI_DEV}" ]]; then
@@ -29,7 +30,7 @@ usage() {
   printf '%s\n' "$(text usage_usage)"
   cat <<'EOF'
   bash deploy/install.sh
-  curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/install.sh | sudo bash
+  curl -fsSL https://raw.githubusercontent.com/yukkcat/chatgpt2api/main/deploy/install.sh | sudo bash
 EOF
 
   printf '\n%s\n' "$(text usage_env)"
@@ -44,7 +45,7 @@ EOF
   DATABASE_URL=postgresql://...
   POSTGRES_PASSWORD=generated-automatically
   INSTALL_LANG=zh|en
-  CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:latest
+  CHATGPT2API_IMAGE=ghcr.io/yukkcat/chatgpt2api:latest
 EOF
 
   printf '\n%s\n' "$(text usage_flags)"
@@ -58,8 +59,8 @@ EOF
   --database sqlite|postgres-local|postgres-url
   --database-url postgresql://...
   --postgres-password your-postgres-password
-  --repo-owner haodahao11
-  --repo-name chatgptapi
+  --repo-owner yukkcat
+  --repo-name chatgpt2api
   -h, --help
 EOF
 }
@@ -613,6 +614,7 @@ CHATGPT2API_AUTH_KEY=${AUTH_KEY}
 CHATGPT2API_PORT=${PORT}
 CHATGPT2API_THREAD_TOKENS=${THREAD_TOKENS}
 CHATGPT2API_IMAGE=$(default_image)
+CHATGPT2API_KEY_ENCRYPTION_SECRET=${CHATGPT2API_KEY_ENCRYPTION_SECRET}
 CHATGPT2API_BASE_URL=
 
 DATABASE_MODE=${DATABASE_MODE}
@@ -701,6 +703,10 @@ main() {
     AUTH_KEY="$(generate_auth_key)"
   fi
   AUTH_KEY="$(prompt_input "$(text prompt_auth)" "${AUTH_KEY}")"
+
+  if [[ -z "${CHATGPT2API_KEY_ENCRYPTION_SECRET}" ]]; then
+    CHATGPT2API_KEY_ENCRYPTION_SECRET="$(generate_auth_key)$(generate_auth_key)"
+  fi
 
   validate_inputs
   if [[ "${MODE}" == "docker" ]]; then

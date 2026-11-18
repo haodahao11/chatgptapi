@@ -137,6 +137,7 @@
 
       <SettingsUserKeysPanel
         v-else-if="activeSettingsTab === 'keys'"
+        :keyword="userKeyKeyword"
         :user-keys="userKeys"
         :selected-ids="userKeySelectedIds"
         :select-all="userKeySelectAll"
@@ -146,6 +147,8 @@
         :user-key-busy="userKeyBusy"
         :new-user-keys="newUserKeys"
         @load="loadUserKeys"
+        @update:keyword="value => userKeyKeyword = value"
+        @export="exportUserKeys()"
         @create="openUserKeyCreateModal"
         @copy="copyUserKey"
         @edit="openUserKeyEditModal"
@@ -487,6 +490,7 @@ const userKeysRuntime = useSettingsUserKeysRuntime({
   requestKey: USER_KEYS_REQUEST_KEY,
 })
 const userKeys = userKeysRuntime.userKeys
+const userKeyKeyword = userKeysRuntime.userKeyKeyword
 const userKeySelectedIds = userKeysRuntime.selectedIds
 const userKeySelectAll = userKeysRuntime.selectAll
 const userKeyTotalChatRemaining = userKeysRuntime.totalChatRemaining
@@ -513,6 +517,7 @@ const deleteUserKey = userKeysRuntime.deleteUserKey
 const deleteSelectedUserKeys = userKeysRuntime.deleteSelectedUserKeys
 const toggleUserKeySelect = userKeysRuntime.toggleSelectItem
 const toggleUserKeySelectAll = userKeysRuntime.toggleSelectAll
+const exportUserKeys = userKeysRuntime.exportUserKeys
 
 const sensitiveWordsText = computed({
   get: () => (localSettings.value?.sensitive_words || []).join('\n'),

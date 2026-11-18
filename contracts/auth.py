@@ -88,6 +88,7 @@ class UserKeyView(_StrictModel):
     chat_used: int = 0
     image_used: int = 0
     concurrency_limit: int = 0
+    key_value: str | None = None
     created_at: str | None = None
     last_used_at: str | None = None
 

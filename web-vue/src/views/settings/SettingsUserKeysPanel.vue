@@ -11,6 +11,20 @@
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
+        <Input
+          :model-value="keyword"
+          block
+          placeholder="搜索名称 / ID / key"
+          class="w-48"
+          @update:model-value="value => $emit('update:keyword', String(value))"
+          @keyup.enter="$emit('load')"
+        />
+        <Button size="sm" variant="outline" :disabled="userKeysLoading" @click="$emit('load')">
+          搜索
+        </Button>
+        <Button size="sm" variant="outline" :disabled="userKeyBusy === 'export'" @click="$emit('export')">
+          导出 CSV
+        </Button>
         <Button size="sm" variant="outline" :disabled="userKeysLoading" @click="$emit('load')">
           {{ userKeysLoading ? '刷新中...' : '刷新密钥' }}
         </Button>
@@ -89,6 +103,13 @@
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-2">
+          <Button
+            v-if="item.key_value"
+            size="xs"
+            variant="outline"
+            :disabled="userKeyBusy === item.id"
+            @click="$emit('copy', item.key_value)"
+          >复制 Key</Button>
           <Button size="xs" variant="outline" :disabled="userKeyBusy === item.id" @click="$emit('edit', item)">编辑</Button>
           <Button size="xs" variant="outline" :disabled="userKeyBusy === item.id" @click="$emit('toggle', item)">
             {{ item.enabled ? '禁用' : '启用' }}
@@ -101,7 +122,7 @@
 </template>
 
 <script setup lang="ts">
-import { Button, Checkbox } from 'nanocat-ui'
+import { Button, Checkbox, Input } from 'nanocat-ui'
 import type { UserKey } from '@/api/userKeys'
 import PageLoadingState from '@/components/ai/PageLoadingState.vue'
 import StateBadge from '@/components/ai/StateBadge.vue'
@@ -109,6 +130,7 @@ import StateBlock from '@/components/ai/StateBlock.vue'
 import { formatDateTime } from '@/views/settings/settingsView'
 
 defineProps<{
+  keyword: string
   userKeys: UserKey[]
   selectedIds: string[]
   selectAll: boolean
@@ -121,6 +143,8 @@ defineProps<{
 
 defineEmits<{
   load: []
+  'update:keyword': [value: string]
+  export: []
   create: []
   copy: [value: string]
   edit: [item: UserKey]

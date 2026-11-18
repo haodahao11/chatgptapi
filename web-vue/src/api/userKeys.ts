@@ -12,6 +12,7 @@ export interface UserKey {
   chat_used: number
   image_used: number
   concurrency_limit: number
+  key_value?: string | null
   created_at?: string | null
   last_used_at?: string | null
 }
@@ -66,7 +67,14 @@ export interface UserKeyBatchResult {
 }
 
 export const userKeysApi = {
-  list: () => apiClient.get<never, UserKeysResponse>('/api/auth/users'),
+  list: (keyword: string = '') =>
+    apiClient.get<never, UserKeysResponse>('/api/auth/users', { params: { keyword } }),
+
+  export: (keyword: string = '', enabledOnly: boolean = false) =>
+    apiClient.get<never, string>('/api/auth/users/export', {
+      params: { keyword, enabled_only: enabledOnly },
+      responseType: 'text',
+    }),
 
   create: (payload: UserKeyCreatePayload) =>
     apiClient.post<UserKeyCreatePayload, UserKeyCreateResponse>('/api/auth/users', payload),
