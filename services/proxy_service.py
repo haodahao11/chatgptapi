@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 from dataclasses import dataclass, field, replace
 import json
 import random
@@ -59,7 +61,12 @@ def normalize_proxy_url(url: str) -> str:
 
 
 def read_system_proxy_url() -> str:
-    """读取操作系统当前代理；Windows 下由 urllib 读取 Internet Settings。"""
+    """读取操作系统当前代理；默认禁用，避免服务器/容器继承宿主机代理导致上游 403。
+
+    仅在显式设置 CHATGPT2API_ALLOW_SYSTEM_PROXY=1 时读取。
+    """
+    if os.getenv("CHATGPT2API_ALLOW_SYSTEM_PROXY", "").strip().lower() not in {"1", "true", "yes", "on"}:
+        return ""
     try:
         proxies = urllib_request.getproxies()
     except Exception:
