@@ -38,6 +38,7 @@ export interface ProxyRuntimeStatus {
   enabled: boolean
   mode?: 'direct' | 'system' | 'configured'
   configured_proxy_url?: string
+  mode_error?: string
   proxy_source?: string
   has_proxy: boolean
   skip_ssl_verify?: boolean

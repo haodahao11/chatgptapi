@@ -88,6 +88,7 @@ DEFAULT_PROXY_RUNTIME_USER_AGENT = (
 
 DEFAULT_PROXY_RUNTIME = {
     "mode": "direct",
+    "allow_system_proxy": False,
     "configured_proxy_url": "",
     "enabled": False,
     "resource_proxy_url": "",
@@ -375,6 +376,10 @@ def _normalize_proxy_runtime_settings(value: object) -> dict[str, object]:
     normalized.update({
         "enabled": _normalize_bool(source.get("enabled"), bool(DEFAULT_PROXY_RUNTIME["enabled"])),
         "mode": proxy_mode,
+        "allow_system_proxy": _normalize_bool(
+            source.get("allow_system_proxy"),
+            bool(DEFAULT_PROXY_RUNTIME["allow_system_proxy"]),
+        ),
         "configured_proxy_url": str(source.get("configured_proxy_url") or "").strip(),
         "resource_proxy_url": str(source.get("resource_proxy_url") or "").strip(),
         "skip_ssl_verify": _normalize_bool(

@@ -36,6 +36,11 @@
             </Button>
           </div>
 
+          <label v-if="mode === 'system'" class="mt-4 flex items-center gap-2 text-xs">
+            <Checkbox :model-value="allowSystemProxy" @update:model-value="value => allowSystemProxy = Boolean(value)" />
+            允许读取系统代理设置
+          </label>
+
           <label v-if="mode === 'configured'" class="mt-4 block text-xs">
             <span class="ui-field-label">全局代理地址</span>
             <Input
@@ -52,6 +57,7 @@
           <div class="mt-4 rounded-lg border border-border bg-muted/20 px-3 py-3 text-xs leading-6 text-muted-foreground">
             系统代理会读取服务器/容器的 http_proxy、https_proxy 或 Windows 系统设置；默认不读取，避免误用宿主机代理。
           </div>
+          <p v-if="status?.mode_error" class="mt-3 break-all text-xs text-amber-600">{{ status.mode_error }}</p>
           <p v-if="error" class="mt-3 break-all text-xs text-rose-600">{{ error }}</p>
         </FormSection>
 
@@ -81,7 +87,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Button, Input } from 'nanocat-ui'
+import { Button, Checkbox, Input } from 'nanocat-ui'
 
 import FormSection from '@/components/ai/FormSection.vue'
 import PagePanel from '@/components/ai/PagePanel.vue'
@@ -108,7 +114,8 @@ const status = ref<ProxyRuntimeStatus | null>(null)
 const testResult = ref<ProxyTestResult | null>(null)
 const mode = ref<ProxyMode>('direct')
 const configuredProxyUrl = ref('')
-const baseline = ref({ mode: 'direct' as ProxyMode, configuredProxyUrl: '' })
+const allowSystemProxy = ref(false)
+const baseline = ref({ mode: 'direct' as ProxyMode, configuredProxyUrl: '', allowSystemProxy: false })
 
 const modeOptions: Array<{ value: ProxyMode; label: string }> = [
   { value: 'direct', label: '直连' },
@@ -122,7 +129,9 @@ const localAddress = computed(() => {
 })
 
 const dirty = computed(() =>
-  mode.value !== baseline.value.mode || configuredProxyUrl.value !== baseline.value.configuredProxyUrl,
+  mode.value !== baseline.value.mode
+  || configuredProxyUrl.value !== baseline.value.configuredProxyUrl
+  || allowSystemProxy.value !== baseline.value.allowSystemProxy,
 )
 
 const statusLabel = computed(() => {
@@ -171,7 +180,8 @@ async function loadSettings() {
   const nextMode = (runtime?.mode || 'direct') as ProxyMode
   mode.value = nextMode
   configuredProxyUrl.value = runtime?.configured_proxy_url || ''
-  baseline.value = { mode: nextMode, configuredProxyUrl: configuredProxyUrl.value }
+  allowSystemProxy.value = Boolean(runtime?.allow_system_proxy || nextMode === 'system')
+  baseline.value = { mode: nextMode, configuredProxyUrl: configuredProxyUrl.value, allowSystemProxy: allowSystemProxy.value }
 }
 
 async function loadAll() {
@@ -187,10 +197,11 @@ async function saveMode() {
     await settingsStore.updateSettingsPatch({
       proxy_runtime: {
         mode: mode.value,
+        allow_system_proxy: allowSystemProxy.value || mode.value === 'system',
         configured_proxy_url: configuredProxyUrl.value,
       },
     })
-    baseline.value = { mode: mode.value, configuredProxyUrl: configuredProxyUrl.value }
+    baseline.value = { mode: mode.value, configuredProxyUrl: configuredProxyUrl.value, allowSystemProxy: allowSystemProxy.value || mode.value === 'system' }
     await loadStatus()
   } catch (caught) {
     error.value = errorMessage(caught, '保存代理设置失败')
@@ -201,6 +212,12 @@ async function saveMode() {
 
 async function testProxy() {
   if (testing.value) return
+  if (status.value?.mode_error) {
+    error.value = status.value.mode_error
+    testResult.value = null
+    await loadStatus()
+    return
+  }
   testing.value = true
   error.value = ''
   try {

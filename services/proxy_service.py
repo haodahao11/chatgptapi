@@ -65,12 +65,13 @@ def read_configured_global_proxy_url() -> str:
     return normalize_proxy_url(os.getenv("CHATGPT2API_PROXY_URL", "").strip())
 
 
-def read_system_proxy_url() -> str:
+def read_system_proxy_url(*, force: bool = False) -> str:
     """读取操作系统当前代理；默认禁用，避免服务器/容器继承宿主机代理导致上游 403。
 
-    仅在显式设置 CHATGPT2API_ALLOW_SYSTEM_PROXY=1 时读取。
+    管理页选择系统代理模式，或显式设置 CHATGPT2API_ALLOW_SYSTEM_PROXY=1 时读取。
     """
-    if os.getenv("CHATGPT2API_ALLOW_SYSTEM_PROXY", "").strip().lower() not in {"1", "true", "yes", "on"}:
+    env_allowed = os.getenv("CHATGPT2API_ALLOW_SYSTEM_PROXY", "").strip().lower() in {"1", "true", "yes", "on"}
+    if not force and not env_allowed:
         return ""
     try:
         proxies = urllib_request.getproxies()
@@ -80,6 +81,25 @@ def read_system_proxy_url() -> str:
         candidate = str(proxies.get(scheme) or "").strip()
         if candidate:
             return normalize_proxy_url(candidate)
+    # Windows 兜底：urllib.getproxies() 在部分配置下读不到 Internet Settings。
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        ) as key:
+            try:
+                enabled, _ = winreg.QueryValueEx(key, "ProxyEnable")
+            except OSError:
+                enabled = 0
+            if int(enabled) == 1:
+                server, _ = winreg.QueryValueEx(key, "ProxyServer")
+                candidate = str(server or "").strip().split(";")[0]
+                if candidate:
+                    return normalize_proxy_url(candidate)
+    except Exception:
+        pass
     return ""
 
 
@@ -383,7 +403,7 @@ class ProxySettingsStore:
                     egress_key = _egress_key_for_proxy(configured_proxy)
                     egress_label = "全局代理"
             elif proxy_mode == "system":
-                system_proxy = read_system_proxy_url()
+                system_proxy = read_system_proxy_url(force=True)
                 if system_proxy:
                     selected_proxy = system_proxy
                     source = "system"
@@ -599,10 +619,20 @@ class ProxySettingsStore:
             cached_hosts = [host for _proxy, host in self._clearance_cache]
             cached_count = len(self._clearance_cache)
         runtime = self._get_runtime_settings()
+        mode = str(runtime.get("mode") or "direct").strip().lower()
+        mode_error = ""
+        if mode == "system" and not read_system_proxy_url(force=True):
+            mode_error = "当前环境未检测到可用的系统代理，请开启系统代理或改用代理 IP 模式。"
+        elif mode == "configured" and not (
+            _clean(runtime.get("configured_proxy_url")) or read_configured_global_proxy_url()
+        ):
+            mode_error = "未填写全局代理地址，请填写代理 IP 或改用直连模式。"
         return {
             "enabled": profile.runtime_enabled,
             "mode": str(runtime.get("mode") or "direct").strip().lower(),
+            "allow_system_proxy": bool(runtime.get("allow_system_proxy")),
             "configured_proxy_url": str(runtime.get("configured_proxy_url") or "").strip(),
+            "mode_error": mode_error,
             "egress_mode": profile.egress_mode,
             "proxy_source": profile.proxy_source,
             "egress_key": profile.egress_key,
