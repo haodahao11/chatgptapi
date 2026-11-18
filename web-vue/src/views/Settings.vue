@@ -138,15 +138,25 @@
       <SettingsUserKeysPanel
         v-else-if="activeSettingsTab === 'keys'"
         :user-keys="userKeys"
+        :selected-ids="userKeySelectedIds"
+        :select-all="userKeySelectAll"
+        :total-chat-remaining="userKeyTotalChatRemaining"
+        :total-image-remaining="userKeyTotalImageRemaining"
         :user-keys-loading="userKeysLoading"
         :user-key-busy="userKeyBusy"
-        :new-user-key="newUserKey"
+        :new-user-keys="newUserKeys"
         @load="loadUserKeys"
         @create="openUserKeyCreateModal"
         @copy="copyUserKey"
         @edit="openUserKeyEditModal"
         @toggle="toggleUserKey"
         @delete="deleteUserKey"
+        @toggle-select="toggleUserKeySelect"
+        @toggle-select-all="toggleUserKeySelectAll"
+        @batch-enable="setUserKeysEnabled(true)"
+        @batch-disable="setUserKeysEnabled(false)"
+        @batch-edit="openUserKeyBatchEditModal"
+        @batch-delete="deleteSelectedUserKeys"
       />
 
       <SettingsExternalSourcesPanel
@@ -200,6 +210,7 @@
       @close="closeUserKeyModal"
       @create="createUserKey"
       @update="updateUserKey"
+      @batch-update="batchUpdateUserKeys"
     />
 
     <SettingsExternalSourceModals
@@ -476,22 +487,32 @@ const userKeysRuntime = useSettingsUserKeysRuntime({
   requestKey: USER_KEYS_REQUEST_KEY,
 })
 const userKeys = userKeysRuntime.userKeys
+const userKeySelectedIds = userKeysRuntime.selectedIds
+const userKeySelectAll = userKeysRuntime.selectAll
+const userKeyTotalChatRemaining = userKeysRuntime.totalChatRemaining
+const userKeyTotalImageRemaining = userKeysRuntime.totalImageRemaining
 const userKeysLoaded = userKeysRuntime.userKeysLoaded
 const userKeysLoading = userKeysRuntime.userKeysLoading
 const userKeyBusy = userKeysRuntime.userKeyBusy
 const userKeyModal = userKeysRuntime.userKeyModal
 const editingUserKey = userKeysRuntime.editingUserKey
-const newUserKey = userKeysRuntime.newUserKey
+const newUserKeys = userKeysRuntime.newUserKeys
 const userKeyForm = userKeysRuntime.userKeyForm
 const copyUserKey = userKeysRuntime.copyUserKey
 const openUserKeyCreateModal = userKeysRuntime.openUserKeyCreateModal
 const openUserKeyEditModal = userKeysRuntime.openUserKeyEditModal
+const openUserKeyBatchEditModal = userKeysRuntime.openBatchEditModal
 const closeUserKeyModal = userKeysRuntime.closeUserKeyModal
 const loadUserKeys = userKeysRuntime.loadUserKeys
 const createUserKey = userKeysRuntime.createUserKey
 const updateUserKey = userKeysRuntime.updateUserKey
+const batchUpdateUserKeys = userKeysRuntime.batchUpdateUserKeys
 const toggleUserKey = userKeysRuntime.toggleUserKey
+const setUserKeysEnabled = userKeysRuntime.setSelectedEnabled
 const deleteUserKey = userKeysRuntime.deleteUserKey
+const deleteSelectedUserKeys = userKeysRuntime.deleteSelectedUserKeys
+const toggleUserKeySelect = userKeysRuntime.toggleSelectItem
+const toggleUserKeySelectAll = userKeysRuntime.toggleSelectAll
 
 const sensitiveWordsText = computed({
   get: () => (localSettings.value?.sensitive_words || []).join('\n'),

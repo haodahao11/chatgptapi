@@ -5,6 +5,13 @@ export interface UserKey {
   name: string
   role: 'user' | 'admin'
   enabled: boolean
+  allow_chat: boolean
+  allow_image: boolean
+  chat_limit: number
+  image_limit: number
+  chat_used: number
+  image_used: number
+  concurrency_limit: number
   created_at?: string | null
   last_used_at?: string | null
 }
@@ -13,15 +20,25 @@ export interface UserKeysResponse {
   items: UserKey[]
 }
 
+export interface UserKeyCreatePayload {
+  name: string
+  count: number
+}
+
 export interface UserKeyCreateResponse {
-  item: UserKey
-  raw_key: string
+  items: UserKey[]
+  raw_keys: string[]
 }
 
 export interface UserKeyUpdatePayload {
   name?: string
   enabled?: boolean
   key?: string
+  allow_chat?: boolean
+  allow_image?: boolean
+  chat_limit?: number
+  image_limit?: number
+  concurrency_limit?: number
 }
 
 export interface UserKeyUpdateResponse {
@@ -29,18 +46,40 @@ export interface UserKeyUpdateResponse {
 }
 
 export interface UserKeyDeleteResponse {
-  deleted_id: string
+  deleted_ids: string[]
+}
+
+export interface UserKeyBatchUpdatePayload {
+  ids: string[]
+  all: boolean
+  updates: UserKeyUpdatePayload
+}
+
+export interface UserKeyBatchDeletePayload {
+  ids: string[]
+  all: boolean
+}
+
+export interface UserKeyBatchResult {
+  items: UserKey[]
+  deleted_ids: string[]
 }
 
 export const userKeysApi = {
   list: () => apiClient.get<never, UserKeysResponse>('/api/auth/users'),
 
-  create: (name: string) =>
-    apiClient.post<{ name: string }, UserKeyCreateResponse>('/api/auth/users', { name }),
+  create: (payload: UserKeyCreatePayload) =>
+    apiClient.post<UserKeyCreatePayload, UserKeyCreateResponse>('/api/auth/users', payload),
 
   update: (keyId: string, updates: UserKeyUpdatePayload) =>
     apiClient.post<UserKeyUpdatePayload, UserKeyUpdateResponse>(`/api/auth/users/${keyId}`, updates),
 
   delete: (keyId: string) =>
     apiClient.delete<never, UserKeyDeleteResponse>(`/api/auth/users/${keyId}`),
+
+  batchUpdate: (payload: UserKeyBatchUpdatePayload) =>
+    apiClient.post<UserKeyBatchUpdatePayload, UserKeyBatchResult>('/api/auth/users/batch-update', payload),
+
+  batchDelete: (payload: UserKeyBatchDeletePayload) =>
+    apiClient.post<UserKeyBatchDeletePayload, UserKeyBatchResult>('/api/auth/users/batch-delete', payload),
 }

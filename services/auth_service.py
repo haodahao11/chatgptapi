@@ -15,6 +15,7 @@ from services.storage.base import (
     StorageMutation,
     StorageRevisionConflictError,
 )
+from services.storage.user_key_concurrency_repository import UserKeyConcurrencyRepository
 
 AuthRole = Literal["admin", "user"]
 _CAS_ATTEMPTS = 4
@@ -38,6 +39,7 @@ class AuthService:
         self._items: list[dict[str, object]] = []
         self._revision: str | None = None
         self._last_used_flush_at: dict[str, datetime] = {}
+        self._concurrency_repository = UserKeyConcurrencyRepository(getattr(self.storage, "database_url", None))
         self._last_snapshot_refresh_attempt_at = 0.0
         self._last_snapshot_refresh_success_at = 0.0
         self._reload_locked(suppress_errors=True)
@@ -45,6 +47,13 @@ class AuthService:
     @staticmethod
     def _clean(value: object) -> str:
         return str(value or "").strip()
+
+    @staticmethod
+    def _nonnegative_int(value: object) -> int:
+        try:
+            return max(0, int(value or 0))
+        except (TypeError, ValueError):
+            return 0
 
     @staticmethod
     def _default_name(role: object) -> str:
@@ -71,6 +80,13 @@ class AuthService:
             "role": role,
             "key_hash": key_hash,
             "enabled": bool(raw.get("enabled", True)),
+            "allow_chat": bool(raw.get("allow_chat", True)),
+            "allow_image": bool(raw.get("allow_image", True)),
+            "chat_limit": self._nonnegative_int(raw.get("chat_limit", 0)),
+            "image_limit": self._nonnegative_int(raw.get("image_limit", 0)),
+            "chat_used": self._nonnegative_int(raw.get("chat_used", 0)),
+            "image_used": self._nonnegative_int(raw.get("image_used", 0)),
+            "concurrency_limit": self._nonnegative_int(raw.get("concurrency_limit", 0)),
             "created_at": created_at,
             "last_used_at": last_used_at,
         }
@@ -194,6 +210,14 @@ class AuthService:
             "name": item.get("name"),
             "role": item.get("role"),
             "enabled": bool(item.get("enabled", True)),
+            "allow_chat": bool(item.get("allow_chat", True)),
+            "allow_image": bool(item.get("allow_image", True)),
+            "chat_limit": AuthService._nonnegative_int(item.get("chat_limit", 0)),
+            "image_limit": AuthService._nonnegative_int(item.get("image_limit", 0)),
+            "chat_used": AuthService._nonnegative_int(item.get("chat_used", 0)),
+            "image_used": AuthService._nonnegative_int(item.get("image_used", 0)),
+            "concurrency_limit": AuthService._nonnegative_int(item.get("concurrency_limit", 0)),
+            "is_admin": str(item.get("role") or "") == "admin",
             "created_at": item.get("created_at"),
             "last_used_at": item.get("last_used_at"),
         }
@@ -259,36 +283,88 @@ class AuthService:
             raise ValueError("这个名称已经在使用中了，换一个更容易区分的名称吧")
         return candidate
 
-    def create_key(self, *, role: AuthRole, name: str = "") -> tuple[dict[str, object], str]:
+    def _build_user_item_locked(
+        self,
+        *,
+        name: str = "",
+        allow_chat: bool = True,
+        allow_image: bool = True,
+        chat_limit: int = 0,
+        image_limit: int = 0,
+        concurrency_limit: int = 0,
+    ) -> tuple[dict[str, object], str]:
+        normalized_name = self._build_name_locked(name, role="user")
+        while True:
+            raw_key = f"sk-{secrets.token_urlsafe(24)}"
+            try:
+                key_hash = self._build_key_hash_locked(raw_key)
+                break
+            except ValueError:
+                continue
+        existing_ids = {self._clean(item.get("id")) for item in self._items}
+        while True:
+            item_id = uuid.uuid4().hex[:12]
+            if item_id not in existing_ids:
+                break
+        if normalized_name == self._default_name("user"):
+            display_name = raw_key[:12] + "..."
+        else:
+            display_name = normalized_name
+        item = {
+            "id": item_id,
+            "name": display_name,
+            "role": "user",
+            "key_hash": key_hash,
+            "enabled": True,
+            "allow_chat": bool(allow_chat),
+            "allow_image": bool(allow_image),
+            "chat_limit": max(0, int(chat_limit)),
+            "image_limit": max(0, int(image_limit)),
+            "chat_used": 0,
+            "image_used": 0,
+            "concurrency_limit": max(0, int(concurrency_limit)),
+            "created_at": _now_iso(),
+            "last_used_at": None,
+        }
+        return item, raw_key
+
+    def create_keys(
+        self,
+        *,
+        role: AuthRole,
+        name: str = "",
+        count: int = 1,
+        allow_chat: bool = True,
+        allow_image: bool = True,
+        chat_limit: int = 0,
+        image_limit: int = 0,
+        concurrency_limit: int = 0,
+    ) -> tuple[list[dict[str, object]], list[str]]:
+        if role != "user":
+            raise ValueError("批量创建仅支持普通用户密钥")
+        total = max(1, min(int(count or 1), 100))
         with self._lock:
             for attempt in range(_CAS_ATTEMPTS):
                 self._reload_locked()
-                normalized_name = self._build_name_locked(name, role=role)
-                while True:
-                    raw_key = f"sk-{secrets.token_urlsafe(24)}"
-                    try:
-                        key_hash = self._build_key_hash_locked(raw_key)
-                        break
-                    except ValueError:
-                        continue
-                existing_ids = {self._clean(item.get("id")) for item in self._items}
-                while True:
-                    item_id = uuid.uuid4().hex[:12]
-                    if item_id not in existing_ids:
-                        break
-                item = {
-                    "id": item_id,
-                    "name": normalized_name,
-                    "role": role,
-                    "key_hash": key_hash,
-                    "enabled": True,
-                    "created_at": _now_iso(),
-                    "last_used_at": None,
-                }
+                items: list[dict[str, object]] = []
+                raw_keys: list[str] = []
+                for index in range(total):
+                    base_name = name if name else self._default_name("user")
+                    item_name = base_name if len(base_name) > 0 and total == 1 else (f"{base_name} {index + 1}" if name else "")
+                    item, raw_key = self._build_user_item_locked(
+                        name=item_name,
+                        allow_chat=allow_chat,
+                        allow_image=allow_image,
+                        chat_limit=chat_limit,
+                        image_limit=image_limit,
+                        concurrency_limit=concurrency_limit,
+                    )
+                    items.append(item)
+                    raw_keys.append(raw_key)
                 try:
                     result = self.storage.mutate_auth_keys(
                         StorageMutation(
-                            upserts=(item,),
+                            upserts=tuple(items),
                             expected_revision=self._revision,
                         )
                     )
@@ -296,9 +372,33 @@ class AuthService:
                     if attempt + 1 >= _CAS_ATTEMPTS:
                         raise
                     continue
-                self._set_cached_item_locked(item, result.revision)
-                return self._public_item(item), raw_key
+                for item in items:
+                    self._set_cached_item_locked(item, result.revision)
+                return [self._public_item(item) for item in items], raw_keys
         raise RuntimeError("auth key mutation retry exhausted")
+
+    def create_key(self, *, role: AuthRole, name: str = "") -> tuple[dict[str, object], str]:
+        items, raw_keys = self.create_keys(role=role, name=name, count=1)
+        return items[0], raw_keys[0]
+
+    def _apply_updates_locked(self, item: dict[str, object], updates: dict[str, object], *, exclude_id: str = "") -> dict[str, object]:
+        next_item = dict(item)
+        next_role = "admin" if str(next_item.get("role") or "").strip().lower() == "admin" else "user"
+        if "name" in updates and updates.get("name") is not None:
+            next_item["name"] = self._build_name_locked(
+                str(updates.get("name") or ""), role=next_role, exclude_id=exclude_id,
+            )
+        if "enabled" in updates and updates.get("enabled") is not None:
+            next_item["enabled"] = bool(updates.get("enabled"))
+        if "key" in updates and updates.get("key") is not None:
+            next_item["key_hash"] = self._build_key_hash_locked(str(updates.get("key") or ""), exclude_id=exclude_id)
+        for field in ("allow_chat", "allow_image"):
+            if field in updates and updates.get(field) is not None:
+                next_item[field] = bool(updates.get(field))
+        for field in ("chat_limit", "image_limit", "chat_used", "image_used", "concurrency_limit"):
+            if field in updates and updates.get(field) is not None:
+                next_item[field] = self._nonnegative_int(updates.get(field))
+        return next_item
 
     def update_key(
         self,
@@ -316,24 +416,10 @@ class AuthService:
                 index = self._find_item_index_locked(normalized_id, role=role)
                 if index is None:
                     return None
-                next_item = dict(self._items[index])
-                next_role = "admin" if str(next_item.get("role") or "").strip().lower() == "admin" else "user"
-                if "name" in updates and updates.get("name") is not None:
-                    next_item["name"] = self._build_name_locked(
-                        str(updates.get("name") or ""),
-                        role=next_role,
-                        exclude_id=normalized_id,
-                    )
-                if "enabled" in updates and updates.get("enabled") is not None:
-                    next_item["enabled"] = bool(updates.get("enabled"))
-                if "key" in updates and updates.get("key") is not None:
-                    next_item["key_hash"] = self._build_key_hash_locked(str(updates.get("key") or ""), exclude_id=normalized_id)
+                next_item = self._apply_updates_locked(self._items[index], updates, exclude_id=normalized_id)
                 try:
                     result = self.storage.mutate_auth_keys(
-                        StorageMutation(
-                            upserts=(next_item,),
-                            expected_revision=self._revision,
-                        )
+                        StorageMutation(upserts=(next_item,), expected_revision=self._revision)
                     )
                 except StorageRevisionConflictError:
                     if attempt + 1 >= _CAS_ATTEMPTS:
@@ -343,30 +429,74 @@ class AuthService:
                 return self._public_item(next_item)
         return None
 
-    def delete_key(self, key_id: str, *, role: AuthRole | None = None) -> bool:
-        normalized_id = self._clean(key_id)
-        if not normalized_id:
-            return False
+    def batch_update_keys(
+        self,
+        *,
+        ids: list[str],
+        all_users: bool,
+        updates: dict[str, object],
+    ) -> list[dict[str, object]]:
+        normalized_ids = [self._clean(value) for value in ids if self._clean(value)]
         with self._lock:
             for attempt in range(_CAS_ATTEMPTS):
                 self._reload_locked()
-                if self._find_item_index_locked(normalized_id, role=role) is None:
-                    return False
+                targets = [
+                    index for index, item in enumerate(self._items)
+                    if item.get("role") == "user"
+                    and (all_users or self._clean(item.get("id")) in normalized_ids)
+                ]
+                if not targets:
+                    return []
+                next_items = [self._apply_updates_locked(self._items[index], updates, exclude_id=self._clean(self._items[index].get("id"))) for index in targets]
                 try:
                     result = self.storage.mutate_auth_keys(
-                        StorageMutation(
-                            delete_keys=(normalized_id,),
-                            expected_revision=self._revision,
-                        )
+                        StorageMutation(upserts=tuple(next_items), expected_revision=self._revision)
                     )
                 except StorageRevisionConflictError:
                     if attempt + 1 >= _CAS_ATTEMPTS:
                         raise
                     continue
-                self._delete_cached_item_locked(normalized_id, result.revision)
-                self._last_used_flush_at.pop(normalized_id, None)
-                return result.deleted > 0
-        return False
+                for item in next_items:
+                    self._set_cached_item_locked(item, result.revision)
+                return [self._public_item(item) for item in next_items]
+        return []
+
+    def delete_key(self, key_id: str, *, role: AuthRole | None = None) -> bool:
+        return bool(self.batch_delete_keys(ids=[key_id], all_users=False, role=role))
+
+    def batch_delete_keys(
+        self,
+        *,
+        ids: list[str],
+        all_users: bool,
+        role: AuthRole | None = None,
+    ) -> list[str]:
+        normalized_ids = [self._clean(value) for value in ids if self._clean(value)]
+        with self._lock:
+            for attempt in range(_CAS_ATTEMPTS):
+                self._reload_locked()
+                targets = [
+                    self._clean(item.get("id")) for item in self._items
+                    if (role is None or item.get("role") == role)
+                    and item.get("role") == "user"
+                    and (all_users or self._clean(item.get("id")) in normalized_ids)
+                ]
+                targets = [value for value in targets if value]
+                if not targets:
+                    return []
+                try:
+                    result = self.storage.mutate_auth_keys(
+                        StorageMutation(delete_keys=tuple(targets), expected_revision=self._revision)
+                    )
+                except StorageRevisionConflictError:
+                    if attempt + 1 >= _CAS_ATTEMPTS:
+                        raise
+                    continue
+                for item_id in targets:
+                    self._delete_cached_item_locked(item_id, result.revision)
+                    self._last_used_flush_at.pop(item_id, None)
+                return targets
+        return []
 
     def authenticate(self, raw_key: str) -> dict[str, object] | None:
         candidate = self._clean(raw_key)
@@ -419,6 +549,97 @@ class AuthService:
                 self._last_used_flush_at[item_id] = now
                 return self._public_item(next_item)
         return None
+
+    class AccessDenied(RuntimeError):
+        def __init__(self, code: str, message: str):
+            self.code = code
+            self.message = message
+            super().__init__(message)
+
+    @staticmethod
+    def _identity_is_admin(identity: dict[str, object]) -> bool:
+        return bool(identity.get("is_admin")) or str(identity.get("role") or "") == "admin" or str(identity.get("id") or "") == "admin"
+
+    def _find_identity_index_locked(self, identity: dict[str, object]) -> int | None:
+        item_id = self._clean(identity.get("id"))
+        if not item_id:
+            return None
+        return self._find_item_index_locked(item_id)
+
+    def check_access(self, identity: dict[str, object], kind: str) -> dict[str, object]:
+        """检查权限与剩余额度；管理员主密钥绕过。kind: chat/image。"""
+        if self._identity_is_admin(identity):
+            return identity
+        if not self._refresh_snapshot_if_due():
+            raise self.AccessDenied("auth_unavailable", "密钥状态暂不可用，请稍后重试")
+        with self._lock:
+            index = self._find_identity_index_locked(identity)
+            if index is None:
+                raise self.AccessDenied("key_invalid", "密钥无效或已失效，请重新登录")
+            item = self._items[index]
+            if not bool(item.get("enabled", True)):
+                raise self.AccessDenied("key_disabled", "密钥已禁用")
+            allow_field = "allow_chat" if kind == "chat" else "allow_image"
+            if not bool(item.get(allow_field, True)):
+                label = "对话" if kind == "chat" else "画图"
+                raise self.AccessDenied(f"{kind}_not_allowed", f"当前密钥不支持{label}")
+            limit = self._nonnegative_int(item.get(f"{kind}_limit", 0))
+            used = self._nonnegative_int(item.get(f"{kind}_used", 0))
+            if limit > 0 and used >= limit:
+                label = "对话" if kind == "chat" else "画图"
+                raise self.AccessDenied("quota_exhausted", f"{label}额度已用完")
+            return self._public_item(item)
+
+    def consume_success(self, identity: dict[str, object], kind: str, units: int = 1) -> None:
+        """按成功结果扣减额度；管理员主密钥不计数。units 为图片张数或对话次数。"""
+        if self._identity_is_admin(identity):
+            return
+        amount = max(0, int(units or 0))
+        if amount <= 0:
+            return
+        with self._lock:
+            for attempt in range(_CAS_ATTEMPTS):
+                self._reload_locked(suppress_errors=True)
+                index = self._find_identity_index_locked(identity)
+                if index is None:
+                    return
+                item = dict(self._items[index])
+                field = "chat_used" if kind == "chat" else "image_used"
+                item[field] = self._nonnegative_int(item.get(field, 0)) + amount
+                try:
+                    result = self.storage.mutate_auth_keys(
+                        StorageMutation(upserts=(item,), expected_revision=self._revision)
+                    )
+                except StorageRevisionConflictError:
+                    if attempt + 1 >= _CAS_ATTEMPTS:
+                        return
+                    continue
+                self._set_cached_item_locked(item, result.revision)
+                return
+
+    def acquire_concurrency(self, identity: dict[str, object]) -> str | None:
+        """返回并发令牌（key_id）；超限返回 None。管理员绕过。并发计数共享于 Application Database。"""
+        if self._identity_is_admin(identity):
+            return ""
+        if not self._refresh_snapshot_if_due():
+            return None
+        with self._lock:
+            index = self._find_identity_index_locked(identity)
+            if index is None:
+                return None
+            item = self._items[index]
+            limit = self._nonnegative_int(item.get("concurrency_limit", 0))
+            key_id = self._clean(item.get("id"))
+        if limit <= 0 or not key_id:
+            return ""
+        if not self._concurrency_repository.acquire(key_id, limit):
+            return None
+        return key_id
+
+    def release_concurrency(self, token: str) -> None:
+        if not token or token == "":
+            return
+        self._concurrency_repository.release(token)
 
 
 auth_service = AuthService(config.get_storage_backend())

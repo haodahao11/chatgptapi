@@ -6,7 +6,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -480,6 +480,7 @@ class LoggedCall:
     call_id: str = field(default_factory=lambda: uuid4().hex[:16])
     perf_timings: dict[str, int] = field(default_factory=dict)
     trace_metadata: dict[str, object] = field(default_factory=dict)
+    on_success: Callable[[dict[str, object]], None] | None = field(default=None, repr=False)
 
     async def run(self, handler, *args, sse: str = "openai"):
         if args and isinstance(args[0], dict):
@@ -559,6 +560,8 @@ class LoggedCall:
                 conversation_id=str(result.get("_conversation_id") or ""),
                 extra=projected_extra or None,
             )
+            if projected_status == "success" and self.on_success is not None:
+                self.on_success({"result": result})
             return _strip_internal_response_fields(result)
 
         if self.endpoint.startswith("/v1/images"):
@@ -698,6 +701,8 @@ class LoggedCall:
                     extra["image_attempts"] = image_attempts
                 self.log("流式调用结束", urls=urls, account_email=account_emails[0] if account_emails else "",
                          conversation_id=conversation_ids[0] if conversation_ids else "", extra=extra)
+                if self.on_success is not None:
+                    self.on_success({"metrics": dict(extra)})
 
     def log(self, suffix: str, result: object = None, status: str = "success", error: str = "",
             urls: list[str] | None = None, account_email: str = "", conversation_id: str = "",

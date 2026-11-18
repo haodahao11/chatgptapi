@@ -24,12 +24,21 @@ class AuthCapabilities(_StrictModel):
     studio: bool = False
 
 
+class AuthQuotaView(_StrictModel):
+    allow_chat: bool = True
+    allow_image: bool = True
+    chat_remaining: int = -1
+    image_remaining: int = -1
+    concurrency_limit: int = 0
+
+
 class AuthView(_StrictModel):
     schema_version: Literal[1] = 1
     authenticated: bool
     version: str
     subject: AuthSubject | None
     capabilities: AuthCapabilities = Field(default_factory=AuthCapabilities)
+    quota: AuthQuotaView | None = None
     home_route: AuthHomeRoute
 
     @model_validator(mode="after")
@@ -53,12 +62,18 @@ class AuthView(_StrictModel):
 
 class UserKeyCreateRequest(_StrictModel):
     name: str = ""
+    count: int = Field(default=1, ge=1, le=100)
 
 
 class UserKeyUpdateRequest(_StrictModel):
     name: str | None = None
     enabled: bool | None = None
     key: str | None = None
+    allow_chat: bool | None = None
+    allow_image: bool | None = None
+    chat_limit: int | None = Field(default=None, ge=0)
+    image_limit: int | None = Field(default=None, ge=0)
+    concurrency_limit: int | None = Field(default=None, ge=0, le=100)
 
 
 class UserKeyView(_StrictModel):
@@ -66,8 +81,33 @@ class UserKeyView(_StrictModel):
     name: str
     role: Literal["admin", "user"]
     enabled: bool
+    allow_chat: bool = True
+    allow_image: bool = True
+    chat_limit: int = 0
+    image_limit: int = 0
+    chat_used: int = 0
+    image_used: int = 0
+    concurrency_limit: int = 0
     created_at: str | None = None
     last_used_at: str | None = None
+
+    @property
+    def remaining_chat(self) -> int:
+        return max(0, self.chat_limit - self.chat_used) if self.chat_limit > 0 else -1
+
+    @property
+    def remaining_image(self) -> int:
+        return max(0, self.image_limit - self.image_used) if self.image_limit > 0 else -1
+
+    @property
+    def exhausted(self) -> bool:
+        if not self.enabled:
+            return True
+        if self.chat_limit > 0 and self.chat_used >= self.chat_limit:
+            return True
+        if self.image_limit > 0 and self.image_used >= self.image_limit:
+            return True
+        return False
 
 
 class UserKeyListView(_StrictModel):
@@ -75,8 +115,8 @@ class UserKeyListView(_StrictModel):
 
 
 class UserKeyCreateResult(_StrictModel):
-    item: UserKeyView
-    raw_key: str
+    items: list[UserKeyView]
+    raw_keys: list[str]
 
 
 class UserKeyUpdateResult(_StrictModel):
@@ -84,4 +124,20 @@ class UserKeyUpdateResult(_StrictModel):
 
 
 class UserKeyDeleteResult(_StrictModel):
-    deleted_id: str
+    deleted_ids: list[str]
+
+
+class UserKeyBatchUpdateRequest(_StrictModel):
+    ids: list[str] = Field(default_factory=list)
+    all: bool = False
+    updates: UserKeyUpdateRequest
+
+
+class UserKeyBatchDeleteRequest(_StrictModel):
+    ids: list[str] = Field(default_factory=list)
+    all: bool = False
+
+
+class UserKeyBatchResult(_StrictModel):
+    items: list[UserKeyView] = Field(default_factory=list)
+    deleted_ids: list[str] = Field(default_factory=list)

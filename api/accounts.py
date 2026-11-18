@@ -15,6 +15,9 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from contracts.auth import (
+    UserKeyBatchDeleteRequest,
+    UserKeyBatchResult,
+    UserKeyBatchUpdateRequest,
     UserKeyCreateRequest,
     UserKeyCreateResult,
     UserKeyDeleteResult,
@@ -1174,10 +1177,59 @@ def create_router() -> APIRouter:
     async def create_user_key(body: UserKeyCreateRequest, authorization: str | None = Header(default=None)):
         require_admin(authorization)
         try:
-            item, raw_key = await run_in_threadpool(auth_service.create_key, role="user", name=body.name)
+            items, raw_keys = await run_in_threadpool(
+                auth_service.create_keys,
+                role="user",
+                name=body.name,
+                count=body.count,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
-        return {"item": item, "raw_key": raw_key}
+        return {"items": items, "raw_keys": raw_keys}
+
+    @router.post("/api/auth/users/batch-update", response_model=UserKeyBatchResult)
+    async def batch_update_user_keys(body: UserKeyBatchUpdateRequest, authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        if not body.all and not body.ids:
+            raise HTTPException(status_code=400, detail={"error": "请先选择要修改的用户密钥"})
+        updates = {
+            key: value
+            for key, value in {
+                "name": body.updates.name,
+                "enabled": body.updates.enabled,
+                "key": body.updates.key,
+                "allow_chat": body.updates.allow_chat,
+                "allow_image": body.updates.allow_image,
+                "chat_limit": body.updates.chat_limit,
+                "image_limit": body.updates.image_limit,
+                "concurrency_limit": body.updates.concurrency_limit,
+            }.items()
+            if value is not None
+        }
+        if not updates:
+            raise HTTPException(status_code=400, detail={"error": "还没有检测到改动，请修改后再保存"})
+        try:
+            items = await run_in_threadpool(
+                auth_service.batch_update_keys,
+                ids=body.ids,
+                all_users=body.all,
+                updates=updates,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+        return {"items": items}
+
+    @router.post("/api/auth/users/batch-delete", response_model=UserKeyBatchResult)
+    async def batch_delete_user_keys(body: UserKeyBatchDeleteRequest, authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        if not body.all and not body.ids:
+            raise HTTPException(status_code=400, detail={"error": "请先选择要删除的用户密钥"})
+        deleted = await run_in_threadpool(
+            auth_service.batch_delete_keys,
+            ids=body.ids,
+            all_users=body.all,
+        )
+        return {"deleted_ids": deleted}
 
     @router.post("/api/auth/users/{key_id}", response_model=UserKeyUpdateResult)
     async def update_user_key(
@@ -1192,6 +1244,11 @@ def create_router() -> APIRouter:
                 "name": body.name,
                 "enabled": body.enabled,
                 "key": body.key,
+                "allow_chat": body.allow_chat,
+                "allow_image": body.allow_image,
+                "chat_limit": body.chat_limit,
+                "image_limit": body.image_limit,
+                "concurrency_limit": body.concurrency_limit,
             }.items()
             if value is not None
         }
@@ -1211,7 +1268,7 @@ def create_router() -> APIRouter:
         deleted = await run_in_threadpool(auth_service.delete_key, key_id, role="user")
         if not deleted:
             raise HTTPException(status_code=404, detail={"error": "这条用户密钥不存在，可能已经被删除"})
-        return {"deleted_id": key_id}
+        return {"deleted_ids": [key_id]}
 
     @router.get("/api/accounts")
     async def get_accounts(

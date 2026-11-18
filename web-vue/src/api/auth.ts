@@ -14,12 +14,21 @@ export interface AuthCapabilities {
   studio: boolean
 }
 
+export interface AuthQuotaView {
+  allow_chat: boolean
+  allow_image: boolean
+  chat_remaining: number
+  image_remaining: number
+  concurrency_limit: number
+}
+
 export interface AuthView {
   schema_version: 1
   authenticated: boolean
   version: string
   subject: AuthSubject | null
   capabilities: AuthCapabilities
+  quota?: AuthQuotaView | null
   home_route: '/login' | '/' | '/studio'
 }
 

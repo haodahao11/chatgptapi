@@ -4,7 +4,10 @@
       <div>
         <p class="ui-section-title">用户密钥管理</p>
         <p class="mt-1 text-xs text-muted-foreground">
-          创建给普通用户使用的调用密钥；普通用户登录后只进入对话画图页。
+          创建给普通用户使用的调用密钥；可分别控制对话/画图权限、永久额度与并发。
+        </p>
+        <p class="mt-1 text-xs text-primary">
+          额度汇总：对话 {{ totalChatRemaining }} · 画图 {{ totalImageRemaining }}
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
@@ -18,22 +21,27 @@
     </div>
 
     <div
-      v-if="newUserKey"
+      v-if="newUserKeys.length"
       class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"
     >
-      <div class="flex flex-wrap items-start justify-between gap-3">
-        <div class="min-w-0">
-          <p class="font-medium">新密钥只展示一次，请现在复制保存。</p>
-          <p class="mt-2 break-all font-mono text-xs">{{ newUserKey }}</p>
-        </div>
-        <Button
-          size="xs"
-          variant="outline"
-          root-class="shrink-0 border-emerald-200 bg-white text-emerald-700"
-          @click="$emit('copy', newUserKey)"
-        >
-          复制
-        </Button>
+      <p class="font-medium">新密钥只展示一次，请现在复制保存。</p>
+      <div v-for="(key, index) in newUserKeys" :key="index" class="mt-2 flex items-center gap-2">
+        <code class="min-w-0 flex-1 break-all font-mono text-xs">{{ key }}</code>
+        <Button size="xs" variant="outline" root-class="shrink-0" @click="$emit('copy', key)">复制</Button>
+      </div>
+    </div>
+
+    <div v-if="userKeys.length" class="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-3 py-2">
+      <label class="flex items-center gap-2 text-sm">
+        <Checkbox :model-value="selectAll" @update:model-value="$emit('toggle-select-all')" />
+        全选
+      </label>
+      <span class="text-xs text-muted-foreground">已选 {{ selectedIds.length }} 条</span>
+      <div class="ml-auto flex flex-wrap gap-2">
+        <Button size="xs" variant="outline" :disabled="userKeyBusy === 'batch'" @click="$emit('batch-enable')">批量启用</Button>
+        <Button size="xs" variant="outline" :disabled="userKeyBusy === 'batch'" @click="$emit('batch-disable')">批量禁用</Button>
+        <Button size="xs" variant="outline" :disabled="userKeyBusy === 'batch'" @click="$emit('batch-edit')">批量修改</Button>
+        <Button size="xs" variant="outline" root-class="text-rose-600" :disabled="userKeyBusy === 'batch'" @click="$emit('batch-delete')">批量删除</Button>
       </div>
     </div>
 
@@ -51,48 +59,41 @@
         v-for="item in userKeys"
         :key="item.id"
         class="flex flex-col gap-3 rounded-xl border border-border bg-card px-4 py-3 md:flex-row md:items-center md:justify-between"
+        :class="{ 'opacity-60': isExhausted(item) }"
       >
-        <div class="min-w-0">
-          <div class="flex flex-wrap items-center gap-2">
-            <p class="truncate text-sm font-medium text-foreground">{{ item.name || '普通用户' }}</p>
-            <StateBadge
-              :tone="item.enabled ? 'success' : 'muted'"
-              size="xs"
-              shape="rounded"
-            >
-              {{ item.enabled ? '已启用' : '已禁用' }}
-            </StateBadge>
+        <div class="flex min-w-0 items-start gap-3">
+          <Checkbox
+            class="mt-1 shrink-0"
+            :model-value="selectedIds.includes(item.id)"
+            @update:model-value="$emit('toggle-select', item.id)"
+          />
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <p class="truncate text-sm font-medium text-foreground">{{ item.name || item.id }}</p>
+              <StateBadge
+                :tone="stateTone(item)"
+                size="xs"
+                shape="rounded"
+              >
+                {{ stateLabel(item) }}
+              </StateBadge>
+              <StateBadge v-if="!item.allow_chat" tone="muted" size="xs" shape="rounded">禁对话</StateBadge>
+              <StateBadge v-if="!item.allow_image" tone="muted" size="xs" shape="rounded">禁画图</StateBadge>
+            </div>
+            <p class="mt-1 text-xs text-muted-foreground">
+              对话 {{ quotaText(item.chat_limit, item.chat_used) }} · 画图 {{ quotaText(item.image_limit, item.image_used) }} · 并发 {{ item.concurrency_limit || '不限' }}
+            </p>
+            <p class="mt-1 text-xs text-muted-foreground">
+              创建 {{ formatDateTime(item.created_at) }} · 最近使用 {{ formatDateTime(item.last_used_at) }}
+            </p>
           </div>
-          <p class="mt-1 text-xs text-muted-foreground">
-            创建 {{ formatDateTime(item.created_at) }} · 最近使用 {{ formatDateTime(item.last_used_at) }}
-          </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <Button
-            size="xs"
-            variant="outline"
-            :disabled="userKeyBusy === item.id"
-            @click="$emit('edit', item)"
-          >
-            编辑
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            :disabled="userKeyBusy === item.id"
-            @click="$emit('toggle', item)"
-          >
+          <Button size="xs" variant="outline" :disabled="userKeyBusy === item.id" @click="$emit('edit', item)">编辑</Button>
+          <Button size="xs" variant="outline" :disabled="userKeyBusy === item.id" @click="$emit('toggle', item)">
             {{ item.enabled ? '禁用' : '启用' }}
           </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            root-class="text-rose-600"
-            :disabled="userKeyBusy === item.id"
-            @click="$emit('delete', item)"
-          >
-            删除
-          </Button>
+          <Button size="xs" variant="outline" root-class="text-rose-600" :disabled="userKeyBusy === item.id" @click="$emit('delete', item)">删除</Button>
         </div>
       </div>
     </div>
@@ -100,7 +101,7 @@
 </template>
 
 <script setup lang="ts">
-import { Button } from 'nanocat-ui'
+import { Button, Checkbox } from 'nanocat-ui'
 import type { UserKey } from '@/api/userKeys'
 import PageLoadingState from '@/components/ai/PageLoadingState.vue'
 import StateBadge from '@/components/ai/StateBadge.vue'
@@ -109,9 +110,13 @@ import { formatDateTime } from '@/views/settings/settingsView'
 
 defineProps<{
   userKeys: UserKey[]
+  selectedIds: string[]
+  selectAll: boolean
+  totalChatRemaining: number
+  totalImageRemaining: number
   userKeysLoading: boolean
   userKeyBusy: string
-  newUserKey: string
+  newUserKeys: string[]
 }>()
 
 defineEmits<{
@@ -121,5 +126,33 @@ defineEmits<{
   edit: [item: UserKey]
   toggle: [item: UserKey]
   delete: [item: UserKey]
+  'toggle-select': [id: string]
+  'toggle-select-all': []
+  'batch-enable': []
+  'batch-disable': []
+  'batch-edit': []
+  'batch-delete': []
 }>()
+
+function quotaText(limit: number, used: number): string {
+  return limit > 0 ? `${used}/${limit}` : '不限'
+}
+
+function isExhausted(item: UserKey): boolean {
+  if (!item.enabled) return true
+  if (item.chat_limit > 0 && item.chat_used >= item.chat_limit) return true
+  if (item.image_limit > 0 && item.image_used >= item.image_limit) return true
+  return false
+}
+
+function stateTone(item: UserKey): 'success' | 'warning' | 'muted' {
+  if (isExhausted(item)) return 'warning'
+  return item.enabled ? 'success' : 'muted'
+}
+
+function stateLabel(item: UserKey): string {
+  if (!item.enabled) return '已禁用'
+  if (isExhausted(item)) return '失效'
+  return '正常'
+}
 </script>

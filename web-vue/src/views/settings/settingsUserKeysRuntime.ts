@@ -1,6 +1,6 @@
-import { onDeactivated, onScopeDispose, ref } from 'vue'
+import { computed, onDeactivated, onScopeDispose, ref } from 'vue'
 
-import { userKeysApi, type UserKey } from '@/api/userKeys'
+import { userKeysApi, type UserKey, type UserKeyBatchUpdatePayload, type UserKeyUpdatePayload } from '@/api/userKeys'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import type { usePageRuntime } from '@/composables/usePageRuntime'
 import { usePageQuery } from '@/composables/usePageQuery'
@@ -10,6 +10,12 @@ import { errorMessage } from '@/lib/errorMessage'
 export type UserKeyForm = {
   name: string
   key: string
+  count: number
+  allow_chat: boolean
+  allow_image: boolean
+  chat_limit: number
+  image_limit: number
+  concurrency_limit: number
 }
 
 type SettingsUserKeysRuntimeOptions = {
@@ -18,35 +24,54 @@ type SettingsUserKeysRuntimeOptions = {
 }
 
 function createUserKeyForm(): UserKeyForm {
-  return { name: '', key: '' }
+  return {
+    name: '',
+    key: '',
+    count: 1,
+    allow_chat: true,
+    allow_image: true,
+    chat_limit: 0,
+    image_limit: 0,
+    concurrency_limit: 0,
+  }
 }
 
 export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptions) {
   const userKeys = ref<UserKey[]>([])
+  const selectedIds = ref<string[]>([])
+  const selectAll = ref(false)
   const userKeysLoaded = ref(false)
   const userKeysLoading = ref(false)
   const userKeyBusy = ref('')
-  const userKeyModal = ref<'create' | 'edit' | ''>('')
+  const userKeyModal = ref<'create' | 'edit' | 'batch-edit' | ''>('')
   const editingUserKey = ref<UserKey | null>(null)
-  const newUserKey = ref('')
+  const newUserKeys = ref<string[]>([])
   const userKeyForm = ref<UserKeyForm>(createUserKeyForm())
   const toast = useToast()
   const confirmDialog = useConfirmDialog()
   let rawKeyClearTimer: ReturnType<typeof window.setTimeout> | null = null
 
-  function clearNewUserKey() {
+  const selectedKeys = computed(() => userKeys.value.filter(item => selectedIds.value.includes(item.id)))
+  const totalChatRemaining = computed(() =>
+    userKeys.value.reduce((sum, item) => sum + (item.chat_limit > 0 ? Math.max(0, item.chat_limit - item.chat_used) : 0), 0),
+  )
+  const totalImageRemaining = computed(() =>
+    userKeys.value.reduce((sum, item) => sum + (item.image_limit > 0 ? Math.max(0, item.image_limit - item.image_used) : 0), 0),
+  )
+
+  function clearNewUserKeys() {
     if (rawKeyClearTimer !== null) {
       window.clearTimeout(rawKeyClearTimer)
       rawKeyClearTimer = null
     }
-    newUserKey.value = ''
+    newUserKeys.value = []
   }
 
-  function revealNewUserKey(rawKey: string) {
-    clearNewUserKey()
-    newUserKey.value = rawKey
-    if (!rawKey) return
-    rawKeyClearTimer = window.setTimeout(clearNewUserKey, 120000)
+  function revealNewUserKeys(rawKeys: string[]) {
+    clearNewUserKeys()
+    newUserKeys.value = rawKeys.filter(Boolean)
+    if (!newUserKeys.value.length) return
+    rawKeyClearTimer = window.setTimeout(clearNewUserKeys, 120000)
   }
 
   function upsertUserKey(item: UserKey) {
@@ -58,8 +83,18 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
     userKeys.value = userKeys.value.map(candidate => candidate.id === item.id ? item : candidate)
   }
 
-  onDeactivated(clearNewUserKey)
-  onScopeDispose(clearNewUserKey)
+  function upsertUserKeys(items: UserKey[]) {
+    for (const item of items) upsertUserKey(item)
+  }
+
+  function syncSelection() {
+    const valid = new Set(userKeys.value.map(item => item.id))
+    selectedIds.value = selectedIds.value.filter(id => valid.has(id))
+    selectAll.value = userKeys.value.length > 0 && selectedIds.value.length === userKeys.value.length
+  }
+
+  onDeactivated(clearNewUserKeys)
+  onScopeDispose(clearNewUserKeys)
 
   const userKeysQuery = usePageQuery({
     runtime: options.runtime,
@@ -72,7 +107,6 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
     if (!value) return
     try {
       await navigator.clipboard.writeText(value)
-      if (value === newUserKey.value) clearNewUserKey()
       toast.success('已复制密钥')
     } catch {
       toast.error('复制失败，请手动复制')
@@ -84,19 +118,42 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
     editingUserKey.value = null
   }
 
+  function formFromKey(item: UserKey): UserKeyForm {
+    return {
+      name: item.name || '',
+      key: '',
+      count: 1,
+      allow_chat: item.allow_chat,
+      allow_image: item.allow_image,
+      chat_limit: item.chat_limit,
+      image_limit: item.image_limit,
+      concurrency_limit: item.concurrency_limit,
+    }
+  }
+
   function openUserKeyCreateModal() {
-    clearNewUserKey()
+    clearNewUserKeys()
     resetUserKeyForm()
     userKeyModal.value = 'create'
   }
 
   function openUserKeyEditModal(item: UserKey) {
     editingUserKey.value = item
-    userKeyForm.value = {
-      name: item.name || '',
-      key: '',
-    }
+    userKeyForm.value = formFromKey(item)
     userKeyModal.value = 'edit'
+  }
+
+  function openBatchEditModal() {
+    if (!selectedIds.value.length) {
+      toast.error('请先选择要修改的用户密钥')
+      return
+    }
+    const first = selectedKeys.value[0]
+    userKeyForm.value = first ? formFromKey(first) : createUserKeyForm()
+    userKeyForm.value.key = ''
+    userKeyForm.value.name = ''
+    editingUserKey.value = null
+    userKeyModal.value = 'batch-edit'
   }
 
   function closeUserKeyModal() {
@@ -113,6 +170,7 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
         apply: (response) => {
           userKeys.value = Array.isArray(response.items) ? response.items : []
           userKeysLoaded.value = true
+          syncSelection()
         },
         onError: (message) => {
           userKeys.value = []
@@ -122,13 +180,26 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
     )
   }
 
+  function buildUpdates(form: UserKeyForm): UserKeyUpdatePayload {
+    return {
+      allow_chat: form.allow_chat,
+      allow_image: form.allow_image,
+      chat_limit: form.chat_limit,
+      image_limit: form.image_limit,
+      concurrency_limit: form.concurrency_limit,
+    }
+  }
+
   async function createUserKey() {
     userKeyBusy.value = 'create'
     try {
-      const response = await userKeysApi.create(userKeyForm.value.name.trim())
-      upsertUserKey(response.item)
-      revealNewUserKey(response.raw_key)
-      toast.success('用户密钥已创建')
+      const response = await userKeysApi.create({
+        name: userKeyForm.value.name.trim(),
+        count: userKeyForm.value.count,
+      })
+      upsertUserKeys(response.items)
+      revealNewUserKeys(response.raw_keys)
+      toast.success(`已创建 ${response.items.length} 条用户密钥`)
       userKeyModal.value = ''
       resetUserKeyForm()
     } catch (error) {
@@ -141,25 +212,39 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
   async function updateUserKey() {
     const item = editingUserKey.value
     if (!item) return
-    const nextName = userKeyForm.value.name.trim()
+    const updates = buildUpdates(userKeyForm.value)
     const nextKey = userKeyForm.value.key.trim()
-    const updates: { name?: string; key?: string } = {}
-    if (nextName !== item.name) updates.name = nextName
+    if (userKeyForm.value.name.trim() !== item.name) updates.name = userKeyForm.value.name.trim()
     if (nextKey) updates.key = nextKey
-    if (!Object.keys(updates).length) {
-      closeUserKeyModal()
-      return
-    }
-
     userKeyBusy.value = item.id
     try {
       const response = await userKeysApi.update(item.id, updates)
       upsertUserKey(response.item)
-      toast.success(nextKey ? '用户密钥已更新' : '用户名称已更新')
+      toast.success('用户密钥已更新')
       userKeyModal.value = ''
       resetUserKeyForm()
     } catch (error) {
       toast.error(errorMessage(error, '更新用户密钥失败'))
+    } finally {
+      userKeyBusy.value = ''
+    }
+  }
+
+  async function batchUpdateUserKeys() {
+    userKeyBusy.value = 'batch'
+    const payload: UserKeyBatchUpdatePayload = {
+      ids: selectedIds.value,
+      all: false,
+      updates: buildUpdates(userKeyForm.value),
+    }
+    try {
+      const response = await userKeysApi.batchUpdate(payload)
+      upsertUserKeys(response.items)
+      toast.success(`已修改 ${response.items.length} 条用户密钥`)
+      userKeyModal.value = ''
+      resetUserKeyForm()
+    } catch (error) {
+      toast.error(errorMessage(error, '批量修改失败'))
     } finally {
       userKeyBusy.value = ''
     }
@@ -178,6 +263,27 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
     }
   }
 
+  async function setSelectedEnabled(enabled: boolean) {
+    if (!selectedIds.value.length) {
+      toast.error('请先选择要修改的用户密钥')
+      return
+    }
+    userKeyBusy.value = 'batch'
+    try {
+      const response = await userKeysApi.batchUpdate({
+        ids: selectedIds.value,
+        all: false,
+        updates: { enabled },
+      })
+      upsertUserKeys(response.items)
+      toast.success(enabled ? `已启用 ${response.items.length} 条` : `已禁用 ${response.items.length} 条`)
+    } catch (error) {
+      toast.error(errorMessage(error, '批量修改失败'))
+    } finally {
+      userKeyBusy.value = ''
+    }
+  }
+
   async function deleteUserKey(item: UserKey) {
     const confirmed = await confirmDialog.ask({
       title: '删除用户密钥',
@@ -186,15 +292,11 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
       cancelText: '取消',
     })
     if (!confirmed) return
-
     userKeyBusy.value = item.id
     try {
       const response = await userKeysApi.delete(item.id)
-      userKeys.value = userKeys.value.filter(candidate => candidate.id !== response.deleted_id)
-      if (editingUserKey.value?.id === item.id) {
-        userKeyModal.value = ''
-        resetUserKeyForm()
-      }
+      userKeys.value = userKeys.value.filter(candidate => !response.deleted_ids.includes(candidate.id))
+      syncSelection()
       toast.success('用户密钥已删除')
     } catch (error) {
       toast.error(errorMessage(error, '删除用户密钥失败'))
@@ -203,31 +305,80 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
     }
   }
 
+  async function deleteSelectedUserKeys() {
+    if (!selectedIds.value.length) {
+      toast.error('请先选择要删除的用户密钥')
+      return
+    }
+    const confirmed = await confirmDialog.ask({
+      title: '批量删除用户密钥',
+      message: `确定删除选中的 ${selectedIds.value.length} 条用户密钥吗？`,
+      confirmText: '删除',
+      cancelText: '取消',
+    })
+    if (!confirmed) return
+    userKeyBusy.value = 'batch'
+    try {
+      const response = await userKeysApi.batchDelete({ ids: selectedIds.value, all: false })
+      const ids = new Set(response.deleted_ids)
+      userKeys.value = userKeys.value.filter(candidate => !ids.has(candidate.id))
+      syncSelection()
+      toast.success(`已删除 ${response.deleted_ids.length} 条用户密钥`)
+    } catch (error) {
+      toast.error(errorMessage(error, '批量删除失败'))
+    } finally {
+      userKeyBusy.value = ''
+    }
+  }
+
+  function toggleSelectAll() {
+    selectAll.value = !selectAll.value
+    selectedIds.value = selectAll.value ? userKeys.value.map(item => item.id) : []
+  }
+
+  function toggleSelectItem(id: string) {
+    selectedIds.value = selectedIds.value.includes(id)
+      ? selectedIds.value.filter(value => value !== id)
+      : [...selectedIds.value, id]
+    selectAll.value = userKeys.value.length > 0 && selectedIds.value.length === userKeys.value.length
+  }
+
   function invalidate() {
-    clearNewUserKey()
+    clearNewUserKeys()
     userKeysQuery.invalidate()
     userKeysLoaded.value = false
   }
 
   return {
     userKeys,
+    selectedIds,
+    selectAll,
+    selectedKeys,
+    totalChatRemaining,
+    totalImageRemaining,
     userKeysLoaded,
     userKeysLoading,
     userKeyBusy,
     userKeyModal,
     editingUserKey,
-    newUserKey,
+    newUserKeys,
     userKeyForm,
     copyUserKey,
     resetUserKeyForm,
     openUserKeyCreateModal,
     openUserKeyEditModal,
+    openBatchEditModal,
     closeUserKeyModal,
     loadUserKeys,
     createUserKey,
     updateUserKey,
+    batchUpdateUserKeys,
     toggleUserKey,
+    setSelectedEnabled,
     deleteUserKey,
+    deleteSelectedUserKeys,
+    toggleSelectAll,
+    toggleSelectItem,
     invalidate,
   }
 }

@@ -39,6 +39,11 @@
           <div class="min-w-0">
             <div class="chat-header-name">{{ activeConversation?.title || '新对话' }}</div>
             <div class="chat-header-subtitle">{{ activeHeaderSubtitle }}</div>
+            <div v-if="!authStore.isAdmin" class="chat-header-quota" aria-live="polite">
+              <span>对话额度 {{ formatQuota(authStore.quota.chat_remaining) }}</span>
+              <span class="chat-header-quota-sep">·</span>
+              <span>画图额度 {{ formatQuota(authStore.quota.image_remaining) }}</span>
+            </div>
           </div>
         </div>
 
@@ -224,6 +229,7 @@ import { preloadPromptLibrary } from '@/composables/usePromptLibraryRuntime'
 import StudioPromptPicker from '@/components/studio/StudioPromptPicker.vue'
 import StudioSearchSourcesPanel from '@/components/studio/StudioSearchSourcesPanel.vue'
 import { getAuthToken } from '@/api/client'
+import { useAuthStore } from '@/stores/auth'
 import { writeClipboardImage, writeClipboardText } from '@/lib/clipboard'
 import { downloadUrlAsFile } from '@/lib/downloads'
 import {
@@ -940,7 +946,14 @@ pageRuntime.onShow(() => {
   activateStudio()
 })
 
+const authStore = useAuthStore()
+
+function formatQuota(value: number): string {
+  return value < 0 ? '不限' : String(value)
+}
+
 onMounted(() => {
+  void authStore.refreshQuota()
   bindSearchSourceLayoutObserver()
 })
 
@@ -1154,6 +1167,19 @@ onBeforeUnmount(() => {
   color: hsl(var(--muted-foreground));
   font-size: 0.75rem;
   line-height: 1rem;
+}
+
+.chat-header-quota {
+  margin-top: 0.125rem;
+  display: flex;
+  gap: 0.375rem;
+  color: hsl(var(--primary));
+  font-size: 0.6875rem;
+  line-height: 1rem;
+}
+
+.chat-header-quota-sep {
+  color: hsl(var(--muted-foreground));
 }
 
 .chat-header-actions {

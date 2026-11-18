@@ -5,6 +5,7 @@ import {
   authApi,
   type AuthCapabilities,
   type AuthCapability,
+  type AuthQuotaView,
   type AuthSubject,
   type AuthView,
 } from '@/api/auth'
@@ -16,11 +17,22 @@ function emptyCapabilities(): AuthCapabilities {
   return { admin_console: false, studio: false }
 }
 
+function emptyQuota(): AuthQuotaView {
+  return {
+    allow_chat: true,
+    allow_image: true,
+    chat_remaining: -1,
+    image_remaining: -1,
+    concurrency_limit: 0,
+  }
+}
+
 export const useAuthStore = defineStore('auth', () => {
   const isLoggedIn = ref(false)
   const isLoading = ref(false)
   const subject = ref<AuthSubject | null>(null)
   const capabilities = ref<AuthCapabilities>(emptyCapabilities())
+  const quota = ref<AuthQuotaView>(emptyQuota())
   const homeRoute = ref<AuthView['home_route']>('/login')
   const version = ref('')
   const lastCheckedAt = ref(0)
@@ -47,6 +59,7 @@ export const useAuthStore = defineStore('auth', () => {
       admin_console: status.capabilities.admin_console === true,
       studio: status.capabilities.studio === true,
     }
+    quota.value = status.quota || emptyQuota()
     homeRoute.value = status.home_route
     version.value = status.version
     return true
@@ -56,6 +69,7 @@ export const useAuthStore = defineStore('auth', () => {
     isLoggedIn.value = false
     subject.value = null
     capabilities.value = emptyCapabilities()
+    quota.value = emptyQuota()
     homeRoute.value = '/login'
   }
 
@@ -81,6 +95,11 @@ export const useAuthStore = defineStore('auth', () => {
       clearIdentity()
       lastCheckedAt.value = 0
     }
+  }
+
+  async function refreshQuota() {
+    lastCheckedAt.value = 0
+    return await checkAuth()
   }
 
   async function checkAuth() {
@@ -119,6 +138,7 @@ export const useAuthStore = defineStore('auth', () => {
     isLoading,
     subject,
     capabilities,
+    quota,
     homeRoute,
     version,
     role,
@@ -129,6 +149,7 @@ export const useAuthStore = defineStore('auth', () => {
     login,
     logout,
     checkAuth,
+    refreshQuota,
     clearIdentity,
   }
 })
