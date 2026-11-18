@@ -77,6 +77,7 @@ DEFAULT_SESSION_JSON_AUTO_IMPORT = {
     "interval_seconds": int(
         numeric_setting_spec("session_json_auto_import.interval_seconds").default
     ),
+    "base_url": "http://127.0.0.1:5000",
 }
 
 DEFAULT_PROXY_RUNTIME_USER_AGENT = (
@@ -242,6 +243,7 @@ def _normalize_genbox_push_settings(value: object) -> dict[str, object]:
 def _normalize_session_json_auto_import_settings(value: object) -> dict[str, object]:
     source = value if isinstance(value, dict) else {}
     return {
+        "base_url": str(source.get("base_url") or DEFAULT_SESSION_JSON_AUTO_IMPORT["base_url"]).strip().rstrip("/"),
         "enabled": _normalize_bool(
             source.get("enabled"),
             bool(DEFAULT_SESSION_JSON_AUTO_IMPORT["enabled"]),

@@ -228,6 +228,7 @@ export function useAccountsPage() {
   const oauthRedirectUriPrefix = accountImport.oauthRedirectUriPrefix
   const manualTokenText = accountImport.manualTokenText
   const sessionJsonText = accountImport.sessionJsonText
+  const sessionAutoImportBaseUrl = accountImport.sessionAutoImportBaseUrl
   const sessionAutoImportEnabled = accountImport.sessionAutoImportEnabled
   const sessionAutoImportLimit = accountImport.sessionAutoImportLimit
   const sessionAutoImportIntervalSeconds = accountImport.sessionAutoImportIntervalSeconds
@@ -440,6 +441,7 @@ export function useAccountsPage() {
     oauthRedirectUriPrefix,
     manualTokenText,
     sessionJsonText,
+    sessionAutoImportBaseUrl,
     sessionAutoImportEnabled,
     sessionAutoImportLimit,
     sessionAutoImportIntervalSeconds,

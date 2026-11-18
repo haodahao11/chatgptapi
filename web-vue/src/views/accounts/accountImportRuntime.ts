@@ -187,6 +187,7 @@ export function useAccountImportRuntime(options: AccountImportRuntimeOptions) {
   const oauthRedirectUriPrefix = ref('')
   const manualTokenText = ref('')
   const sessionJsonText = ref('')
+  const sessionAutoImportBaseUrl = ref('')
   const sessionAutoImportEnabled = ref(false)
   const sessionAutoImportLimit = ref(10)
   const sessionAutoImportIntervalSeconds = ref(300)
@@ -217,6 +218,7 @@ export function useAccountImportRuntime(options: AccountImportRuntimeOptions) {
   })
 
   function applySessionJsonAutoImportSettings(settings: SessionJsonAutoImportSettings) {
+    sessionAutoImportBaseUrl.value = String(settings.base_url || 'http://127.0.0.1:5000')
     sessionAutoImportEnabled.value = Boolean(settings.enabled)
     sessionAutoImportLimit.value = boundedInteger(settings.limit, 1, 100, 10)
     sessionAutoImportIntervalSeconds.value = boundedInteger(
@@ -242,6 +244,7 @@ export function useAccountImportRuntime(options: AccountImportRuntimeOptions) {
     try {
       applySessionJsonAutoImportSettings(
         await accountsApi.updateSessionJsonAutoImportSettings({
+          base_url: sessionAutoImportBaseUrl.value.trim() || 'http://127.0.0.1:5000',
           enabled: sessionAutoImportEnabled.value,
           limit: sessionAutoImportLimit.value,
           interval_seconds: sessionAutoImportIntervalSeconds.value,
@@ -833,6 +836,7 @@ export function useAccountImportRuntime(options: AccountImportRuntimeOptions) {
     oauthRedirectUriPrefix,
     manualTokenText,
     sessionJsonText,
+    sessionAutoImportBaseUrl,
     sessionAutoImportEnabled,
     sessionAutoImportLimit,
     sessionAutoImportIntervalSeconds,

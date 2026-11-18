@@ -758,8 +758,17 @@
                       <span class="text-xs text-muted-foreground">默认关闭</span>
                     </div>
                     <p class="mt-2 text-xs leading-5 text-muted-foreground">
-                      开启后立即获取一次，之后按间隔调用本机账号池 API；获取的账号会被账号池标记为已使用。
+                      开启后立即获取一次，之后按间隔调用填写的账号池 API；获取的账号会被账号池标记为已使用。
                     </p>
+                    <label class="mt-3 block text-xs">
+                      <span class="ui-field-label">账号池 API 地址（仅本机 http/https）</span>
+                      <Input
+                        v-model.trim="sessionAutoImportBaseUrl"
+                        block
+                        placeholder="http://127.0.0.1:5000"
+                        :disabled="sessionAutoImportSaving"
+                      />
+                    </label>
                     <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <label class="block text-xs">
                         <span class="ui-field-label">单次获取数量（默认 10）</span>

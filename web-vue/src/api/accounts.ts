@@ -300,6 +300,7 @@ export type SessionJsonAutoImportRun = {
 }
 
 export type SessionJsonAutoImportSettings = {
+  base_url: string
   enabled: boolean
   limit: number
   interval_seconds: number
@@ -308,6 +309,7 @@ export type SessionJsonAutoImportSettings = {
 }
 
 export type SessionJsonAutoImportSettingsUpdate = {
+  base_url?: string
   enabled?: boolean
   limit?: number
   interval_seconds?: number

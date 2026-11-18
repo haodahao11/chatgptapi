@@ -94,6 +94,7 @@ class AccountCreateRequest(BaseModel):
 
 
 class SessionJsonAutoImportSettingsUpdate(BaseModel):
+    base_url: str | None = None
     enabled: bool | None = None
     limit: int | None = Field(default=None, ge=1, le=100)
     interval_seconds: int | None = Field(default=None, ge=30, le=86400)

@@ -15,7 +15,7 @@ from utils.diagnostics import sanitize_diagnostic_text
 from utils.log import logger
 
 
-_POOL_API_BASE_URL = "http://127.0.0.1:5000"
+_DEFAULT_POOL_API_BASE_URL = "http://127.0.0.1:5000"
 _POOL_API_TIMEOUT_SECONDS = 10
 _POOL_API_MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 _CREDENTIAL_CONTAINER_KEYS = ("credentials", "credential", "tokens", "auth")
@@ -69,13 +69,15 @@ def _normalize_session_account(value: object) -> dict[str, Any] | None:
     return payload
 
 
-def _validate_pool_api_base_url() -> str:
-    parsed = urlsplit(_POOL_API_BASE_URL)
+def _validate_pool_api_base_url(base_url: str = "") -> str:
+    settings = config.get_session_json_auto_import_settings()
+    candidate = str(base_url or settings.get("base_url") or _DEFAULT_POOL_API_BASE_URL).strip().rstrip("/")
+    parsed = urlsplit(candidate)
     if parsed.scheme not in {"http", "https"} or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
         raise RuntimeError("Session JSON 账号池 API 必须使用本机 HTTP 地址")
     if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
         raise RuntimeError("Session JSON 账号池 API 地址不能包含路径或参数")
-    return _POOL_API_BASE_URL.rstrip("/")
+    return candidate
 
 
 def _fetch_pool_accounts(limit: int) -> list[dict[str, Any]]:
@@ -158,9 +160,11 @@ class SessionJsonAutoImportService:
     def update_settings(self, payload: dict[str, object]) -> dict[str, Any]:
         current = config.get_session_json_auto_import_settings()
         next_settings = dict(current)
-        for key in ("enabled", "limit", "interval_seconds"):
+        for key in ("base_url", "enabled", "limit", "interval_seconds"):
             if key in payload:
                 next_settings[key] = payload[key]
+        if "base_url" in payload:
+            _validate_pool_api_base_url(str(payload.get("base_url") or ""))
         config.update({"session_json_auto_import": next_settings})
         self.notify_settings_changed()
         return self.status()
