@@ -217,7 +217,6 @@ class AuthService:
             "chat_used": AuthService._nonnegative_int(item.get("chat_used", 0)),
             "image_used": AuthService._nonnegative_int(item.get("image_used", 0)),
             "concurrency_limit": AuthService._nonnegative_int(item.get("concurrency_limit", 0)),
-            "is_admin": str(item.get("role") or "") == "admin",
             "created_at": item.get("created_at"),
             "last_used_at": item.get("last_used_at"),
         }
