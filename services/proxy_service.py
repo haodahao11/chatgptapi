@@ -60,6 +60,11 @@ def normalize_proxy_url(url: str) -> str:
     return candidate
 
 
+def read_configured_global_proxy_url() -> str:
+    """读取显式配置的全局代理地址；支持 host:port 或完整 URL。默认空即直连。"""
+    return normalize_proxy_url(os.getenv("CHATGPT2API_PROXY_URL", "").strip())
+
+
 def read_system_proxy_url() -> str:
     """读取操作系统当前代理；默认禁用，避免服务器/容器继承宿主机代理导致上游 403。
 
@@ -366,13 +371,21 @@ class ProxySettingsStore:
                 image_egress_reserved = resolved.image_egress_reserved
                 image_egress_wait_ms = resolved.image_egress_wait_ms
 
+        if not selected_proxy and not terminal:
+            configured_proxy = read_configured_global_proxy_url()
+            if configured_proxy:
+                selected_proxy = configured_proxy
+                source = "configured"
+                egress_key = _egress_key_for_proxy(configured_proxy)
+                egress_label = "全局代理"
+
         if not selected_proxy and not terminal and not resource:
             system_proxy = read_system_proxy_url()
             if system_proxy:
                 selected_proxy = system_proxy
                 source = "system"
                 egress_key = _egress_key_for_proxy(system_proxy)
-                egress_label = "Windows 系统代理"
+                egress_label = "系统代理"
 
         if not selected_proxy and not terminal:
             legacy_proxy = _clean(self._proxy_configuration().get("proxy"))
