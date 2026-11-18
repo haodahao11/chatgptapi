@@ -15,6 +15,7 @@ from typing import Any
 from uuid import uuid4
 
 from services.bounded_task_runner import BoundedTaskRunner, TaskReservation, env_int
+from services.auth_service import auth_service
 from services.config import DATA_DIR, config
 from services.content_filter import request_text
 from services.genbox_push_service import auto_push_gallery_urls
@@ -207,6 +208,16 @@ def _image_count(value: object) -> int:
 
 def _owner_id(identity: dict[str, object]) -> str:
     return _clean(identity.get("id")) or "anonymous"
+
+
+def _charge_image_quota(identity: dict[str, object], data: object) -> None:
+    """按成功结果扣减图片额度；以 quota_charged 标记防止恢复流程重复扣减。"""
+    try:
+        count = len(data) if isinstance(data, list) else 0
+        if count > 0:
+            auth_service.consume_success(identity, "image", count)
+    except Exception as exc:
+        logger.warning({"event": "image_task_quota_charge_failed", "error": str(exc)})
 
 
 def _task_key(owner_id: str, task_id: str) -> str:
@@ -820,6 +831,8 @@ class ImageTaskService:
                 duration_ms=duration_ms,
                 **_clear_task_details(),
             )
+            _charge_image_quota(identity, data)
+            self._update_task(key, quota_charged=True)
             # Auto-push only the assets produced by this task and carry through
             # metadata that is present in the real generation response.
             auto_push_gallery_urls(
@@ -1182,6 +1195,9 @@ class ImageTaskService:
                 duration_ms=int((time.time() - started) * 1000),
                 **_clear_task_details(),
             )
+            if not bool((self._tasks.get(key) or {}).get("quota_charged")):
+                _charge_image_quota(identity, data)
+                self._update_task(key, quota_charged=True)
             auto_push_gallery_urls(
                 _collect_image_urls(formatted),
                 metadata=_generation_push_metadata(formatted, model=model),

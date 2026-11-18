@@ -378,6 +378,9 @@ const imageTaskRuntime = useStudioImageTaskRuntime({
     onRefreshError: (message) => {
       toast.error(message)
     },
+    onTaskTerminal: () => {
+      void useAuthStore().refreshQuota()
+    },
   },
 })
 const fileTaskRuntime = useStudioFileTaskRuntime({
@@ -533,7 +536,13 @@ const editMessage = sendRuntime.editMessage
 const resendMessage = sendRuntime.resendMessage
 const retryAssistantMessage = sendRuntime.retryAssistantMessage
 const sendImageEditRequest = sendRuntime.sendImageEditRequest
-const sendMessage = sendRuntime.sendMessage
+async function sendMessage(...args: Parameters<typeof sendRuntime.sendMessage>) {
+  try {
+    return await sendRuntime.sendMessage(...args)
+  } finally {
+    void authStore.refreshQuota()
+  }
+}
 const imageModelOptions = modelFormRuntime.imageModelOptions
 
 function ensureConversation(content = '') {

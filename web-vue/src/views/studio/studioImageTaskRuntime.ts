@@ -23,6 +23,7 @@ export type StudioImageTaskRuntimeHooks = {
   touchConversation: (conversation: StudioConversation) => void
   onRefreshError: (message: string) => void
   onRefreshSuccess?: () => void
+  onTaskTerminal?: () => void
   formatError: (error: unknown, fallback: string) => string
 }
 
@@ -126,6 +127,7 @@ export function useStudioImageTaskRuntime(input: StudioImageTaskRuntimeInput) {
         message.status = 'running'
         message.error = undefined
       } else if (task.status === 'success' || task.status === 'partial_success' || task.status === 'text_review') {
+        input.hooks.onTaskTerminal?.()
         message.status = 'done'
         message.error = undefined
         if (previousStatus !== 'done') input.hooks.markConversationNotice(conversation.id, 'done')
@@ -133,6 +135,7 @@ export function useStudioImageTaskRuntime(input: StudioImageTaskRuntimeInput) {
         message.status = 'error'
         message.error = task.public_error
         if (previousStatus !== 'error') input.hooks.markConversationNotice(conversation.id, 'error')
+        input.hooks.onTaskTerminal?.()
       }
       if (message.status !== previousStatus) changedConversations.add(conversation)
     })
