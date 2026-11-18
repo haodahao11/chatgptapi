@@ -1434,9 +1434,10 @@ class OpenAIBackendAPI:
             "action": "next",
             "fork_from_shared_post": False,
             # 每次画图都是全新首轮：根节点 parent，不传 conversation_id，
-            # 并显式关闭上游历史/训练记忆，避免跨账号轮训复用账号记忆。
+            # 首轮形态本身不续接任何历史会话，避免跨账号轮训复用账号记忆。
+            # 不能设置 history_and_training_disabled=True：那是「临时聊天」标志，
+            # 上游在临时聊天下会禁用图片生成工具。
             "parent_message_id": "client-created-root",
-            "history_and_training_disabled": True,
             "is_do_not_remember": False,
             "model": self._image_model_slug(model),
             "client_prepare_state": "success",
@@ -1750,9 +1751,9 @@ class OpenAIBackendAPI:
                 "content": content,
                 "metadata": metadata,
             }],
-            # 每次生成都绑定官方新会话首轮，不复用任何上游会话或账号记忆。
+            # 每次生成都绑定官方新会话首轮，不复用任何上游会话或账号记忆；
+            # 不设置 history_and_training_disabled，避免被识别为临时聊天而禁用图片工具。
             "parent_message_id": "client-created-root",
-            "history_and_training_disabled": True,
             "is_do_not_remember": False,
             "model": self._image_model_slug(model),
             "client_prepare_state": "sent",
