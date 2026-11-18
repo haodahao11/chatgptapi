@@ -1,3 +1,8 @@
 .env
 config.json
 data/
+__pycache__/
+*.py[cod]
+web-vue/node_modules/
+web-vue/dist/
+scripts/image_upscale/node_modules/
