@@ -1032,18 +1032,10 @@ class OpenAIBackendAPI:
         if normalized_effort:
             payload["thinking_effort"] = normalized_effort
         if fresh_conversation:
-            # 目标#302 Step A · 定夺 Option A(彻底无状态全量重放)。据 fact#317 官方网页
-            # 连续对话真实抓包：轮1 parent_message_id="client-created-root"、不带
-            # conversation_id、每轮仅 1 条最新 user，并带 supported_encodings:["v1"] /
-            # is_do_not_remember:false 等「客户端新建、无状态」标记。本项目适配器无跨轮
-            # conversation_id + 逐轮 parent 输入源(fact#320)，不能落地官方方案 B 续写链；
-            # 故选 A：保留全量 messages 重放(全部语义保真不变量逐字不变)，仅在【压缩文本
-            # 路径】把会话绑定显式加固为官方首轮的「客户端新建根 / 无服务端会话锚点」，
-            # 去除悬空 new_uuid() parent 与会话树绑定对上游的干扰(fact#306 C6)。
-            # 端点据 fact#319/#320 保持 /backend-api/conversation：/f/conversation 需配套
-            # prepare/init/sentinel/conduit 且耦合 picture_v2 图片链，切端点违反图片 payload
-            # 逐字不变红线；图片/默认PNG/gpt-image-2.6/GIF/其它接口 fresh 恒 False、
-            # picture_v2 提前 return，从不进此分支。
+            # 每次请求都使用官方「新会话首轮」形态：不带 conversation_id、
+            # parent_message_id=client-created-root、supported_encodings=["v1"]、
+            # is_do_not_remember=False（官方抓包值），彻底禁用上游账号记忆。
+            # 上下文仅由本项目 messages 全量提供，跨账号轮训不会读取账号历史记忆。
             payload["parent_message_id"] = "client-created-root"  # 官方轮1 observed 值，非猜测
             payload.pop("conversation_id", None)                  # 彻底无状态：显式不带会话 id
             payload["supported_encodings"] = ["v1"]               # 对齐官方轮1 请求体
@@ -1441,7 +1433,11 @@ class OpenAIBackendAPI:
         payload = {
             "action": "next",
             "fork_from_shared_post": False,
-            "parent_message_id": new_uuid(),
+            # 每次画图都是全新首轮：根节点 parent，不传 conversation_id，
+            # 并显式关闭上游历史/训练记忆，避免跨账号轮训复用账号记忆。
+            "parent_message_id": "client-created-root",
+            "history_and_training_disabled": True,
+            "is_do_not_remember": False,
             "model": self._image_model_slug(model),
             "client_prepare_state": "success",
             "timezone_offset_min": -480,
@@ -1754,7 +1750,10 @@ class OpenAIBackendAPI:
                 "content": content,
                 "metadata": metadata,
             }],
-            "parent_message_id": new_uuid(),
+            # 每次生成都绑定官方新会话首轮，不复用任何上游会话或账号记忆。
+            "parent_message_id": "client-created-root",
+            "history_and_training_disabled": True,
+            "is_do_not_remember": False,
             "model": self._image_model_slug(model),
             "client_prepare_state": "sent",
             "timezone_offset_min": -480,

@@ -1805,9 +1805,10 @@ def conversation_events(
     image_model = is_supported_image_model(model)
     history_text = "" if image_model else assistant_history_text(normalized)
     history_messages = [] if image_model else assistant_history_messages(normalized)
-    fresh_conversation = False
+    # 每次请求都使用官方「新会话首轮」形态：上游不绑定任何账号会话，跨账号轮训时
+    # 不会读取账号 A/B 的历史记忆；上下文仅由本项目 messages 全量提供。
+    fresh_conversation = True
     if not image_model:
-        tokens_before = count_message_tokens(normalized, model)
         normalized = compact_text_messages(normalized, model)
         # 去重键必须与实际发给上游的 messages 对齐：压缩会改变 transcript，
         # 若仍沿用压缩前的 history_text/history_messages，iter_conversation_payloads
@@ -1815,9 +1816,7 @@ def conversation_events(
         # 逐字回显（Step C 根因）。此处基于压缩后的 normalized 重算两个派生量。
         history_text = assistant_history_text(normalized)
         history_messages = assistant_history_messages(normalized)
-        # 仅当确实触发了 token 预算压缩时才切换为「全新会话根节点」绑定：
-        # 短对话(tokens<=预算，compact 原样返回)与图片/其它模型接口会话绑定零变化。
-        fresh_conversation = tokens_before > CONTEXT_TOKEN_BUDGET
+        # fresh_conversation 恒为 True：所有请求都去除 conversation_id 并使用根节点，禁止上游记忆。
     final_prompt = prompt_with_global_system(
         build_image_prompt(
             prompt,
