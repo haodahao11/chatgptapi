@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v3.3.0-111827" alt="Version v3.3.0" />
+  <img src="https://img.shields.io/badge/version-v3.3.1-111827" alt="Version v3.3.1" />
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13" />
   <img src="https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white" alt="Vue 3" />
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 18" />
@@ -20,13 +20,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/yukkcat/chatgpt2api/releases/tag/v3.3.0">v3.3.0 Release</a>
+  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.1">v3.3.1 Release</a>
   · <a href="./CHANGELOG.md">更新说明</a>
   · <a href="./docs/README.md">维护文档</a>
 </p>
 
 > [!IMPORTANT]
-> `v3.3.0` 是新的发布起点。远程 `main` 历史已重新整理，旧版本源代码、Git 标签、Release 和容器镜像不再作为当前发布线维护。3.0 使用全新的 Application Database，不能直接读取 2.x 的分散存储数据；升级时请重新配置或导入账号。
+> `v3.3.1` 是新的发布起点。远程 `main` 历史已重新整理，旧版本源代码、Git 标签、Release 和容器镜像不再作为当前发布线维护。3.0 使用全新的 Application Database，不能直接读取 2.x 的分散存储数据；升级时请重新配置或导入账号。
 
 > [!WARNING]
 > 本项目通过逆向研究接入 ChatGPT 官网的文本、图片和文件生成能力，并非 OpenAI 官方服务。接口可能随上游变化失效，并可能导致账号受限、临时或永久封禁；请勿使用重要、常用或高价值账号。
@@ -59,15 +59,15 @@
 ### 一键安装
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yukkcat/chatgpt2api/main/deploy/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/install.sh | sudo bash
 ```
 
 安装时可选择 SQLite、本地 PostgreSQL 18 容器或已有 PostgreSQL URL。SQLite 无需额外配置；本地 PostgreSQL 由 Compose 自动启动并持久化。
 
-固定安装 `v3.3.0`：
+固定安装 `v3.3.1`：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yukkcat/chatgpt2api/v3.3.0/deploy/install.sh | sudo bash -s -- --branch v3.3.0
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.1/deploy/install.sh | sudo bash -s -- --branch v3.3.1
 ```
 
 ### Docker Compose
@@ -75,7 +75,7 @@ curl -fsSL https://raw.githubusercontent.com/yukkcat/chatgpt2api/v3.3.0/deploy/i
 默认使用 SQLite：
 
 ```bash
-git clone https://github.com/yukkcat/chatgpt2api.git
+git clone https://github.com/haodahao11/chatgptapi.git
 cd chatgpt2api
 cp .env.example .env
 # 编辑 .env，为 CHATGPT2API_AUTH_KEY 设置私有密钥
@@ -255,8 +255,8 @@ npm run dev
 
 ## 本项目贡献者
 
-<a href="https://github.com/yukkcat/chatgpt2api/graphs/contributors">
-  <img alt="ChatGPT2API Contributors" src="https://contrib.rocks/image?repo=yukkcat/chatgpt2api" />
+<a href="https://github.com/haodahao11/chatgptapi/graphs/contributors">
+  <img alt="ChatGPT2API Contributors" src="https://contrib.rocks/image?repo=haodahao11/chatgptapi" />
 </a>
 
 ## 原版项目与贡献者
