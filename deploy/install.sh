@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_OWNER="${REPO_OWNER:-yukkcat}"
-REPO_NAME="${REPO_NAME:-chatgpt2api}"
+REPO_OWNER="${REPO_OWNER:-haodahao11}"
+REPO_NAME="${REPO_NAME:-chatgptapi}"
 BRANCH="${BRANCH:-main}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/chatgpt2api}"
 PORT="${CHATGPT2API_PORT:-${PORT:-3000}}"
@@ -30,7 +30,7 @@ usage() {
   printf '%s\n' "$(text usage_usage)"
   cat <<'EOF'
   bash deploy/install.sh
-  curl -fsSL https://raw.githubusercontent.com/yukkcat/chatgpt2api/main/deploy/install.sh | sudo bash
+  curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/install.sh | sudo bash
 EOF
 
   printf '\n%s\n' "$(text usage_env)"
@@ -45,7 +45,10 @@ EOF
   DATABASE_URL=postgresql://...
   POSTGRES_PASSWORD=generated-automatically
   INSTALL_LANG=zh|en
-  CHATGPT2API_IMAGE=ghcr.io/yukkcat/chatgpt2api:latest
+  CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:latest
+  PROXY_HOST=127.0.0.1
+  PROXY_PORT=7897
+  http_proxy=http://user:pass@host:port
 EOF
 
   printf '\n%s\n' "$(text usage_flags)"
@@ -59,8 +62,8 @@ EOF
   --database sqlite|postgres-local|postgres-url
   --database-url postgresql://...
   --postgres-password your-postgres-password
-  --repo-owner yukkcat
-  --repo-name chatgpt2api
+  --repo-owner haodahao11
+  --repo-name chatgptapi
   -h, --help
 EOF
 }
@@ -505,6 +508,71 @@ validate_inputs() {
 
 }
 
+# 网络代理：环境变量优先；未设置时自动探测本机常见 HTTP 代理端口。
+# 仅影响本安装脚本的 curl/git，不写入应用配置或持久化文件。
+detect_proxy_port() {
+  local port
+  for port in "${PROXY_PORT:-}" "${HTTP_PROXY_PORT:-}" "${HTTPS_PROXY_PORT:-}" "${ALL_PROXY_PORT:-}"; do
+    if [[ -n "${port}" ]]; then
+      printf '%s' "${port}"
+      return 0
+    fi
+  done
+  # 已有 *_PROXY 环境变量时不再自动探测。
+  if [[ -n "${http_proxy:-}" || -n "${https_proxy:-}" || -n "${HTTP_PROXY:-}" || -n "${HTTPS_PROXY:-}" ]]; then
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    port="$(python3 - <<'PY' 2>/dev/null || true
+import subprocess
+try:
+    out = subprocess.check_output(
+        ["netsh", "winhttp", "show", "proxy"], stderr=subprocess.DEVNULL
+    ).decode("utf-8", "ignore")
+    for line in out.splitlines():
+        line = line.strip().lower()
+        if line.startswith("proxy server:"):
+            value = line.split(":", 1)[1].strip().split(";")[0]
+            if ":" in value:
+                print(value.rsplit(":", 1)[1])
+                break
+except Exception:
+    pass
+PY
+)"
+    if [[ -n "${port}" ]]; then
+      printf '%s' "${port}"
+      return 0
+    fi
+  fi
+  # 常见本地代理端口；只探测监听端口，不修改系统设置。
+  local probe_host="${PROXY_HOST:-127.0.0.1}"
+  for port in 7897 7890 10809 11119 1080 8080 8888; do
+    if (exec 3<>"/dev/tcp/${probe_host}/${port}") 2>/dev/null; then
+      exec 3<&- 3>&- || true
+      printf '%s' "${port}"
+      return 0
+    fi
+  done
+  return 0
+}
+
+apply_proxy() {
+  local port host
+  if [[ -n "${http_proxy:-}" || -n "${https_proxy:-}" || -n "${HTTP_PROXY:-}" || -n "${HTTPS_PROXY:-}" ]]; then
+    return 0
+  fi
+  port="$(detect_proxy_port)"
+  if [[ -z "${port}" ]]; then
+    return 0
+  fi
+  host="${PROXY_HOST:-127.0.0.1}"
+  export http_proxy="http://${host}:${port}"
+  export https_proxy="http://${host}:${port}"
+  export HTTP_PROXY="${http_proxy}"
+  export HTTPS_PROXY="${https_proxy}"
+}
+
 repo_url() {
   printf 'https://github.com/%s/%s.git' "${REPO_OWNER}" "${REPO_NAME}"
 }
@@ -685,6 +753,7 @@ run_python() {
 }
 
 main() {
+  apply_proxy
   parse_args "$@"
   choose_language
 

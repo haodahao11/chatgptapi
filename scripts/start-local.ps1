@@ -1214,12 +1214,22 @@ function Stop-PortOccupancy {
         Stop-Process -Id $occupancy.ProcessId -Force -ErrorAction Stop
     }
     catch {
+        # 进程可能在读取占用后自然退出；若端口已释放，则视为成功。
+        if ($null -eq (Get-PortOccupancy -PortNumber $PortNumber)) {
+            Write-Ok "端口 $PortNumber 已由进程自行释放。"
+            return
+        }
         $taskkill = Get-Command taskkill.exe -ErrorAction SilentlyContinue
         if ($null -eq $taskkill) {
             Fail "无法终止占用端口的进程 $($occupancy.Display)：$($_.Exception.Message)"
         }
         & $taskkill.Source /PID $occupancy.ProcessId /T /F 2>$null | Out-Null
         if ($LASTEXITCODE -ne 0) {
+            # taskkill 报“进程不存在”也属于竞态成功：只要端口已释放就继续启动。
+            if ($null -eq (Get-PortOccupancy -PortNumber $PortNumber)) {
+                Write-Ok "端口 $PortNumber 已由进程自行释放。"
+                return
+            }
             Fail "无法终止占用端口的进程 $($occupancy.Display)，taskkill 退出码：$LASTEXITCODE"
         }
     }
