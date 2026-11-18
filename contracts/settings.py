@@ -214,6 +214,8 @@ class ProxyRuntimeClearancePatch(_ProxyRuntimeClearanceFields):
 
 class ProxyRuntimeSettings(_StrictModel):
     enabled: bool = False
+    mode: Literal["direct", "system", "configured"] = "direct"
+    configured_proxy_url: str = ""
     resource_proxy_url: str = ""
     skip_ssl_verify: bool = False
     clearance: ProxyRuntimeClearanceSettings = Field(default_factory=ProxyRuntimeClearanceSettings)
@@ -245,6 +247,8 @@ class PublicThirdPartyAppsView(_StrictModel):
 
 class ProxyRuntimePatch(_StrictModel):
     enabled: bool = False
+    mode: Literal["direct", "system", "configured"] = "direct"
+    configured_proxy_url: str = ""
     resource_proxy_url: str = ""
     skip_ssl_verify: bool = False
     clearance: ProxyRuntimeClearancePatch = Field(default_factory=ProxyRuntimeClearancePatch)

@@ -372,20 +372,24 @@ class ProxySettingsStore:
                 image_egress_wait_ms = resolved.image_egress_wait_ms
 
         if not selected_proxy and not terminal:
-            configured_proxy = read_configured_global_proxy_url()
-            if configured_proxy:
-                selected_proxy = configured_proxy
-                source = "configured"
-                egress_key = _egress_key_for_proxy(configured_proxy)
-                egress_label = "全局代理"
-
-        if not selected_proxy and not terminal and not resource:
-            system_proxy = read_system_proxy_url()
-            if system_proxy:
-                selected_proxy = system_proxy
-                source = "system"
-                egress_key = _egress_key_for_proxy(system_proxy)
-                egress_label = "系统代理"
+            proxy_mode = str(runtime.get("mode") or "direct").strip().lower()
+            if proxy_mode == "configured":
+                configured_proxy = normalize_proxy_url(
+                    _clean(runtime.get("configured_proxy_url")) or read_configured_global_proxy_url()
+                )
+                if configured_proxy:
+                    selected_proxy = configured_proxy
+                    source = "configured"
+                    egress_key = _egress_key_for_proxy(configured_proxy)
+                    egress_label = "全局代理"
+            elif proxy_mode == "system":
+                system_proxy = read_system_proxy_url()
+                if system_proxy:
+                    selected_proxy = system_proxy
+                    source = "system"
+                    egress_key = _egress_key_for_proxy(system_proxy)
+                    egress_label = "系统代理"
+            # direct：不使用系统代理或全局代理；账号显式代理/代理组仍在前面生效。
 
         if not selected_proxy and not terminal:
             legacy_proxy = _clean(self._proxy_configuration().get("proxy"))
@@ -594,8 +598,11 @@ class ProxySettingsStore:
         with self._lock:
             cached_hosts = [host for _proxy, host in self._clearance_cache]
             cached_count = len(self._clearance_cache)
+        runtime = self._get_runtime_settings()
         return {
             "enabled": profile.runtime_enabled,
+            "mode": str(runtime.get("mode") or "direct").strip().lower(),
+            "configured_proxy_url": str(runtime.get("configured_proxy_url") or "").strip(),
             "egress_mode": profile.egress_mode,
             "proxy_source": profile.proxy_source,
             "egress_key": profile.egress_key,

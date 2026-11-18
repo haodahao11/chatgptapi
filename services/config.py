@@ -87,6 +87,8 @@ DEFAULT_PROXY_RUNTIME_USER_AGENT = (
 )
 
 DEFAULT_PROXY_RUNTIME = {
+    "mode": "direct",
+    "configured_proxy_url": "",
     "enabled": False,
     "resource_proxy_url": "",
     "skip_ssl_verify": False,
@@ -367,8 +369,13 @@ def _normalize_proxy_runtime_settings(value: object) -> dict[str, object]:
     normalized.pop("_existing_cf_clearance", None)
     normalized.pop("egress_mode", None)
     normalized.pop("proxy_url", None)
+    proxy_mode = str(source.get("mode") or DEFAULT_PROXY_RUNTIME["mode"]).strip().lower()
+    if proxy_mode not in {"direct", "system", "configured"}:
+        proxy_mode = str(DEFAULT_PROXY_RUNTIME["mode"])
     normalized.update({
         "enabled": _normalize_bool(source.get("enabled"), bool(DEFAULT_PROXY_RUNTIME["enabled"])),
+        "mode": proxy_mode,
+        "configured_proxy_url": str(source.get("configured_proxy_url") or "").strip(),
         "resource_proxy_url": str(source.get("resource_proxy_url") or "").strip(),
         "skip_ssl_verify": _normalize_bool(
             source.get("skip_ssl_verify"),

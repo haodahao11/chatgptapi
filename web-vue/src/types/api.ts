@@ -18,6 +18,8 @@ export interface SettingsProxyRuntimeClearance {
 
 export interface SettingsProxyRuntimeSettings {
   enabled: boolean
+  mode: 'direct' | 'system' | 'configured'
+  configured_proxy_url: string
   resource_proxy_url: string
   skip_ssl_verify: boolean
   clearance: SettingsProxyRuntimeClearance
@@ -34,6 +36,8 @@ export interface ProxyRuntimeSettings extends SettingsProxyRuntimeSettings {
 
 export interface ProxyRuntimeStatus {
   enabled: boolean
+  mode?: 'direct' | 'system' | 'configured'
+  configured_proxy_url?: string
   proxy_source?: string
   has_proxy: boolean
   skip_ssl_verify?: boolean
