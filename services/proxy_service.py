@@ -503,6 +503,8 @@ class ProxySettingsStore:
         profile: ProxyRuntimeProfile,
         **session_kwargs,
     ) -> dict[str, object]:
+        # 显式关闭环境代理继承：直连模式必须真正直连，只有显式 profile 才使用代理。
+        session_kwargs.setdefault("trust_env", False)
         if profile.proxy_url:
             session_kwargs["proxy"] = profile.proxy_url
         if profile.skip_ssl_verify:
@@ -1138,6 +1140,7 @@ def test_proxy(url: str = "", *, timeout: float = 15.0) -> dict:
         impersonate="edge101",
         verify=not proxy_settings.should_skip_ssl_verify(),
         proxy=candidate or None,
+        trust_env=False,
     )
     started = time.perf_counter()
     try:

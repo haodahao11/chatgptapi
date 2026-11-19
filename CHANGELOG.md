@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.3.9 - 2026-11-19
+
++ [修复] 显式关闭 curl_cffi 的环境代理继承，直连模式不再被容器/宿主机 HTTP_PROXY 影响；代理测试同样使用 trust_env=False，保证测试与账号刷新出口一致。
+
 ## 3.3.8 - 2026-11-19
 
 + [修复] 代理模式保存后跨 worker 读取旧配置的问题；设置接口补齐 mode/configured_proxy_url/allow_system_proxy 投影，代理测试前先刷新状态，直连模式不再显示系统代理错误。
