@@ -212,6 +212,8 @@ async function saveMode() {
 
 async function testProxy() {
   if (testing.value) return
+  // 先刷新状态，避免保存模式后读到上一次的模式错误。
+  await loadStatus()
   if (status.value?.mode_error) {
     error.value = status.value.mode_error
     testResult.value = null

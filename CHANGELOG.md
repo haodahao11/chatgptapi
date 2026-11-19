@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.3.8 - 2026-11-19
+
++ [修复] 代理模式保存后跨 worker 读取旧配置的问题；设置接口补齐 mode/configured_proxy_url/allow_system_proxy 投影，代理测试前先刷新状态，直连模式不再显示系统代理错误。
+
 ## 3.3.7 - 2026-11-18
 
 + [修复] 系统代理模式不再依赖 CHATGPT2API_ALLOW_SYSTEM_PROXY 环境变量，管理页选择后直接读取系统代理；增加 Windows Internet Settings 读取兜底和未检测到代理时的明确提示。

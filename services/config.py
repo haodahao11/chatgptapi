@@ -796,6 +796,8 @@ class ConfigStore:
         return ""
 
     def get_proxy_runtime_settings(self) -> dict[str, object]:
+        # 多 worker/多进程下，其他进程保存的设置需要在这里刷新，避免读取旧代理模式。
+        self.reload_if_changed()
         return _normalize_proxy_runtime_settings(self.data.get("proxy_runtime"))
 
     def get_public_proxy_runtime_settings(self) -> dict[str, object]:

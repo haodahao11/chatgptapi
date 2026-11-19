@@ -227,6 +227,9 @@ def _numeric_field_metadata(name: str) -> dict[str, Any]:
 
 _FIELD_SPECS: dict[str, dict[str, Any]] = {
     "proxy_runtime.enabled": _field_metadata(False),
+    "proxy_runtime.mode": _field_metadata("direct", options=("direct", "system", "configured")),
+    "proxy_runtime.allow_system_proxy": _field_metadata(False),
+    "proxy_runtime.configured_proxy_url": _field_metadata(""),
     "proxy_runtime.resource_proxy_url": _field_metadata(""),
     "proxy_runtime.skip_ssl_verify": _field_metadata(False),
     "proxy_runtime.clearance.enabled": _field_metadata(False),
@@ -463,6 +466,11 @@ class SettingsManagementService:
         return SettingsValues(
             proxy_runtime=ProxyRuntimeSettings(
                 enabled=_bool(proxy_runtime.get("enabled"), bool(DEFAULT_PROXY_RUNTIME["enabled"])),
+                mode=_text(proxy_runtime.get("mode"), "direct")
+                if _text(proxy_runtime.get("mode"), "direct") in {"direct", "system", "configured"}
+                else "direct",
+                allow_system_proxy=_bool(proxy_runtime.get("allow_system_proxy"), False),
+                configured_proxy_url=_text(proxy_runtime.get("configured_proxy_url")),
                 resource_proxy_url=_text(proxy_runtime.get("resource_proxy_url")),
                 skip_ssl_verify=_bool(proxy_runtime.get("skip_ssl_verify"), False),
                 clearance=ProxyRuntimeClearanceSettings(
