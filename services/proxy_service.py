@@ -1150,11 +1150,24 @@ def test_proxy(url: str = "", *, timeout: float = 15.0) -> dict:
             timeout=timeout,
         )
         latency_ms = int((time.perf_counter() - started) * 1000)
+        status_code = int(response.status_code)
+        ok = 200 <= status_code < 400
+        error: str | None = None
+        if not ok:
+            body_text = ""
+            try:
+                body_text = str(response.text or "")
+            except Exception:
+                body_text = ""
+            if status_code == 403 and "<html" in body_text.lower():
+                error = "上游返回 403 风控页面，当前出口可能被限制"
+            else:
+                error = f"HTTP {status_code}"
         return {
-            "ok": response.status_code < 500,
-            "status": int(response.status_code),
+            "ok": ok,
+            "status": status_code,
             "latency_ms": latency_ms,
-            "error": None if response.status_code < 500 else f"HTTP {response.status_code}",
+            "error": error,
             **result_base,
         }
     except Exception as exc:
