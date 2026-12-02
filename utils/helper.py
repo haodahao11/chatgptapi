@@ -25,7 +25,7 @@ WEB_IMAGE_MODELS = (
     "gpt-image-2.5",
     "gpt-image-2.5-flare",
     "gpt-image-2.5-sunburst",
-    # gpt-image-2.6 系列支持 GIF/SVG 输出（见 GIF_IMAGE_MODELS）。
+    # gpt-image-2.6 系列默认开放 GIF/SVG，实际能力由设置决定。
     "gpt-image-2.6",
     "gpt-image-2.6-flare",
     "gpt-image-2.6-sunburst",
@@ -48,14 +48,14 @@ DATA_URL_IMAGE_RE = re.compile(r"^data:(?P<mime>[-+./\w]+);base64,(?P<data>.*)$"
 REMOTE_IMAGE_TIMEOUT_SECONDS = 20
 
 # 图片输出格式（response_format/输出文件格式）相关常量。
-# gpt-image-2.6 系列支持 GIF 动图输出；SVG 复用同一模型能力，但由文字模型生成。
+# GIF/SVG 共用模型开关；SVG 由文字模型生成。
 DEFAULT_IMAGE_OUTPUT_FORMAT = "png"
 IMAGE_OUTPUT_FORMATS = ("png", "jpeg", "webp", "gif", "svg")
-GIF_IMAGE_MODELS = {
+DEFAULT_GIF_MODELS = (
     "gpt-image-2.6",
     "gpt-image-2.6-flare",
     "gpt-image-2.6-sunburst",
-}
+)
 
 _IMAGE_FORMAT_TO_MIME = {
     "png": "image/png",
@@ -125,13 +125,28 @@ def image_extension_for_mime(mime_type: object) -> str:
     return "jpg" if fmt == "jpeg" else fmt
 
 
+def normalize_gif_models(value: object) -> list[str]:
+    """校验并去重 GIF/SVG 模型名单；空数组表示全部关闭。"""
+    if not isinstance(value, list):
+        raise ValueError("GIF/SVG 模型配置必须为数组")
+    models: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or item.strip().lower() not in PUBLIC_IMAGE_MODELS:
+            raise ValueError("GIF/SVG 模型配置包含不支持的图片模型")
+        model = item.strip().lower()
+        if model not in models:
+            models.append(model)
+    return models
+
+
 def is_gif_image_model(model: object) -> bool:
-    _, base_model = split_image_model(model)
-    return base_model in GIF_IMAGE_MODELS
+    from services.config import config
+
+    return str(model or "").strip().lower() in config.gif_models
 
 
 def supports_image_output_format(model: object, output_format: object) -> bool:
-    """GIF/SVG 仅对 GIF_IMAGE_MODELS（2.6 系列）开放。"""
+    """GIF/SVG 仅对设置中启用的模型开放。"""
     fmt = normalize_image_output_format(output_format)
     if not fmt:
         return True
@@ -140,12 +155,35 @@ def supports_image_output_format(model: object, output_format: object) -> bool:
     return True
 
 
+def image_output_format_capabilities(model: object) -> tuple[dict[str, Any], ...]:
+    """统一投影模型的输出格式及编辑、流式请求能力。"""
+    # 每次投影只读取一次开关，保证 GIF 与 SVG 在同一配置快照中。
+    gif_enabled = is_gif_image_model(model)
+    labels = {
+        "png": "PNG",
+        "jpeg": "JPEG",
+        "webp": "WebP",
+        "gif": "GIF 动图",
+        "svg": "SVG 矢量图",
+    }
+    return tuple(
+        {
+            "value": fmt,
+            "label": labels[fmt],
+            "supports_edit": fmt != "svg",
+            "supports_stream": fmt not in {"gif", "svg"},
+        }
+        for fmt in IMAGE_OUTPUT_FORMATS
+        if fmt not in {"gif", "svg"} or gif_enabled
+    )
+
+
 def resolve_image_output_format(model: object, output_format: object) -> str:
     """解析并校验请求里的图片输出格式。
 
     - 缺省（空值）→ DEFAULT_IMAGE_OUTPUT_FORMAT（png）
     - 未知格式 → 400
-    - GIF/SVG 仅 GIF_IMAGE_MODELS（2.6 系列）支持，其它模型 → 400
+    - GIF/SVG 仅对设置中启用的模型开放，其它模型 → 400
     """
     raw = str(output_format or "").strip().lower()
     if not raw:

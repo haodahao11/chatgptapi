@@ -60,6 +60,8 @@ export interface StudioReferenceImage {
   type: string
   size: number
   dataUrl: string
+  /** 本地 IndexedDB 图片内容键；仅会话持久化使用。 */
+  storageKey?: string
 }
 
 export type StudioReference = StudioReferenceImage

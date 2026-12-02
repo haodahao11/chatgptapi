@@ -17,12 +17,20 @@ class ModelCatalogDefaults(_StrictModel):
     image_model: str = Field(min_length=1)
 
 
+class ImageOutputFormatCapability(_StrictModel):
+    value: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+    supports_edit: bool
+    supports_stream: bool
+
+
 class ModelCatalogCapabilities(_StrictModel):
     image_upscale: bool = False
     high_resolution_image_models: tuple[str, ...] = ()
     image_max_n: int = Field(default=4, ge=1)
-    # 支持 GIF/SVG 输出的画图模型（见 utils.helper.GIF_IMAGE_MODELS）。
+    # 从统一格式能力派生的 GIF/SVG 模型名单。
     gif_image_models: tuple[str, ...] = ()
+    image_output_formats: dict[str, tuple[ImageOutputFormatCapability, ...]]
 
 
 class ModelCatalogSource(_StrictModel):
@@ -63,6 +71,12 @@ class ModelCatalogView(_StrictModel):
             raise ValueError("default image model must be listed in image_models")
 
         image_models = set(self.image_models)
+        if set(self.capabilities.image_output_formats) != image_models:
+            raise ValueError("图片格式能力必须覆盖目录中的全部图片模型")
+        for formats in self.capabilities.image_output_formats.values():
+            values = [item.value for item in formats]
+            if not values or len(values) != len(set(values)):
+                raise ValueError("图片输出格式不能为空或重复")
         if any(
             model not in image_models
             for model in self.capabilities.high_resolution_image_models

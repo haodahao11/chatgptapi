@@ -18,7 +18,7 @@ export type StudioTaskPollingCoordinatorInput<Task> = {
   clearTasks: () => void
   onRefreshError: (error: unknown) => void
   onRefreshSuccess?: () => void
-  pollIntervalMs?: number
+  pollIntervalMs?: number | (() => number)
   refreshDelayMs?: number
 }
 
@@ -37,23 +37,31 @@ export function useStudioTaskPollingCoordinator<Task>(
     lastSuccessfulRefreshSignature = ''
   }
 
-  async function refresh(force = false) {
+  async function refresh(force = false, pendingOnly = false) {
     if (!input.pageRuntime.canRun.value) return
     if (isFetchingTasks.value) {
-      refreshQueued = true
-      refreshQueuedForce = refreshQueuedForce || force
+      if (!pendingOnly) {
+        refreshQueued = true
+        refreshQueuedForce = refreshQueuedForce || force
+      }
       return
     }
 
-    const ids = input.requestedTaskIds.value
+    const pendingIds = pendingOnly ? new Set(input.pendingTaskIds.value) : null
+    const ids = pendingIds
+      ? input.requestedTaskIds.value.filter((id) => pendingIds.has(id))
+      : input.requestedTaskIds.value
     const signature = ids.join('\u0000')
-    if (!force && signature && signature === lastSuccessfulRefreshSignature) return
+    if (!pendingOnly && !force && signature && signature === lastSuccessfulRefreshSignature) return
     if (!ids.length) {
-      input.clearTasks()
-      invalidateRefreshSignature()
+      if (!pendingOnly) {
+        input.clearTasks()
+        invalidateRefreshSignature()
+      }
       return
     }
 
+    input.pageRuntime.clearTimer(input.pollTimerKey)
     const requestSeq = input.pageRuntime.nextRequest(input.requestKey)
     isFetchingTasks.value = true
     try {
@@ -61,7 +69,7 @@ export function useStudioTaskPollingCoordinator<Task>(
       if (!input.pageRuntime.isLatestRequest(input.requestKey, requestSeq)) return
       input.applyResponse(response)
       input.onRefreshSuccess?.()
-      lastSuccessfulRefreshSignature = signature
+      if (!pendingOnly) lastSuccessfulRefreshSignature = signature
     } catch (error) {
       if (!input.pageRuntime.isLatestRequest(input.requestKey, requestSeq)) return
       input.onRefreshError(error)
@@ -75,14 +83,17 @@ export function useStudioTaskPollingCoordinator<Task>(
         refreshQueuedForce = false
         scheduleRefresh(0, queuedForce)
       }
+      schedulePoll()
     }
   }
 
   function schedulePoll() {
-    input.pageRuntime.clearInterval(input.pollTimerKey)
-    if (!input.pageRuntime.canRun.value || !input.pendingTaskIds.value.length) return
-    input.pageRuntime.setInterval(input.pollTimerKey, pollIntervalMs, () => {
-      void refresh(true)
+    input.pageRuntime.clearTimer(input.pollTimerKey)
+    if (!input.pageRuntime.canRun.value || isFetchingTasks.value || !input.pendingTaskIds.value.length) return
+    const interval = typeof pollIntervalMs === 'function' ? pollIntervalMs() : pollIntervalMs
+    // 当前请求完成后再安排下一次，仅轮询待完成任务，避免慢请求堆积。
+    input.pageRuntime.setTimer(input.pollTimerKey, interval, () => {
+      void refresh(true, true)
     })
   }
 
@@ -99,12 +110,12 @@ export function useStudioTaskPollingCoordinator<Task>(
     refreshQueued = false
     refreshQueuedForce = false
     invalidateRefreshSignature()
-    input.pageRuntime.clearInterval(input.pollTimerKey)
+    input.pageRuntime.clearTimer(input.pollTimerKey)
     input.pageRuntime.clearTimer(input.refreshTimerKey)
   }
 
-  const stopRequestedTaskWatch = watch(input.requestedTaskIds, () => scheduleRefresh())
-  const stopPendingTaskWatch = watch(input.pendingTaskIds, schedulePoll)
+  const stopRequestedTaskWatch = watch(() => input.requestedTaskIds.value.join('\u0000'), () => scheduleRefresh())
+  const stopPendingTaskWatch = watch(() => input.pendingTaskIds.value.join('\u0000'), schedulePoll)
 
   function dispose() {
     deactivate()

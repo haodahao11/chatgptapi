@@ -127,15 +127,19 @@ export function useStudioImageTaskRuntime(input: StudioImageTaskRuntimeInput) {
         message.status = 'running'
         message.error = undefined
       } else if (task.status === 'success' || task.status === 'partial_success' || task.status === 'text_review') {
-        input.hooks.onTaskTerminal?.()
         message.status = 'done'
         message.error = undefined
-        if (previousStatus !== 'done') input.hooks.markConversationNotice(conversation.id, 'done')
+        if (previousStatus !== 'done') {
+          input.hooks.markConversationNotice(conversation.id, 'done')
+          input.hooks.onTaskTerminal?.()
+        }
       } else {
         message.status = 'error'
         message.error = task.public_error
-        if (previousStatus !== 'error') input.hooks.markConversationNotice(conversation.id, 'error')
-        input.hooks.onTaskTerminal?.()
+        if (previousStatus !== 'error') {
+          input.hooks.markConversationNotice(conversation.id, 'error')
+          input.hooks.onTaskTerminal?.()
+        }
       }
       if (message.status !== previousStatus) changedConversations.add(conversation)
     })
@@ -149,6 +153,11 @@ export function useStudioImageTaskRuntime(input: StudioImageTaskRuntimeInput) {
     requestKey: IMAGE_TASKS_REQUEST_KEY,
     pollTimerKey: IMAGE_POLL_TIMER_KEY,
     refreshTimerKey: IMAGE_REFRESH_TIMER_KEY,
+    pollIntervalMs: () => pendingImageTaskIds.value.some((id) => {
+      const task = taskById.value.get(id)
+      return task && (task.stage_code === 'image_stream_resolve_start'
+        || task.stage_code === 'receiving_image' || task.results.length > 0)
+    }) ? 2000 : 4000,
     loadTasks: imageTasksApi.list,
     applyResponse: (response) => {
       mergeTaskItems(response.items)

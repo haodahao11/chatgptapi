@@ -27,9 +27,34 @@ function validateCatalog(payload: ModelCatalogResponse | null | undefined): Mode
     || !payload.capabilities
     || !Number.isInteger(payload.capabilities.image_max_n)
     || payload.capabilities.image_max_n < 1
+    || !payload.capabilities.image_output_formats
+    || typeof payload.capabilities.image_output_formats !== 'object'
+    || Array.isArray(payload.capabilities.image_output_formats)
     || !payload.source
   ) {
-    throw new Error('Invalid model catalog response')
+    throw new Error('模型目录响应无效')
+  }
+  const formatsByModel = payload.capabilities.image_output_formats
+  if (
+    Object.keys(formatsByModel).length !== payload.image_models.length
+    || payload.image_models.some((model) => {
+      const formats = Object.hasOwn(formatsByModel, model) ? formatsByModel[model] : undefined
+      return !Array.isArray(formats)
+        || !formats.length
+        || formats.some((item) => (
+          !item
+          || typeof item.value !== 'string'
+          || !item.value.trim()
+          || item.value !== item.value.trim().toLowerCase()
+          || typeof item.label !== 'string'
+          || !item.label.trim()
+          || typeof item.supports_edit !== 'boolean'
+          || typeof item.supports_stream !== 'boolean'
+        ))
+        || new Set(formats.map((item) => item.value)).size !== formats.length
+    })
+  ) {
+    throw new Error('模型目录缺少有效的图片格式能力')
   }
   return payload
 }

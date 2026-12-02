@@ -21,7 +21,7 @@
     <form
       class="chat-input-panel"
       :class="{ 'is-dragging': isDragging }"
-      @submit.prevent="$emit('submit')"
+      @submit.prevent="handleSubmit"
       @dragenter.prevent="handleDragEnter"
       @dragover.prevent="handleDragOver"
       @dragleave="handleDragLeave"
@@ -97,7 +97,7 @@
             :placeholder="placeholderText"
             @input="resizeTextarea"
             @paste="handlePaste"
-            @keydown.enter.exact.prevent="$emit('submit')"
+            @keydown.enter.exact.prevent="handleSubmit"
           ></textarea>
         </div>
 
@@ -210,27 +210,31 @@
                         :variant="imageForm.n === option.value ? 'primary' : 'outline'"
                         block
                         root-class="studio-choice-button"
-                        @click="$emit('update:imageCount', option.value)"
+                        :disabled="isSending"
+                        @click="setImageCount(option.value)"
                       >
                         {{ option.label }}
                       </Button>
-                      <input
-                        v-model.number="imageCountValue"
-                        type="number"
-                        min="1"
-                        :max="props.imageMaxN"
-                        step="1"
-                        class="studio-count-input"
-                        aria-label="图片数量"
-                        :disabled="isSending"
-                      />
                     </div>
+                    <Input
+                      v-model="imageCountDraft"
+                      type="text"
+                      inputmode="numeric"
+                      autocomplete="off"
+                      block
+                      root-class="studio-count-input"
+                      :aria-label="`图片数量，1 至 ${props.imageMaxN} 张`"
+                      :disabled="isSending"
+                      @blur="commitImageCount"
+                      @keydown.enter.stop.prevent="commitImageCount"
+                    />
+                    <p class="studio-size-current">可输入 1 至 {{ props.imageMaxN }} 张</p>
                   </div>
                   <div class="studio-size-section">
                     <div class="studio-size-label">格式</div>
                     <div class="studio-choice-grid is-format">
                       <Button
-                        v-for="option in imageOutputFormatOptions"
+                        v-for="option in props.imageOutputFormats"
                         :key="option.value"
                         size="sm"
                         :variant="props.imageForm.outputFormat === option.value ? 'primary' : 'outline'"
@@ -241,30 +245,32 @@
                         {{ option.label }}
                       </Button>
                     </div>
-                    <p v-if="!isGifModelSelected" class="studio-size-current">GIF/SVG 需选择 gpt-image-2.6 系列模型</p>
+                    <p v-if="!props.imageOutputFormats.length" class="studio-size-current">图片格式能力不可用，请刷新模型目录</p>
                   </div>
                   <div v-if="isGifOutputSelected" class="studio-size-section">
                     <div class="studio-size-label">GIF 参数</div>
                     <div class="studio-frame-fields">
                       <label class="studio-frame-field">
                         <span>帧数</span>
-                        <input
+                        <Input
                           v-model="imageFrameCountValue"
                           type="text"
                           inputmode="numeric"
                           autocomplete="off"
                           placeholder="可选"
+                          block
                           :disabled="isSending"
                         />
                       </label>
                       <label class="studio-frame-field">
                         <span>帧间隔（毫秒）</span>
-                        <input
+                        <Input
                           v-model="imageFrameDurationMsValue"
                           type="text"
                           inputmode="numeric"
                           autocomplete="off"
                           placeholder="可选"
+                          block
                           :disabled="isSending"
                         />
                       </label>
@@ -367,16 +373,14 @@
 <script setup lang="ts">
 import { Icon } from '@iconify/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Button } from 'nanocat-ui'
+import { Button, Input } from 'nanocat-ui'
 import { GroupedSelectMenu } from 'nanocat-ui'
 import StudioToolbarSelectButton from '@/components/studio/StudioToolbarSelectButton.vue'
 import {
-  DEFAULT_IMAGE_OUTPUT_FORMAT,
   DEFAULT_IMAGE_SIZE,
   formatImageSizeLabel,
   imageCountOptions,
-  imageOutputFormatOptions as buildImageOutputFormatOptions,
-  isGifImageModel,
+  normalizeImageCount,
   resolveImageSizePresets,
   type ImageSizeOption,
   type ImageSizeResolution,
@@ -396,6 +400,7 @@ const props = defineProps<{
   imageModelOptions: string[]
   imageHighResolutionEnabled: boolean
   imageMaxN: number
+  imageOutputFormats: ImageSizeOption[]
   references: StudioReference[]
   /** 目标 #355：对话文件附件（仅 chat 模式展示/使用），与 references 图片通道分开。 */
   chatAttachments?: StudioChatAttachment[]
@@ -504,18 +509,7 @@ const resolutionOptions = computed(() => {
   return order.filter((value) => values.has(value)).map((value) => ({ label: value === 'auto' ? '自动' : value, value }))
 })
 const selectedSizeDetailLabel = computed(() => formatImageSizeLabel(props.imageForm.size))
-/** 输出格式：gif/svg 仅在 2.6 系列（GIF_IMAGE_MODELS）下可选 */
-const isGifModelSelected = computed(() => isGifImageModel(props.imageForm.model))
 const isGifOutputSelected = computed(() => props.imageForm.outputFormat === 'gif')
-const imageOutputFormatOptions = computed<ImageSizeOption[]>(() => (
-  buildImageOutputFormatOptions(props.imageForm.model)
-    .filter((option) => option.value !== 'svg' || props.references.length === 0)
-))
-watch(() => props.references.length, (count) => {
-  if (count > 0 && props.imageForm.outputFormat === 'svg') {
-    emit('update:imageOutputFormat', DEFAULT_IMAGE_OUTPUT_FORMAT)
-  }
-})
 const imageFrameCountValue = computed({
   get: () => props.imageForm.frameCount,
   set: (value: string) => emit('update:imageFrameCount', value),
@@ -524,15 +518,26 @@ const imageFrameDurationMsValue = computed({
   get: () => props.imageForm.frameDurationMs,
   set: (value: string) => emit('update:imageFrameDurationMs', value),
 })
-const imageCountValue = computed({
-  get: () => props.imageForm.n,
-  set: (value: number | string) => {
-    const count = Number(value)
-    if (!Number.isFinite(count)) return
-    const maximum = Math.max(1, Math.trunc(Number(props.imageMaxN) || 1))
-    emit('update:imageCount', Math.min(maximum, Math.max(1, Math.trunc(count))))
-  },
-})
+const imageCountDraft = ref(String(props.imageForm.n))
+
+watch([() => props.imageForm.n, () => props.imageMaxN], ([count]) => {
+  imageCountDraft.value = String(normalizeImageCount(count, props.imageMaxN))
+}, { flush: 'sync' })
+
+function setImageCount(value: unknown) {
+  const count = normalizeImageCount(value, props.imageMaxN)
+  imageCountDraft.value = String(count)
+  emit('update:imageCount', count)
+}
+
+function commitImageCount() {
+  setImageCount(imageCountDraft.value)
+}
+
+function handleSubmit() {
+  if (props.mode === 'image') commitImageCount()
+  emit('submit')
+}
 const canAttachReferences = computed(() => props.mode === 'image' || props.mode === 'chat' || props.mode === 'file')
 /** 目标 #355：文件附件仅在 chat 对话模式开放（不影响 image/file/search 语义）。 */
 const canAttachFileDocuments = computed(() => props.mode === 'chat')
@@ -724,8 +729,10 @@ function isImageFile(file: File) {
 
 function handleOutsideClick(event: MouseEvent) {
   if (!settingsOpen.value) return
-  const target = event.target as Node
+  const target = event.target
+  if (!(target instanceof Element)) return
   if (settingsAnchorRef.value?.contains(target)) return
+  if (target.closest('.grouped-select-menu')) return
   closeSettings()
 }
 
@@ -1239,22 +1246,8 @@ onBeforeUnmount(() => {
 }
 
 .studio-count-input {
-  width: 100%;
   min-width: 0;
-  box-sizing: border-box;
-  border: 1px solid hsl(var(--border));
-  border-radius: 0.55rem;
-  background: hsl(var(--background));
-  padding: 0.45rem 0.55rem;
-  color: hsl(var(--foreground));
-  font: inherit;
-  font-size: 0.75rem;
-  outline: none;
-}
-
-.studio-count-input:focus {
-  border-color: hsl(var(--ring));
-  box-shadow: 0 0 0 2px hsl(var(--ring) / 0.18);
+  margin-top: 0.45rem;
 }
 
 .studio-frame-fields {
@@ -1270,24 +1263,6 @@ onBeforeUnmount(() => {
   color: hsl(var(--muted-foreground));
   font-size: 0.72rem;
   font-weight: 700;
-}
-
-.studio-frame-field input {
-  width: 100%;
-  min-width: 0;
-  box-sizing: border-box;
-  border: 1px solid hsl(var(--border));
-  border-radius: 0.55rem;
-  background: hsl(var(--background));
-  padding: 0.45rem 0.55rem;
-  color: hsl(var(--foreground));
-  font: inherit;
-  outline: none;
-}
-
-.studio-frame-field input:focus {
-  border-color: hsl(var(--ring));
-  box-shadow: 0 0 0 2px hsl(var(--ring) / 0.18);
 }
 
 .studio-size-current {

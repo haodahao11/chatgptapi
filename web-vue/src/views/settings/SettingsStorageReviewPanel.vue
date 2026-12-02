@@ -12,18 +12,53 @@
         </div>
       </div>
 
-      <FormField label="存储模式">
-        <div class="w-full">
-          <GroupedSelectMenu
-            v-model="imageStorage.mode"
-            :options="imageStorageModeOptions"
-            :disabled="fieldReadOnly('image_storage.mode')"
-            selected-indicator="none"
-            aria-label="图片存储模式"
-            block
-          />
+      <p v-if="!imageStorage.enabled" class="text-xs text-muted-foreground" role="status">
+        图片存储未启用，当前生成图片保存到本地。
+      </p>
+
+      <FormField label="存储模式（单选）">
+        <div class="settings-check-grid" role="group" aria-label="图片存储模式，单选">
+          <div
+            v-for="option in imageStorageModeOptions"
+            :key="option.value"
+            class="settings-check-item"
+            :class="{ 'is-selected': imageStorage.mode === option.value }"
+          >
+            <div class="settings-check-control">
+              <Checkbox
+                :model-value="imageStorage.mode === option.value"
+                :disabled="fieldReadOnly('image_storage.mode')"
+                @click.capture="handleImageStorageModeClick($event, option.value)"
+                @update:model-value="selectImageStorageMode(option.value)"
+              >{{ option.label }}</Checkbox>
+            </div>
+          </div>
         </div>
       </FormField>
+
+      <template v-if="imageStorage.mode === 'cfbed'">
+        <FormField label="CF 图床 API 地址">
+          <Input
+            v-model.trim="imageStorage.cfbed_api_url"
+            block
+            :disabled="fieldReadOnly('image_storage.cfbed_api_url')"
+            placeholder="https://tu.552500.xyz"
+          />
+        </FormField>
+        <FormField label="上传认证码（密码）">
+          <Input
+            v-model="imageStorage.cfbed_password"
+            type="password"
+            block
+            :disabled="fieldReadOnly('image_storage.cfbed_password')"
+            :placeholder="imageStorage.has_cfbed_password ? '已配置，留空不修改' : '请输入 CF 图床上传认证码'"
+          />
+        </FormField>
+        <p class="text-xs text-muted-foreground">
+          保存设置后生效。支持站点地址或 /upload 地址；图片、GIF、SVG 按实际格式上传，图床需允许对应格式。
+          图库删除仅移除本项目记录，远程文件保留，可在图床后台删除。
+        </p>
+      </template>
 
       <div v-if="imageStorage.mode === 'r2'" class="settings-r2-section">
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -282,7 +317,6 @@ import ModalBody from '@/components/ai/ModalBody.vue'
 import ModalFooter from '@/components/ai/ModalFooter.vue'
 import ModalHeader from '@/components/ai/ModalHeader.vue'
 import ModalShell from '@/components/ai/ModalShell.vue'
-import { GroupedSelectMenu } from 'nanocat-ui'
 import type { Settings } from '@/types/api'
 import {
   settingsFieldOptions,
@@ -321,6 +355,20 @@ const fieldReadOnly = (path: string) => settingsFieldReadOnly(props.fields, path
 const imageStorageModeOptions = computed(() => (
   settingsFieldOptions(props.fields, 'image_storage.mode', imageStorage.value.mode)
 ))
+
+function selectImageStorageMode(mode: string) {
+  if (fieldReadOnly('image_storage.mode')) return
+  imageStorage.value.mode = mode as NonNullable<Settings['image_storage']>['mode']
+  if (mode !== 'local' && !fieldReadOnly('image_storage.enabled')) {
+    imageStorage.value.enabled = true
+  }
+}
+
+function handleImageStorageModeClick(event: Event, mode: string) {
+  if (imageStorage.value.mode !== mode) return
+  event.preventDefault()
+  selectImageStorageMode(mode)
+}
 
 function formatBytes(value: number) {
   if (!Number.isFinite(value) || value <= 0) return '0 B'
@@ -433,6 +481,11 @@ function healthClass(status: string) {
 .settings-check-item:hover {
   border-color: hsl(var(--foreground) / 0.18);
   background: hsl(var(--muted) / 0.24);
+}
+
+.settings-check-item.is-selected {
+  border-color: hsl(var(--primary) / 0.45);
+  background: hsl(var(--primary) / 0.06);
 }
 
 .settings-check-control {

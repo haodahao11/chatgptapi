@@ -1147,7 +1147,7 @@ class ImageTaskService:
         backend = None
         with self._lock:
             request_payload = dict(self._tasks.get(key) or {})
-        request_payload["response_format"] = "b64_json"
+        request_payload["response_format"] = "url"
         try:
             from services.openai_backend_api import OpenAIBackendAPI
             from services.protocol.conversation import format_image_result
@@ -1169,7 +1169,7 @@ class ImageTaskService:
                 raise RuntimeError("图片 URL 解析失败")
 
             image_items = [
-                {"b64_json": __import__("base64").b64encode(image_data).decode("ascii")}
+                {"image_bytes": image_data}
                 for image_data in backend.download_image_bytes(image_urls)
             ]
             with self._lock:
@@ -1180,7 +1180,7 @@ class ImageTaskService:
             formatted = format_image_result(
                 image_items,
                 "",  # prompt 已不重要，结果已经拿到了
-                "b64_json",
+                "url",
                 base_url,
                 int(time.time()),
                 requested_size=size,

@@ -42,6 +42,7 @@ from services.config import (
     DEFAULT_THIRD_PARTY_APPS,
     config,
 )
+from utils.helper import DEFAULT_GIF_MODELS, PUBLIC_IMAGE_MODELS, normalize_gif_models
 
 
 SETTINGS_SCHEMA_VERSION = 1
@@ -59,6 +60,7 @@ _MANAGED_TOP_LEVEL_FIELDS = (
     "image_poll_interval_secs",
     "image_account_concurrency",
     "image_max_n",
+    "gif_models",
     "account_processing_concurrency",
     "image_account_retry_enabled",
     "image_upscale_enabled",
@@ -82,6 +84,7 @@ _MANAGED_TOP_LEVEL_FIELDS = (
 _SENSITIVE_PATHS = (
     ("ai_review", "api_key"),
     ("image_storage", "webdav_password"),
+    ("image_storage", "cfbed_password"),
     ("genbox_push", "push_key"),
     ("backup", "secret_access_key"),
     ("backup", "passphrase"),
@@ -252,6 +255,7 @@ _FIELD_SPECS: dict[str, dict[str, Any]] = {
     "image_poll_interval_secs": _numeric_field_metadata("image_poll_interval_secs"),
     "image_account_concurrency": _numeric_field_metadata("image_account_concurrency"),
     "image_max_n": _numeric_field_metadata("image_max_n"),
+    "gif_models": _field_metadata(list(DEFAULT_GIF_MODELS), options=sorted(PUBLIC_IMAGE_MODELS)),
     "account_processing_concurrency": _numeric_field_metadata("account_processing_concurrency"),
     "image_account_retry_enabled": _field_metadata(True),
     "image_upscale_enabled": _field_metadata(False),
@@ -271,12 +275,14 @@ _FIELD_SPECS: dict[str, dict[str, Any]] = {
     "ai_review.model": _field_metadata(""),
     "ai_review.prompt": _field_metadata(""),
     "image_storage.enabled": _field_metadata(False),
-    "image_storage.mode": _field_metadata("local", options=("local", "webdav", "both", "r2")),
+    "image_storage.mode": _field_metadata("local", options=("local", "webdav", "both", "r2", "cfbed")),
     "image_storage.webdav_url": _field_metadata(""),
     "image_storage.webdav_username": _field_metadata(""),
     "image_storage.webdav_password": _field_metadata("", sensitive=True),
     "image_storage.webdav_root_path": _field_metadata(DEFAULT_IMAGE_STORAGE["webdav_root_path"]),
     "image_storage.public_base_url": _field_metadata(""),
+    "image_storage.cfbed_api_url": _field_metadata(""),
+    "image_storage.cfbed_password": _field_metadata("", sensitive=True),
     "genbox_push.enabled": _field_metadata(False),
     "genbox_push.base_url": _field_metadata(""),
     "genbox_push.source_id": _field_metadata(""),
@@ -538,6 +544,7 @@ class SettingsManagementService:
                 "account_processing_concurrency",
                 effective.get("account_processing_concurrency"),
             ),
+            gif_models=normalize_gif_models(effective.get("gif_models", list(DEFAULT_GIF_MODELS))),
             image_account_retry_enabled=_bool(effective.get("image_account_retry_enabled"), True),
             image_upscale_enabled=_bool(effective.get("image_upscale_enabled"), False),
             image_upscale_engine=_enum(
@@ -576,7 +583,7 @@ class SettingsManagementService:
             ),
             image_storage=ImageStorageSettings(
                 enabled=_bool(image_storage.get("enabled"), False),
-                mode=_enum(image_storage.get("mode"), "local", {"local", "webdav", "both", "r2"}),
+                mode=_enum(image_storage.get("mode"), "local", {"local", "webdav", "both", "r2", "cfbed"}),
                 webdav_url=_url(image_storage.get("webdav_url")),
                 webdav_username=_text(image_storage.get("webdav_username")),
                 webdav_password="",
@@ -586,6 +593,9 @@ class SettingsManagementService:
                     or str(DEFAULT_IMAGE_STORAGE["webdav_root_path"])
                 ),
                 public_base_url=_url(image_storage.get("public_base_url")),
+                cfbed_api_url=_url(image_storage.get("cfbed_api_url")),
+                cfbed_password="",
+                has_cfbed_password=bool(_text(stored_image_storage.get("cfbed_password"))),
             ),
             genbox_push=GenBoxPushSettings(
                 enabled=_bool(genbox_push.get("enabled"), False),

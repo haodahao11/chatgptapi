@@ -81,6 +81,7 @@ export interface Settings {
   image_poll_interval_secs: number
   image_account_concurrency: number
   image_max_n: number
+  gif_models: string[]
   account_processing_concurrency: number
   image_account_retry_enabled: boolean
   image_upscale_enabled: boolean
@@ -104,13 +105,16 @@ export interface Settings {
   }
   image_storage: {
     enabled: boolean
-    mode: 'local' | 'webdav' | 'both' | 'r2'
+    mode: 'local' | 'webdav' | 'both' | 'r2' | 'cfbed'
     webdav_url: string
     webdav_username: string
     webdav_password: string
     has_webdav_password: boolean
     webdav_root_path: string
     public_base_url: string
+    cfbed_api_url: string
+    cfbed_password: string
+    has_cfbed_password: boolean
   }
   genbox_push: SettingsGenBoxPush
   backup: {
@@ -401,7 +405,7 @@ export interface DashboardResponse {
     application_database: Record<string, unknown>
     image_storage: {
       enabled: boolean
-      mode: 'local' | 'webdav' | 'both' | 'r2'
+      mode: 'local' | 'webdav' | 'both' | 'r2' | 'cfbed'
       status: 'not_checked'
       available: boolean | null
       image_count: number | null

@@ -60,11 +60,19 @@ class ChatRequirements:
     raw_finalize: Optional[Dict[str, Any]] = None
 
 
+class MemoryStateInvalidError(ValueError):
+    """上游 m3m 字段存在但无法解析为布尔状态。"""
+
+
 DEFAULT_CLIENT_VERSION = "prod-a194cd50d4416d3c0b47c740f206b12ce60f5887"
 DEFAULT_CLIENT_BUILD_NUMBER = "6708908"
 DEFAULT_POW_SCRIPT = "https://chatgpt.com/backend-api/sentinel/sdk.js"
 CODEX_IMAGE_MODEL = "codex-gpt-image-2"
 CODEX_RESPONSES_MODEL = "gpt-5.5"
+IMAGE_POLL_TASK_QUERY_TIMEOUT_SECS = 5.0
+IMAGE_POLL_CONVERSATION_QUERY_TIMEOUT_SECS = 10.0
+# curl 的毫秒超时取整后为 0 会变成无限等待，不能发起不足 1ms 的请求。
+IMAGE_POLL_MIN_REQUEST_TIMEOUT_SECS = 0.001
 
 # --- 图片模型 slug / codex tools 可配置常量（待抓包实测确认）---
 # gpt-image-2.6 的【上游真实 slug 尚无实测结论】（多次抓包意图 blocked，见探索图）。
@@ -501,6 +509,119 @@ class OpenAIBackendAPI:
             headers.update(extra)
         return headers
 
+    def _request_memory_settings(
+        self,
+        method: str,
+        path: str,
+        account_id: str,
+        *,
+        timeout_secs: float = 20.0,
+        json_body: dict[str, Any] | None = None,
+    ) -> Any:
+        """在账号会话内访问记忆接口，并限制响应大小和错误暴露。"""
+        account_id = str(account_id or "").strip()
+        if not account_id:
+            raise ValueError("缺少上游账号 ID，无法操作记忆")
+        extra = {"Accept": "application/json", "ChatGPT-Account-ID": account_id}
+        request_options: dict[str, Any] = {}
+        if json_body is not None:
+            extra["Content-Type"] = "application/json"
+            request_options["json"] = json_body
+        if method == "GET":
+            extra["Oai-Ep-Cache-Bypass"] = "true"
+        response = self.session.request(
+            method,
+            self.base_url + path,
+            headers=self._headers(path, extra),
+            timeout=timeout_secs,
+            allow_redirects=False,
+            stream=True,
+            **request_options,
+        )
+        try:
+            if response.status_code == 401:
+                raise InvalidAccessTokenError("记忆接口认证失败 (HTTP 401)")
+            if not 200 <= response.status_code < 300:
+                raise UpstreamHTTPError(path, int(response.status_code), "记忆设置请求失败")
+            if method != "GET":
+                return None
+            chunks = bytearray()
+            for chunk in response.iter_content(chunk_size=64 * 1024):
+                chunks.extend(chunk)
+                if len(chunks) > 1024 * 1024:
+                    raise ValueError("上游记忆设置响应过大")
+            try:
+                payload = json.loads(chunks)
+            except (ValueError, UnicodeDecodeError, RecursionError) as exc:
+                raise ValueError("上游记忆设置响应无效") from exc
+            if not isinstance(payload, dict):
+                raise ValueError("上游记忆设置响应无效")
+            return payload
+        finally:
+            try:
+                response.close()
+            except Exception:
+                pass
+
+    def get_memory_enabled(self, account_id: str, *, timeout_secs: float = 20.0) -> bool | None:
+        """读取 m3m；字段缺失表示未知，不等同于关闭。"""
+        payload = self._request_memory_settings(
+            "GET", "/backend-api/settings/user", account_id, timeout_secs=timeout_secs,
+        )
+        pending = [payload]
+        while pending:
+            current = pending.pop()
+            if isinstance(current, dict):
+                for key, value in current.items():
+                    if str(key).casefold() != "m3m":
+                        continue
+                    while isinstance(value, dict):
+                        wrapped = {str(key).casefold(): item for key, item in value.items()}
+                        field = next((key for key in ("enabled", "value", "is_enabled") if key in wrapped), None)
+                        if field is None:
+                            break
+                        value = wrapped[field]
+                    if isinstance(value, bool):
+                        return value
+                    if isinstance(value, str) and value.strip().casefold() in {"true", "false"}:
+                        return value.strip().casefold() == "true"
+                    raise MemoryStateInvalidError("上游记忆状态格式无效")
+                pending.extend(reversed(list(current.values())))
+            elif isinstance(current, list):
+                pending.extend(reversed(current))
+        return None
+
+    def set_memory_enabled(self, account_id: str, enabled: bool, *, timeout_secs: float = 20.0) -> None:
+        """切换记忆开关，不删除已有记忆。"""
+        if not isinstance(enabled, bool):
+            raise ValueError("记忆开关必须为布尔值")
+        path = "/backend-api/settings/account_user_setting?feature=m3m&value=" + str(enabled).lower()
+        self._request_memory_settings("PATCH", path, account_id, timeout_secs=timeout_secs)
+
+    def clear_saved_memories(self, account_id: str, *, timeout_secs: float = 20.0) -> None:
+        """清空账号已保存记忆，不切换记忆开关。"""
+        self._request_memory_settings(
+            "DELETE", "/backend-api/settings/clear_account_user_memory", account_id,
+            timeout_secs=timeout_secs, json_body={},
+        )
+
+    def saved_memories_empty(self, account_id: str, *, timeout_secs: float = 20.0) -> bool | None:
+        """只验证是否为空，不持久化或暴露记忆内容。"""
+        payload = self._request_memory_settings(
+            "GET", "/backend-api/memories?include_memory_entries=true", account_id,
+            timeout_secs=timeout_secs,
+        )
+        entries = payload.get("memories")
+        tokens = payload.get("memory_num_tokens")
+        valid_tokens = isinstance(tokens, (int, float)) and not isinstance(tokens, bool) and tokens >= 0
+        if isinstance(entries, list) and entries:
+            return False
+        if valid_tokens and tokens > 0:
+            return False
+        if isinstance(entries, list) and valid_tokens and tokens == 0:
+            return True
+        return None
+
     @staticmethod
     def _signed_asset_headers(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
         return dict(extra or {})
@@ -778,6 +899,7 @@ class OpenAIBackendAPI:
         result = {
             "email": me_payload.get("email"),
             "user_id": me_payload.get("id"),
+            "account_id": str(default_account.get("account_id") or "").strip(),
             "quota": quota,
             "image_quota_unknown": image_quota_unknown,
             "limits_progress": limits_progress,
@@ -3303,7 +3425,8 @@ class OpenAIBackendAPI:
         - Subsequent polls are image_poll_interval_secs apart (default 5s).
         - Failures marked retryable by the canonical image-failure policy back
           off exponentially (capped at 16s, +jitter), honoring Retry-After.
-        - All sleeps stay within timeout_secs; on exhaustion raises ImagePollTimeoutError.
+        - 查询和等待共用 timeout_secs；每次查询受单次上限和剩余预算约束。
+        - 预算耗尽时保留已发现的图片 ID，无结果时按现有策略报告失败。
         """
         self._reset_image_result_timing()
         started_at = time.monotonic()
@@ -3408,12 +3531,19 @@ class OpenAIBackendAPI:
             raise exc
 
         while _remaining() > 0:
+            remaining = _remaining()
+            if remaining < 2 * IMAGE_POLL_MIN_REQUEST_TIMEOUT_SECS:
+                break
             attempt += 1
             task_count = 0
             task_check_ok = False
             task_query_started = time.perf_counter()
             try:
-                tasks = self._query_backend_tasks(conversation_id=conversation_id, timeout_secs=5.0)
+                # 任务诊断最多占剩余预算的一半，给实际结果查询保留时间。
+                tasks = self._query_backend_tasks(
+                    conversation_id=conversation_id,
+                    timeout_secs=min(IMAGE_POLL_TASK_QUERY_TIMEOUT_SECS, remaining / 2),
+                )
                 task_count = len(tasks)
                 task_check_ok = True
                 task_probe_failure = None
@@ -3489,10 +3619,16 @@ class OpenAIBackendAPI:
                     (time.perf_counter() - task_query_started) * 1000,
                 )
 
+            remaining = _remaining()
+            if remaining < IMAGE_POLL_MIN_REQUEST_TIMEOUT_SECS:
+                break
             conversation_query_started = time.perf_counter()
             try:
                 try:
-                    conversation = self._get_conversation(conversation_id)
+                    conversation = self._get_conversation(
+                        conversation_id,
+                        timeout_secs=min(IMAGE_POLL_CONVERSATION_QUERY_TIMEOUT_SECS, remaining),
+                    )
                 finally:
                     self._add_image_result_timing(
                         "poll_request_ms",
@@ -3610,6 +3746,15 @@ class OpenAIBackendAPI:
             wait = min(interval, max(0.0, _remaining()))
             if wait > 0:
                 self._sleep_for_image_poll(wait)
+        if file_ids or sediment_ids:
+            logger.info({
+                "event": "image_poll_budget_exhausted_with_results",
+                "conversation_id": conversation_id,
+                "attempts_made": attempt,
+                "file_ids": file_ids,
+                "sediment_ids": sediment_ids,
+            })
+            return file_ids, sediment_ids
         timeout_failure = image_failure("image_poll_timeout")
         final_failure = merge_message_failure(pending_task_failure, task_probe_failure)
         final_failure = merge_message_failure(final_failure, conversation_transport_failure)

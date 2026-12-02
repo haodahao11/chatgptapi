@@ -70,6 +70,21 @@
       </FormField>
     </FormSection>
 
+    <FormSection title="GIF / SVG 模型">
+      <p class="text-xs text-muted-foreground">为所选模型开放 GIF 和 SVG 输出，全部取消后关闭。上游需具备相应生成能力。</p>
+      <div class="settings-check-grid">
+        <div v-for="model in gifModelOptions" :key="model.value" class="settings-check-item">
+          <div class="settings-check-control">
+            <Checkbox
+              :model-value="settings.gif_models.includes(model.value)"
+              :disabled="fieldReadOnly('gif_models')"
+              @update:model-value="setGifModel(model.value, Boolean($event))"
+            >{{ model.label }}</Checkbox>
+          </div>
+        </div>
+      </div>
+    </FormSection>
+
     <FormSection title="图片放大">
       <div class="settings-check-grid settings-check-grid--single">
         <div class="settings-check-item">
@@ -142,6 +157,17 @@ defineEmits<{
 }>()
 
 const fieldReadOnly = (path: string) => settingsFieldReadOnly(props.fields, path)
+const gifModelOptions = computed(() => (
+  settingsFieldOptions(props.fields, 'gif_models', props.settings.gif_models)
+))
+
+function setGifModel(model: string, enabled: boolean) {
+  const selected = new Set(props.settings.gif_models)
+  if (enabled) selected.add(model)
+  else selected.delete(model)
+  props.settings.gif_models = [...selected]
+}
+
 const imageUpscaleEngineOptions = computed(() => (
   settingsFieldOptions(props.fields, 'image_upscale_engine', props.settings.image_upscale_engine)
 ))

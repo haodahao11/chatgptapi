@@ -49,6 +49,8 @@ DEFAULT_IMAGE_STORAGE = {
     "webdav_password": "",
     "webdav_root_path": "chatgpt2api/images",
     "public_base_url": "",
+    "cfbed_api_url": "",
+    "cfbed_password": "",
 }
 
 DEFAULT_GENBOX_PUSH = {
@@ -179,14 +181,13 @@ def _normalize_backup_settings(value: object) -> dict[str, object]:
 def _normalize_image_storage_settings(value: object) -> dict[str, object]:
     source = value if isinstance(value, dict) else {}
     mode = str(source.get("mode") or "local").strip().lower()
-    if mode not in {"local", "webdav", "both", "r2"}:
+    if mode not in {"local", "webdav", "both", "r2", "cfbed"}:
         mode = "local"
     enabled = _normalize_bool(source.get("enabled"), False)
-    if not enabled:
-        mode = "local"
     root_path = str(source.get("webdav_root_path") or DEFAULT_IMAGE_STORAGE["webdav_root_path"]).strip().strip("/")
     normalized = copy.deepcopy(source)
     normalized.pop("has_webdav_password", None)
+    normalized.pop("has_cfbed_password", None)
     normalized.update({
         "enabled": enabled,
         "mode": mode,
@@ -195,6 +196,8 @@ def _normalize_image_storage_settings(value: object) -> dict[str, object]:
         "webdav_password": str(source.get("webdav_password") or "").strip(),
         "webdav_root_path": root_path or str(DEFAULT_IMAGE_STORAGE["webdav_root_path"]),
         "public_base_url": str(source.get("public_base_url") or "").strip().rstrip("/"),
+        "cfbed_api_url": str(source.get("cfbed_api_url") or "").strip().rstrip("/"),
+        "cfbed_password": str(source.get("cfbed_password") or "").strip(),
         # Retained only for migrating the pre-target single R2 configuration.
         "r2_account_id": str(source.get("r2_account_id") or "").strip(),
         "r2_access_key_id": str(source.get("r2_access_key_id") or "").strip(),
@@ -443,6 +446,15 @@ def _validate_image_storage_settings(settings: dict[str, object]) -> None:
     if not _normalize_bool(settings.get("enabled"), False):
         return
     mode = str(settings.get("mode") or "local").strip().lower()
+    if mode == "cfbed":
+        from services.cfbed_client import CFBedError, normalize_cfbed_api_url
+
+        try:
+            settings["cfbed_api_url"] = normalize_cfbed_api_url(str(settings.get("cfbed_api_url") or ""))
+        except CFBedError as exc:
+            raise ValueError(str(exc)) from None
+        if not str(settings.get("cfbed_password") or "").strip():
+            raise ValueError("启用 CF 图床后必须填写上传认证码")
     if mode in {"webdav", "both"}:
         if not str(settings.get("webdav_url") or "").strip():
             raise ValueError("启用 WebDAV 图片存储后必须填写 WebDAV URL")
@@ -612,6 +624,13 @@ class ConfigStore:
         )
 
     @property
+    def gif_models(self) -> list[str]:
+        from utils.helper import DEFAULT_GIF_MODELS, normalize_gif_models
+
+        self.reload_if_changed()
+        return normalize_gif_models(self.data.get("gif_models", list(DEFAULT_GIF_MODELS)))
+
+    @property
     def image_max_n(self) -> int:
         self.reload_if_changed()
         return normalize_integer_setting(
@@ -766,6 +785,7 @@ class ConfigStore:
             data["image_poll_initial_wait_secs"] = self.image_poll_initial_wait_secs
             data["image_account_concurrency"] = self.image_account_concurrency
             data["image_max_n"] = self.image_max_n
+            data["gif_models"] = self.gif_models
             data["account_processing_concurrency"] = self.account_processing_concurrency
             data["image_account_retry_enabled"] = self.image_account_retry_enabled
             data["image_upscale_enabled"] = self.image_upscale_enabled
@@ -863,6 +883,10 @@ class ConfigStore:
 
             for key in _REMOVED_TOP_LEVEL_SETTINGS:
                 updates.pop(key, None)
+            if "gif_models" in updates:
+                from utils.helper import normalize_gif_models
+
+                updates["gif_models"] = normalize_gif_models(updates["gif_models"])
             if "backup" in updates:
                 updates["backup"] = _normalize_backup_settings(updates.get("backup"))
             if "image_storage" in updates:

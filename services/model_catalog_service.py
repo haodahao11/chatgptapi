@@ -15,8 +15,8 @@ from services.account_service import account_service
 from services.config import config
 from utils.helper import (
     CODEX_IMAGE_MODEL,
-    GIF_IMAGE_MODELS,
     WEB_IMAGE_MODELS,
+    image_output_format_capabilities,
 )
 
 
@@ -142,8 +142,14 @@ class ModelCatalogService:
             for model in image_models
             if model == CODEX_IMAGE_MODEL or model.endswith(f"-{CODEX_IMAGE_MODEL}")
         ]
-        # GIF/SVG 输出仅 GIF_IMAGE_MODELS 支持；能力位只暴露当前目录里真实可用的模型。
-        gif_image_models = [model for model in image_models if model in GIF_IMAGE_MODELS]
+        image_output_formats = {
+            model: image_output_format_capabilities(model) for model in image_models
+        }
+        # 保留旧能力字段，内容由统一格式能力派生。
+        gif_image_models = [
+            model for model, formats in image_output_formats.items()
+            if any(item["value"] == "gif" for item in formats)
+        ]
         # 默认画图模型优先 gpt-image-2.6，不可用时依次回退 2.6 变体 / gpt-image-2 / 首个。
         default_image_model = next(
             (model for model in ("gpt-image-2.6", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst") if model in image_models),
@@ -158,6 +164,7 @@ class ModelCatalogService:
             "high_resolution_image_models": high_resolution_models,
             "image_max_n": config.image_max_n,
             "gif_image_models": gif_image_models,
+            "image_output_formats": image_output_formats,
         }
         source = {"chat": chat_source, "image": image_source}
         revision_payload = {
@@ -180,6 +187,7 @@ class ModelCatalogService:
                 high_resolution_image_models=tuple(high_resolution_models),
                 image_max_n=capabilities["image_max_n"],
                 gif_image_models=tuple(gif_image_models),
+                image_output_formats=image_output_formats,
             ),
             source=ModelCatalogSource(**source),
         )

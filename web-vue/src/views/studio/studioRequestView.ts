@@ -5,6 +5,7 @@ import {
   DEFAULT_IMAGE_QUALITY,
   imageTasksApi,
   normalizeImageCount,
+  normalizeImageOutputFormat,
   type ImageTask,
 } from '@/api/imageTasks'
 import type { StudioComposeMode, StudioConversation, StudioImageForm, StudioMessage } from '@/components/studio/types'
@@ -97,8 +98,7 @@ export async function createStudioImageTask(input: StudioImageTaskInput): Promis
   const n = normalizeImageCount(input.imageForm.n)
   const size = input.imageForm.size
   const quality = input.imageForm.quality || DEFAULT_IMAGE_QUALITY
-  // gif/svg 仅 2.6 系列支持，其它模型/非法值在 imageTasks 内自动回退 png
-  const outputFormat = input.imageForm.outputFormat
+  const outputFormat = normalizeImageOutputFormat(input.imageForm.outputFormat)
   const frameCount = outputFormat === 'gif' && input.imageForm.frameCount.trim()
     ? input.imageForm.frameCount
     : undefined

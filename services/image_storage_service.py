@@ -15,6 +15,7 @@ from curl_cffi import requests
 from fastapi import HTTPException
 from PIL import Image, ImageOps
 
+from services.cfbed_client import CFBED_REQUEST_TIMEOUT_SECS, CFBedClient
 from services.config import DATA_DIR, config
 from services.image_failure import ImageFailureError, image_failure
 from services.json_file import read_json_object, write_json_file
@@ -284,7 +285,11 @@ class ImageStorageService:
         return config.get_image_storage_settings()
 
     def mode(self) -> str:
-        return _clean(self.settings().get("mode")) or "local"
+        settings = self.settings()
+        # 停用时只改变实际存储行为，不覆盖用户保存的模式。
+        if not settings.get("enabled"):
+            return "local"
+        return _clean(settings.get("mode")) or "local"
 
     def _r2_targets(self) -> list[ImageStorageTarget]:
         image_storage_target_repository.ensure_legacy_target(self.settings())
@@ -372,6 +377,8 @@ class ImageStorageService:
                 item["webdav"] = True
             if "r2" not in item and _clean(item.get("r2_storage_id")):
                 item["r2"] = True
+            if storage == "cfbed" and _clean(item.get("remote_url")):
+                item["cfbed"] = True
             clean[rel] = item
         return clean
 
@@ -607,7 +614,7 @@ class ImageStorageService:
             # deadline cannot leave an unindexed local or remote asset behind.
             _raise_if_save_deadline_elapsed(deadline_monotonic)
             mode = self.mode()
-            if mode not in {"local", "webdav", "both", "r2"}:
+            if mode not in {"local", "webdav", "both", "r2", "cfbed"}:
                 mode = "local"
             stored_local = False
             stored_webdav = False
@@ -629,6 +636,15 @@ class ImageStorageService:
                     stored_webdav = True
                 finally:
                     client.session.close()
+
+            if mode == "cfbed":
+                _raise_if_save_deadline_elapsed(deadline_monotonic)
+                timeout = CFBED_REQUEST_TIMEOUT_SECS
+                if deadline_monotonic is not None and deadline_monotonic > 0:
+                    timeout = min(timeout, max(0.001, deadline_monotonic - time.monotonic()))
+                remote_url = CFBedClient(self.settings()).upload(
+                    rel, image_data, resolved_mime, timeout=timeout,
+                )
 
             if mode == "r2":
                 targets = self._r2_targets()
@@ -675,6 +691,9 @@ class ImageStorageService:
                     item["r2_storage_id"] = r2_target.id
                     item["r2_key"] = r2_key
                     item["storage"] = "r2"
+                if mode == "cfbed":
+                    item["cfbed"] = True
+                    item["storage"] = "cfbed"
                 if dimensions:
                     item["width"], item["height"] = dimensions
             with self._index_guard():
@@ -703,6 +722,14 @@ class ImageStorageService:
             if Path(safe_rel).suffix.lower() == ".svg" and svg_dimensions(payload) is None:
                 raise HTTPException(status_code=404, detail="image not found")
             return payload
+        if bool(item.get("cfbed")):
+            payload = CFBedClient.get_bytes(_clean(item.get("remote_url")))
+            if Path(safe_rel).suffix.lower() == ".svg":
+                if svg_dimensions(payload) is None:
+                    raise ImageStorageError("CF 图床返回的 SVG 未通过安全校验")
+            elif not image_mime_from_bytes(payload, fallback=""):
+                raise ImageStorageError("CF 图床返回的内容不是有效图片")
+            return payload
         if bool(item.get("webdav")):
             client = WebDAVClient(self.settings())
             try:
@@ -728,6 +755,14 @@ class ImageStorageService:
             finally:
                 client.close()
         raise HTTPException(status_code=404, detail="image not found")
+
+    def cfbed_relative_path(self, url: str) -> str | None:
+        """仅映射已登记的图床资产，供现有推送流程定位本项目图片。"""
+        with self._index_guard():
+            for rel, item in self._load_clean_index().items():
+                if item.get("cfbed") and _clean(item.get("remote_url")) == url:
+                    return rel
+        return None
 
     def record_genbox_push(self, rel: str, *, status: str, sha256: str, updated_at: str) -> dict[str, str]:
         safe_rel = normalize_image_relative_path(rel)
@@ -789,6 +824,7 @@ class ImageStorageService:
                 items.get(safe_rel, {}).get("webdav")
                 or items.get(safe_rel, {}).get("r2")
                 or items.get(safe_rel, {}).get("r2_storage_id")
+                or items.get(safe_rel, {}).get("cfbed")
             )
         )
         return existing
@@ -868,6 +904,7 @@ class ImageStorageService:
                             snapshot.get(rel, {}).get("webdav")
                             or snapshot.get(rel, {}).get("r2")
                             or snapshot.get(rel, {}).get("r2_storage_id")
+                            or snapshot.get(rel, {}).get("cfbed")
                         ),
                         )
                         for rel, size in selected
@@ -884,6 +921,7 @@ class ImageStorageService:
                                 item.get("webdav")
                                 or item.get("r2")
                                 or item.get("r2_storage_id")
+                                or item.get("cfbed")
                             )
                         )
                         removals.append(LocalCopyRemoval(rel, size, remote_remains))
@@ -893,7 +931,7 @@ class ImageStorageService:
                             items[rel] = {
                                 **item,
                                 "local": False,
-                                "storage": "r2" if item.get("r2_storage_id") else "webdav",
+                                "storage": "cfbed" if item.get("cfbed") else ("r2" if item.get("r2_storage_id") else "webdav"),
                             }
                         else:
                             items.pop(rel, None)
@@ -976,11 +1014,12 @@ class ImageStorageService:
                     local = local_path.is_file()
                     webdav = bool(item.get("webdav"))
                     r2 = bool(item.get("r2") or item.get("r2_storage_id"))
-                    if not local and not webdav and not r2:
+                    cfbed = bool(item.get("cfbed"))
+                    if not local and not webdav and not r2 and not cfbed:
                         indexed.pop(rel, None)
                         changed = True
                         continue
-                    remote_storage = "r2" if r2 else ("webdav" if webdav else "")
+                    remote_storage = "cfbed" if cfbed else ("r2" if r2 else ("webdav" if webdav else ""))
                     storage = "both" if local and remote_storage else (remote_storage or "local")
                     local_size: int | None = None
                     if local:
@@ -989,7 +1028,7 @@ class ImageStorageService:
                         except OSError:
                             local = False
                             storage = remote_storage if remote_storage else "local"
-                    if not local and not webdav and not r2:
+                    if not local and not webdav and not r2 and not cfbed:
                         indexed.pop(rel, None)
                         changed = True
                         continue
@@ -1015,7 +1054,7 @@ class ImageStorageService:
                         }
                         if local_size is not None:
                             item["size"] = local_size
-                        if size_changed and (webdav or r2):
+                        if size_changed and (webdav or r2 or cfbed):
                             item["remote_sync_pending"] = True
                         indexed[rel] = item
                         changed = True
@@ -1028,7 +1067,7 @@ class ImageStorageService:
                     **item,
                     "rel": rel,
                     "path": rel,
-                    "url": self._r2_url_for_item(item) or self._public_url(rel, base_url),
+                    "url": (_clean(item.get("remote_url")) if item.get("cfbed") else self._r2_url_for_item(item)) or self._public_url(rel, base_url),
                 })
             if changed:
                 self._save_index(indexed)
@@ -1099,7 +1138,8 @@ class ImageStorageService:
             ):
                 return DeleteMutationResult(completed=False, removed=False), None
 
-            removed = False
+            # CF 图床的上传认证码不具备管理删除权限，此处仅删除本项目记录。
+            removed = bool(current and current.get("cfbed"))
             path = image_local_path(rel)
             if path.is_file():
                 try:

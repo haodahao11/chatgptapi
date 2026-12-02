@@ -1,12 +1,13 @@
-import { computed, reactive, watch } from 'vue'
+import { computed, reactive, watch, type Ref } from 'vue'
 import {
   DEFAULT_IMAGE_MODEL,
   DEFAULT_IMAGE_OUTPUT_FORMAT,
   DEFAULT_IMAGE_QUALITY,
   DEFAULT_IMAGE_SIZE,
   IMAGE_MODEL_PRESETS,
-  imageOutputFormatOptions,
   isImageSizeSupportedByModel,
+  normalizeImageCount,
+  normalizeImageOutputFormat,
   resolveImageOutputFormat,
   supportsImageOutputFormat,
 } from '@/api/imageTasks'
@@ -18,7 +19,7 @@ import {
 } from '@/lib/preferences'
 import type { StudioImageForm } from '@/components/studio/types'
 
-export function useStudioModelFormRuntime() {
+export function useStudioModelFormRuntime(hasReferences: Readonly<Ref<boolean>>) {
   const { catalog, imageModels, loadModelCatalog } = useModelCatalog()
   const imageForm = reactive<StudioImageForm>({
     model: getStringPreference(preferenceKeys.studioImageModel, DEFAULT_IMAGE_MODEL) || DEFAULT_IMAGE_MODEL,
@@ -41,27 +42,43 @@ export function useStudioModelFormRuntime() {
       || capabilities?.high_resolution_image_models.includes(imageForm.model),
     )
   })
-  /** 当前模型可选的输出格式：gif 仅在 gpt-image-2.6 等 GIF_IMAGE_MODELS 下出现 */
-  const imageOutputFormats = computed(() => imageOutputFormatOptions(imageForm.model))
-  const imageOutputFormat = computed(() => resolveImageOutputFormat(imageForm.model, imageForm.outputFormat))
+  function outputFormatsForRequest(model: string, withReferences: boolean) {
+    const formatsByModel = catalog.value?.capabilities.image_output_formats
+    const formats = formatsByModel && Object.hasOwn(formatsByModel, model) ? formatsByModel[model] : []
+    return formats.filter((item) => !withReferences || item.supports_edit)
+  }
+  const imageOutputFormats = computed(() => outputFormatsForRequest(imageForm.model, hasReferences.value))
   const imageMaxN = computed(() => {
     const configured = catalog.value?.capabilities.image_max_n
     return Number.isFinite(Number(configured)) ? Math.max(1, Math.trunc(Number(configured))) : 4
   })
-  watch(imageMaxN, (maximum) => {
-    if (imageForm.n > maximum) imageForm.n = maximum
-  }, { immediate: true })
+  function setImageCount(value: unknown) {
+    imageForm.n = normalizeImageCount(value, imageMaxN.value)
+  }
+
+  watch([() => imageForm.n, imageMaxN], () => {
+    setImageCount(imageForm.n)
+  }, { immediate: true, flush: 'sync' })
 
   function setImageOutputFormat(format: string) {
-    imageForm.outputFormat = resolveImageOutputFormat(imageForm.model, format)
+    imageForm.outputFormat = resolveImageOutputFormat(imageOutputFormats.value, format)
   }
+
+  async function resolveImageOutputFormatForRequest(model: string, format: string, withReferences: boolean) {
+    await loadModelCatalog()
+    return resolveImageOutputFormat(outputFormatsForRequest(model, withReferences), format)
+  }
+
+  // 草稿随模型、参考图和目录变化调整；实际发送仍严格校验快照。
+  watch([imageOutputFormats, () => imageForm.outputFormat], ([formats]) => {
+    if (!formats.length) return
+    imageForm.outputFormat = supportsImageOutputFormat(formats, imageForm.outputFormat)
+      ? normalizeImageOutputFormat(imageForm.outputFormat)
+      : (formats.find((item) => item.value === DEFAULT_IMAGE_OUTPUT_FORMAT) || formats[0]).value
+  }, { immediate: true, flush: 'sync' })
 
   watch(() => imageForm.model, (model) => {
     setStringPreference(preferenceKeys.studioImageModel, model || DEFAULT_IMAGE_MODEL)
-    // 切到不支持 gif 的模型时，已选 gif 自动回退 png
-    if (!supportsImageOutputFormat(model, imageForm.outputFormat)) {
-      imageForm.outputFormat = DEFAULT_IMAGE_OUTPUT_FORMAT
-    }
   })
   watch(catalog, (value) => {
     if (!value) return
@@ -79,9 +96,10 @@ export function useStudioModelFormRuntime() {
     imageModelOptions,
     imageHighResolutionEnabled,
     imageOutputFormats,
-    imageOutputFormat,
     imageMaxN,
+    setImageCount,
     setImageOutputFormat,
+    resolveImageOutputFormatForRequest,
     loadModelCatalog,
   }
 }

@@ -78,6 +78,9 @@ def _rel_from_stored_url(url: str, *, base_url: str | None = None) -> str | None
     raw = str(url or "").strip()
     if not raw:
         return None
+    cfbed_rel = image_storage_service.cfbed_relative_path(raw)
+    if cfbed_rel is not None:
+        return cfbed_rel
     try:
         parsed = urlsplit(raw)
     except ValueError:

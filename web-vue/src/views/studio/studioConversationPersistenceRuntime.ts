@@ -35,7 +35,29 @@ export function useStudioConversationPersistenceRuntime(input: StudioConversatio
   let conversationNoticesTimer: number | null = null
   let activeConversationTimer: number | null = null
   let conversationsIdleTask: IdleTaskHandle | null = null
+  let conversationPersistenceQueue: Promise<void> | null = null
+  let conversationSavePending = false
   let conversationNoticesIdleTask: IdleTaskHandle | null = null
+
+  function persistConversations(): Promise<void> {
+    conversationSavePending = true
+    if (conversationPersistenceQueue) return conversationPersistenceQueue
+    // 写入期间的多次变更合并为下一份最新快照，避免积压过期保存任务。
+    conversationPersistenceQueue = (async () => {
+      while (conversationSavePending) {
+        conversationSavePending = false
+        try {
+          await persistStudioConversations(input.conversations.value)
+        } catch (error) {
+          console.error('Studio 会话保存失败', error)
+        }
+      }
+    })().finally(() => {
+      conversationPersistenceQueue = null
+      if (conversationSavePending) return persistConversations()
+    })
+    return conversationPersistenceQueue
+  }
 
   const stopConversationWatch = watch(input.conversations, scheduleConversations)
   const stopConversationNoticeWatch = watch(input.conversationNotices, scheduleConversationNotices)
@@ -48,7 +70,7 @@ export function useStudioConversationPersistenceRuntime(input: StudioConversatio
       conversationsIdleTask?.cancel()
       conversationsIdleTask = scheduleIdleTask(() => {
         conversationsIdleTask = null
-        persistStudioConversations(input.conversations.value)
+        void persistConversations()
       }, 1200)
     }, 300)
   }
@@ -85,7 +107,7 @@ export function useStudioConversationPersistenceRuntime(input: StudioConversatio
       conversationsIdleTask = null
       return
     }
-    persistStudioConversations(input.conversations.value)
+    void persistConversations()
   }
 
   function flushConversationNotices() {

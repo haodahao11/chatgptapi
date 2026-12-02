@@ -9,6 +9,7 @@ import type {
   StudioReferenceImage,
 } from '@/components/studio/types'
 import { getJsonPreference, preferenceKeys, setJsonPreference } from '@/lib/preferences'
+import { createStudioConversationStorageSnapshot } from './studioImagePersistence'
 import {
   cleanStudioSearchAnswer,
   cleanStudioText,
@@ -69,15 +70,16 @@ export function loadStudioConversationNotices(): Record<string, StudioConversati
   return notices
 }
 
-export function persistStudioConversations(conversations: StudioConversation[]) {
-  const payload = conversations.slice(0, 80).map((conversation) => ({
-    ...conversation,
-    messages: conversation.messages.slice(-160).map((message) => ({
-      ...message,
-      status: message.status === 'streaming' || message.status === 'sending' ? 'done' : message.status,
-    })),
-  }))
-  setJsonPreference(preferenceKeys.studioConversations, payload)
+export async function persistStudioConversations(conversations: StudioConversation[]) {
+  const payload = await createStudioConversationStorageSnapshot(conversations)
+  try {
+    setJsonPreference(preferenceKeys.studioConversations, payload)
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'QuotaExceededError') {
+      throw new Error('浏览器会话存储空间不足；参考图已移出本地会话文本，请清理其他站点数据后重试保存')
+    }
+    throw error
+  }
 }
 
 export function persistStudioConversationNotices(
@@ -250,17 +252,19 @@ function normalizeStudioChatAttachments(value: unknown): StudioChatAttachment[] 
 function normalizeStudioReferenceImages(value: unknown): StudioReferenceImage[] | undefined {
   if (!Array.isArray(value)) return undefined
   const images = value
-    .map((item, index) => {
+    .map((item, index): StudioReferenceImage | null => {
       if (!item || typeof item !== 'object') return null
       const raw = item as Partial<StudioReferenceImage>
       const dataUrl = cleanStudioText(raw.dataUrl)
-      if (!dataUrl) return null
+      const storageKey = cleanStudioText(raw.storageKey)
+      if (!dataUrl && !storageKey) return null
       return {
         id: cleanStudioText(raw.id) || createStudioId('source'),
         name: cleanStudioText(raw.name) || `参考图 ${index + 1}`,
         type: cleanStudioText(raw.type) || 'image/png',
         size: Number.isFinite(Number(raw.size)) ? Number(raw.size) : 0,
         dataUrl,
+        storageKey: storageKey || undefined,
       }
     })
     .filter((item): item is StudioReferenceImage => Boolean(item))

@@ -50,7 +50,7 @@ def _storage(item: Mapping[str, object]) -> tuple[str, bool, bool]:
     local = bool(item.get("local", True))
     webdav = bool(item.get("webdav", False))
     explicit = _text(item.get("storage")).lower()
-    if explicit not in {"local", "webdav", "both"}:
+    if explicit not in {"local", "webdav", "both", "cfbed"}:
         explicit = "both" if local and webdav else ("webdav" if webdav else "local")
     return explicit, local, webdav
 
@@ -98,23 +98,25 @@ def gallery_row(
         "storage": storage,
         "local": local,
         "webdav": webdav,
-        "available": local or webdav,
+        "available": local or webdav or bool(item.get("cfbed")),
         "width": _positive_int_or_none(item.get("width")),
         "height": _positive_int_or_none(item.get("height")),
         "genbox_push": genbox_push_state(item.get("genbox_push")),
     }
 
 
-def _matches_search(item: Mapping[str, object], search: str) -> bool:
-    keyword = search.strip().lower()
+def _matches_search(item: Mapping[str, object], keyword: str, tags: list[str]) -> bool:
     if not keyword:
         return True
+    path = _text(item.get("path") or item.get("rel") or item.get("name"))
+    filename = _text(item.get("name") or item.get("filename")) or Path(path).name
+    storage, _, _ = _storage(item)
     values = [
-        item.get("filename"),
-        item.get("path"),
+        filename,
+        path,
         item.get("created_at"),
-        item.get("storage"),
-        *list(item.get("tags") or []),
+        storage,
+        *tags,
     ]
     return any(keyword in _text(value).lower() for value in values)
 
@@ -143,39 +145,43 @@ def gallery_page(
     tag: str = "",
     search: str = "",
 ) -> dict[str, Any]:
-    rows = [
+    selected_tag = tag.strip()
+    keyword = search.strip().lower()
+    filtered: list[Mapping[str, object]] = []
+    total_size_bytes = 0
+    # 全量记录只参与轻量筛选和统计，过期时间等展示字段留给当前页计算。
+    for item in raw_items:
+        tags = _unique_texts(tags_by_path.get(_text(item.get("path") or item.get("rel")), []))
+        if selected_tag and selected_tag != "all" and selected_tag not in tags:
+            continue
+        if not _matches_search(item, keyword, tags):
+            continue
+        filtered.append(item)
+        total_size_bytes += _non_negative_int(item.get("size") or item.get("size_bytes"))
+    media_facets = {
+        "all": len(filtered),
+        "image": len(filtered),
+    }
+    selected = filtered if media_type in {"all", "image"} else []
+    total = len(selected)
+    page, page_size, page_count, safe_offset = _page_meta(total, limit, offset)
+    page_records = selected if page_size <= 0 else selected[safe_offset:safe_offset + page_size]
+    page_items = [
         gallery_row(
             item,
             base_url=base_url,
             tags=tags_by_path.get(_text(item.get("path") or item.get("rel")), []),
             retention_hours=retention_hours,
         )
-        for item in raw_items
+        for item in page_records
     ]
-    selected_tag = tag.strip()
-    filtered = [
-        item
-        for item in rows
-        if (not selected_tag or selected_tag == "all" or selected_tag in item["tags"])
-        and _matches_search(item, search)
-    ]
-    media_facets = {
-        "all": len(filtered),
-        "image": sum(1 for item in filtered if item["media_type"] == "image"),
-    }
-    selected = filtered if media_type == "all" else [
-        item for item in filtered if item["media_type"] == media_type
-    ]
-    total = len(selected)
-    page, page_size, page_count, safe_offset = _page_meta(total, limit, offset)
-    page_items = selected if page_size <= 0 else selected[safe_offset:safe_offset + page_size]
     all_tags = sorted({tag for values in tags_by_path.values() for tag in _unique_texts(values)})
     return {
         "schema_version": 1,
         "generated_at": beijing_now().isoformat(timespec="seconds"),
         "items": page_items,
         "total": total,
-        "total_size_bytes": sum(int(item["size_bytes"]) for item in selected),
+        "total_size_bytes": total_size_bytes if selected else 0,
         "retention_hours": retention_hours,
         "capabilities": {
             "genbox_push": bool(genbox_push_enabled),

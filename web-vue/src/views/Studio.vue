@@ -110,6 +110,7 @@
             :image-model-options="imageModelOptions"
             :image-high-resolution-enabled="imageHighResolutionEnabled"
             :image-max-n="imageMaxN"
+            :image-output-formats="modelFormRuntime.imageOutputFormats.value"
             :references="referenceRuntime.references.value"
             :chat-attachments="attachmentRuntime.attachments.value"
             :is-sending="isSending"
@@ -117,8 +118,8 @@
             :is-editing="Boolean(editingMessageId)"
             @update:image-model="imageForm.model = $event"
             @update:image-size="imageForm.size = $event"
-            @update:image-count="imageForm.n = $event"
-            @update:image-output-format="imageForm.outputFormat = $event"
+            @update:image-count="setImageCount"
+            @update:image-output-format="modelFormRuntime.setImageOutputFormat"
             @update:image-frame-count="imageForm.frameCount = $event"
             @update:image-frame-duration-ms="imageForm.frameDurationMs = $event"
             @submit="sendMessage"
@@ -260,9 +261,11 @@ import { useStudioFileTaskRuntime } from '@/views/studio/studioFileTaskRuntime'
 import { useStudioImageTaskRuntime } from '@/views/studio/studioImageTaskRuntime'
 import { useStudioLayoutRuntime } from '@/views/studio/studioLayoutRuntime'
 import { useStudioMessageRuntime } from '@/views/studio/studioMessageRuntime'
+import { hydrateStudioReferenceImages } from '@/views/studio/studioImagePersistence'
 import { useStudioModelFormRuntime } from '@/views/studio/studioModelFormRuntime'
 import {
   createStudioReferenceFromFile,
+  snapshotStudioImageFile,
   toStudioMessageReferenceImage,
   useStudioReferenceRuntime,
 } from '@/views/studio/studioReferenceRuntime'
@@ -300,7 +303,7 @@ const referenceRuntime = useStudioReferenceRuntime()
 const attachmentRuntime = useStudioAttachmentRuntime()
 attachmentRuntime.setTokenProvider(getAuthToken)
 const persistedConversationState = loadStudioConversationPersistenceState()
-const modelFormRuntime = useStudioModelFormRuntime()
+const modelFormRuntime = useStudioModelFormRuntime(computed(() => referenceRuntime.references.value.length > 0))
 
 const composeMode = composerRuntime.composeMode
 const composerText = composerRuntime.composerText
@@ -341,6 +344,7 @@ const toggleFullscreen = layoutRuntime.toggleFullscreen
 const imageForm = modelFormRuntime.imageForm
 const imageHighResolutionEnabled = modelFormRuntime.imageHighResolutionEnabled
 const imageMaxN = modelFormRuntime.imageMaxN
+const setImageCount = modelFormRuntime.setImageCount
 
 const conversations = ref<StudioConversation[]>(persistedConversationState.conversations)
 const activeConversationId = ref(persistedConversationState.activeConversationId)
@@ -521,6 +525,8 @@ const sendRuntime = useStudioSendRuntime({
   imageTaskRuntime,
   fileTaskRuntime,
   imageForm,
+  imageMaxN,
+  resolveImageOutputFormatForRequest: modelFormRuntime.resolveImageOutputFormatForRequest,
   toast,
   hooks: {
     activeConversationId,
@@ -674,7 +680,7 @@ function localImageUrl(path: string) {
 function imageAssetSource(asset: StudioImageAssetView) {
   // 预览统一用原图地址：<img> 原生支持 GIF 动图（会直接播放多帧），
   // 只有当资源来自画廊缩略图（后端首帧降级的 image-thumbnails）时才会变成静态首帧。
-  return localImageUrl(asset.path) || cleanAssetText(asset.url)
+  return cleanAssetText(asset.url) || localImageUrl(asset.path)
 }
 
 function imageCompareSource(asset: StudioImageAssetView, name: string): StudioImageCompareSource | null {
@@ -684,7 +690,7 @@ function imageCompareSource(asset: StudioImageAssetView, name: string): StudioIm
   return {
     src,
     name: cleanAssetText(name) || imageAssetFilename(asset, '生成图片.png'),
-    localPath: localPath || undefined,
+    localPath: src.startsWith('/images/') ? (localPath || undefined) : undefined,
   }
 }
 
@@ -763,10 +769,12 @@ async function submitInpaintEdit(payload: { prompt: string; markedImage: File })
   if (!target || !prompt) return
 
   let sourceFile: File
+  let markedImageFile: File
   let referenceImage: StudioReferenceImage
   try {
     sourceFile = await imageAssetToFile(target.asset, target.name)
-    referenceImage = await messageReferenceImageFromFile(payload.markedImage)
+    markedImageFile = await snapshotStudioImageFile(payload.markedImage)
+    referenceImage = await messageReferenceImageFromFile(markedImageFile)
   } catch (error) {
     toast.error(studioErrorMessage(error, '局部修改图片读取失败'))
     return
@@ -780,7 +788,7 @@ async function submitInpaintEdit(payload: { prompt: string; markedImage: File })
   ].join('\n')
   const ok = await sendImageEditRequest({
     prompt: requestPrompt,
-    files: [sourceFile, payload.markedImage],
+    files: [sourceFile, markedImageFile],
     userContent: `局部修改：${prompt}`,
     referenceImages: [referenceImage],
     assistantContent: '局部修改任务已提交',
@@ -799,7 +807,7 @@ function applyPromptTemplate(prompt: PromptLibraryItem) {
   if (composeMode.value === 'image') {
     if (prompt.image_model) imageForm.model = prompt.image_model
     if (prompt.image_size) imageForm.size = prompt.image_size
-    if (prompt.image_count && prompt.image_count > 0) imageForm.n = prompt.image_count
+    if (prompt.image_count != null) setImageCount(prompt.image_count)
   }
   isPromptPickerOpen.value = false
 }
@@ -964,6 +972,11 @@ function formatQuota(value: number): string {
 onMounted(() => {
   void authStore.refreshQuota()
   bindSearchSourceLayoutObserver()
+  if (conversations.value.length) {
+    void hydrateStudioReferenceImages(conversations.value)
+      .then(() => conversationPersistenceRuntime.scheduleConversations())
+      .catch((error) => console.error('Studio 参考图恢复失败', error))
+  }
 })
 
 onBeforeUnmount(() => {

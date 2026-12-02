@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import os
 import hashlib
+import io
 import json
 import re
 import time
@@ -18,6 +19,7 @@ from typing import Any, Callable, Iterable, Iterator
 import tiktoken
 from curl_cffi.requests import exceptions as curl_exceptions
 from fastapi import HTTPException
+from PIL import Image, ImageOps
 
 from services.account_service import ImageAccountSelectionError, account_service
 from services.config import config
@@ -50,6 +52,7 @@ from utils.helper import (
     UpstreamHTTPError,
     extract_image_from_message_content,
     image_mime_from_bytes,
+    image_output_format_capabilities,
     is_codex_image_model,
     is_supported_image_model,
     normalize_image_output_format,
@@ -76,22 +79,29 @@ def validate_image_output_request(
         stream: bool = False,
         has_references: bool = False,
 ) -> None:
-    """校验 GIF/SVG 的模型与传输约束，非法请求统一返回 400。"""
+    """按统一格式能力校验模型、编辑和流式约束，非法请求返回 400。"""
     raw = str(output_format or "").strip()
     if not raw:
         return
     normalized = resolve_image_output_format(model, raw)
-    if normalized not in {"gif", "svg"}:
-        return
-    if stream:
+    capability = next(
+        (item for item in image_output_format_capabilities(model) if item["value"] == normalized),
+        None,
+    )
+    if capability is None:
         raise HTTPException(
             status_code=400,
-            detail={"error": f"{normalized.upper()} output does not support stream=true"},
+            detail={"error": f"模型 {model} 当前不支持 {normalized.upper()} 输出"},
         )
-    if normalized == "svg" and has_references:
+    if stream and not capability["supports_stream"]:
         raise HTTPException(
             status_code=400,
-            detail={"error": "SVG output is supported only for image generations"},
+            detail={"error": f"{normalized.upper()} 输出不支持 stream=true"},
+        )
+    if has_references and not capability["supports_edit"]:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": f"{normalized.upper()} 输出仅支持文生图"},
         )
 
 
@@ -922,6 +932,38 @@ def count_text_tokens(text: str, model: str) -> int:
     return len(encoding_for_model(model).encode(text))
 
 
+def convert_image_bytes(image_data: bytes, output_format: object) -> bytes:
+    """按请求格式重新编码静态图片，JPEG 的透明区域使用白色背景。"""
+    normalized = normalize_image_output_format(output_format)
+    if normalized not in {"png", "jpeg", "webp"}:
+        return image_data
+    try:
+        with Image.open(io.BytesIO(image_data)) as source:
+            source.seek(0)
+            image = ImageOps.exif_transpose(source)
+        output = io.BytesIO()
+        if normalized == "jpeg":
+            if image.mode in {"RGBA", "LA", "PA"} or "transparency" in image.info:
+                rgba = image.convert("RGBA")
+                background = Image.new("RGB", rgba.size, (255, 255, 255))
+                background.paste(rgba, mask=rgba.getchannel("A"))
+                image = background
+            elif image.mode not in {"RGB", "L"}:
+                image = image.convert("RGB")
+            image.save(output, format="JPEG", quality=95, subsampling=0)
+        elif normalized == "webp":
+            if image.mode not in {"RGB", "RGBA"}:
+                image = image.convert("RGBA" if "transparency" in image.info or "A" in image.getbands() else "RGB")
+            image.save(output, format="WEBP", quality=95, method=4)
+        else:
+            if image.mode not in {"1", "L", "LA", "P", "RGB", "RGBA", "I", "I;16"}:
+                image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
+            image.save(output, format="PNG", optimize=True)
+        return output.getvalue()
+    except Exception as exc:
+        raise ImageDownloadError(f"图片转换为 {normalized.upper()} 失败") from exc
+
+
 def format_image_result(
     items: list[dict[str, Any]],
     prompt: str,
@@ -935,31 +977,53 @@ def format_image_result(
 ) -> dict[str, Any]:
     data: list[dict[str, Any]] = []
     image_urls: list[str] = []
+    normalized_format = _image_output_format(output_format)
+    candidates: list[tuple[bytes, str, str]] = []
     for item in items:
-        b64_json = str(item.get("b64_json") or "").strip()
-        if not b64_json:
-            continue
+        # 下载和 SVG 生成路径已有原始字节，避免内部 Base64 编码后立即解码。
+        image_bytes = item.get("image_bytes")
+        if not isinstance(image_bytes, bytes):
+            b64_json = str(item.get("b64_json") or "").strip()
+            if not b64_json:
+                continue
+            image_bytes = base64.b64decode(b64_json)
         revised_prompt = str(item.get("revised_prompt") or prompt).strip() or prompt
-        image_bytes = base64.b64decode(b64_json)
-        # 真实 MIME：优先用调用方/上游给出的 mime_type，否则按字节魔数识别。
-        # GIF 动图必须保持 image/gif（落盘为 .gif），不能当 PNG 处理。
+        # 文件头优先，避免沿用上游错误或转换前的 MIME。
         item_mime = str(item.get("mime_type") or "").strip().lower()
-        image_mime = item_mime or image_mime_from_bytes(image_bytes)
-        normalized_format = _image_output_format(output_format)
+        image_mime = image_mime_from_bytes(
+            image_bytes,
+            fallback="" if normalized_format == "gif" else item_mime or "image/png",
+        )
+        # 同一结果可能同时包含 GIF 和其他图片；先筛选完毕，再开始落盘。
+        if normalized_format == "gif" and image_mime != "image/gif":
+            continue
+        candidates.append((image_bytes, image_mime, revised_prompt))
+
+    if normalized_format == "gif" and not candidates:
+        raise ImageGenerationError(
+            "上游未返回 GIF 图片",
+            failure=image_failure("upstream_error"),
+        )
+
+    for image_bytes, image_mime, revised_prompt in candidates:
         if image_mime == "image/svg+xml" or normalized_format == "svg":
             # SVG 保留模型返回的原始 XML 字节，不能经过 Pillow 或 XML 重序列化。
             image_mime = "image/svg+xml"
             if svg_dimensions(image_bytes) is None:
                 raise ImageGenerationError(
-                    "upstream did not return a valid static SVG document",
+                    "上游未返回有效的静态 SVG 文档",
                     failure=image_failure("upstream_error"),
                 )
-        elif image_mime == "image/gif":
-            # GIF 动图不做放大：当前放大引擎（Pillow/Sharp）会重编码成单帧 PNG。
-            image_mime = "image/gif"
+            if normalized_format and normalized_format != "svg":
+                raise ImageDownloadError("上游返回 SVG，无法转换为请求的图片格式")
+        elif image_mime == "image/gif" and normalized_format in {"", "gif"}:
+            # 保留 GIF 原始字节，避免放大或重新编码将动图转成单帧。
+            pass
         else:
             image_bytes = upscale_image_if_needed(image_bytes, requested_size)
-            image_mime = item_mime or image_mime_from_bytes(image_bytes)
+            # 最后编码，防止放大引擎再次改变目标格式。
+            image_bytes = convert_image_bytes(image_bytes, normalized_format)
+            image_mime = image_mime_from_bytes(image_bytes)
         stored_url = save_image_bytes(
             image_bytes,
             base_url,
@@ -2401,7 +2465,7 @@ def _image_result_output_from_urls(
         path=path,
     )
     image_items = [
-        {"b64_json": base64.b64encode(image_data).decode("ascii")}
+        {"image_bytes": image_data}
         for image_data in downloaded_images
     ]
     formatted = format_image_result(
@@ -2860,7 +2924,7 @@ def _generate_single_svg(
             )
         formatted = format_image_result(
             [{
-                "b64_json": base64.b64encode(document).decode("ascii"),
+                "image_bytes": document,
                 "mime_type": "image/svg+xml",
             }],
             request.prompt,
@@ -3141,7 +3205,9 @@ def _generate_single_image(
                     conversation_id=attempt_conversation_id,
                     stream_error_ms=(
                         int((time.perf_counter() - stream_started) * 1000)
-                        if stream_started > 0 else 0
+                        if stream_started > 0
+                        and failure.code in {"image_stream_timeout", "image_stream_interrupted"}
+                        else 0
                     ),
                     index=index,
                     total=total,
@@ -3437,12 +3503,13 @@ def _generate_single_image(
                 else classify_image_exception(exc)
             )
             attempt_conversation_id = str(getattr(exc, "conversation_id", "") or attempt_conversation_id)
-            stream_error_ms = int((time.perf_counter() - stream_started) * 1000) if stream_started > 0 else 0
+            # 尝试耗时用于重试判断，不代表发生了 SSE 断流。
+            attempt_error_ms = int((time.perf_counter() - stream_started) * 1000) if stream_started > 0 else 0
             http_timing = _backend_http_timing_data(backend)
             quick_timeout_retry_ms = min(30000, max(5000, int(config.image_stream_timeout_secs * 1000 * 0.2)))
             early_connection_failure = (
                 not emitted_for_token
-                and (stream_error_ms == 0 or stream_error_ms <= quick_timeout_retry_ms)
+                and (attempt_error_ms == 0 or attempt_error_ms <= quick_timeout_retry_ms)
                 and failure.code in {
                     "upstream_connection_failed",
                     "upstream_connection_timeout",
@@ -3463,7 +3530,7 @@ def _generate_single_image(
                     "fallback_proxy_configured": True,
                     "fallback_from_egress_key": fallback_from_egress.get("egress_key", ""),
                     "fallback_from_egress_label": fallback_from_egress.get("egress_label", ""),
-                    "stream_error_ms": stream_error_ms,
+                    "attempt_error_ms": attempt_error_ms,
                     "error": str(exc)[:200],
                 })
                 if request.trace_image_perf:
@@ -3538,7 +3605,7 @@ def _generate_single_image(
                 "failure_code": failure.code,
                 "status_code": failure.status_code,
                 "account_failure": failure.verify_account,
-                "stream_error_ms": stream_error_ms,
+                "attempt_error_ms": attempt_error_ms,
                 "index": index,
                 **http_timing,
             })

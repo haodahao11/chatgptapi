@@ -9,7 +9,7 @@ from contracts.settings_specification import numeric_setting_spec
 
 LogLevel = Literal["debug", "info", "warning", "error"]
 ImageUpscaleEngine = Literal["sharp_lanczos3", "pillow_lanczos"]
-ImageStorageMode = Literal["local", "webdav", "both", "r2"]
+ImageStorageMode = Literal["local", "webdav", "both", "r2", "cfbed"]
 ProxyRuntimeClearanceMode = Literal["none", "manual", "flaresolverr"]
 SettingsFieldSource = Literal["default", "configured", "environment"]
 
@@ -63,10 +63,13 @@ class _ImageStorageFields(_StrictModel):
     webdav_password: str = ""
     webdav_root_path: str = "chatgpt2api/images"
     public_base_url: str = ""
+    cfbed_api_url: str = Field(default="", max_length=2048)
+    cfbed_password: str = Field(default="", max_length=4096)
 
 
 class ImageStorageSettings(_ImageStorageFields):
     has_webdav_password: bool = False
+    has_cfbed_password: bool = False
 
 
 class ImageStoragePatch(_ImageStorageFields):
@@ -269,6 +272,7 @@ class _SettingsEditableFields(_StrictModel):
     image_poll_interval_secs: float = _numeric_field("image_poll_interval_secs")
     image_account_concurrency: int = _numeric_field("image_account_concurrency")
     image_max_n: int = _numeric_field("image_max_n")
+    gif_models: list[str] = Field(default_factory=list)
     account_processing_concurrency: int = _numeric_field("account_processing_concurrency")
     image_account_retry_enabled: bool = True
     image_upscale_enabled: bool = False
@@ -287,6 +291,13 @@ class _SettingsEditableFields(_StrictModel):
     genbox_push: GenBoxPushPatch = Field(default_factory=GenBoxPushPatch)
     backup: BackupPatch = Field(default_factory=BackupPatch)
     third_party_apps: ThirdPartyAppsSettings = Field(default_factory=ThirdPartyAppsSettings)
+
+    @field_validator("gif_models", mode="before")
+    @classmethod
+    def validate_gif_models(cls, value: object) -> list[str]:
+        from utils.helper import normalize_gif_models
+
+        return normalize_gif_models(value)
 
     @field_validator("log_levels")
     @classmethod

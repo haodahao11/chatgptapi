@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import hashlib
 import io
+import tempfile
 import threading
 import zipfile
 from pathlib import Path
+from typing import BinaryIO
 
 from fastapi import HTTPException
 from fastapi.responses import FileResponse, Response
@@ -18,6 +21,7 @@ from services.image_storage_service import (
     normalize_image_relative_path,
 )
 from services.image_tags_service import load_tags, remove_tags
+from services.storage.file_lock import interprocess_lock
 from utils.helper import image_mime_from_bytes
 
 THUMBNAIL_SIZE = (320, 320)
@@ -57,22 +61,24 @@ def _cleanup_empty_dirs(root: Path) -> None:
 
 
 def get_image_response(relative_path: str) -> FileResponse | Response:
+    rel = normalize_image_relative_path(relative_path)
     headers = {
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, OPTIONS",
         "Access-Control-Allow-Headers": "*",
     }
-    if image_storage_service.has_local(relative_path):
-        path = image_local_path(relative_path, require_file=True)
+    # SVG 本地和远端读取统一经过存储层的索引与静态文档校验。
+    if Path(rel).suffix.lower() != ".svg" and image_storage_service.has_local(rel):
+        path = image_local_path(rel, require_file=True)
         return FileResponse(
             path,
             media_type=_mime_type_for_path(path),
             headers=headers,
         )
-    image_data = image_storage_service.get_bytes(relative_path)
+    image_data = image_storage_service.get_bytes(rel)
     return Response(
         content=image_data,
-        media_type=_mime_type_for_bytes(image_data, relative_path),
+        media_type=_mime_type_for_bytes(image_data, rel),
         headers=headers,
     )
 
@@ -96,6 +102,15 @@ def _image_dimensions(path: Path) -> tuple[int, int] | None:
 
 
 def ensure_thumbnail(relative_path: str) -> Path:
+    rel = normalize_image_relative_path(relative_path)
+    # 派生缓存使用有界的锁分片，跨线程和进程合并同一图片的生成请求。
+    stripe = hashlib.sha256(rel.encode("utf-8")).hexdigest()[:2]
+    lock_path = config.image_thumbnails_dir.with_suffix(".locks") / f"{stripe}.lock"
+    with interprocess_lock(lock_path):
+        return _ensure_thumbnail_locked(rel)
+
+
+def _ensure_thumbnail_locked(relative_path: str) -> Path:
     target = _thumbnail_path(relative_path)
     source_mtime = 0.0
     source: Path | None = None
@@ -106,20 +121,33 @@ def ensure_thumbnail(relative_path: str) -> Path:
         return target
 
     target.parent.mkdir(parents=True, exist_ok=True)
+    temp_path: Path | None = None
     try:
         image_source = source if source is not None else io.BytesIO(image_storage_service.get_bytes(relative_path))
         with Image.open(image_source) as image:
-            image = ImageOps.exif_transpose(image)
+            ImageOps.exif_transpose(image, in_place=True)
             # GIF 动图的缩略图降级为「首帧静态 PNG」：Pillow 打开动图时默认定位在第一帧，
             # 这里只做预览用，不改变原始 .gif 文件的字节与 Content-Type（原图仍按 image/gif 返回）。
             if image.mode not in {"RGB", "RGBA"}:
                 image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
             image.thumbnail(THUMBNAIL_SIZE, Image.Resampling.LANCZOS)
-            image.save(target, format="PNG", optimize=True)
+            # 临时文件与缓存位于同一磁盘，且避开缩略图目录的清理扫描。
+            with tempfile.NamedTemporaryFile(
+                prefix=".image-thumbnail-",
+                suffix=".tmp",
+                dir=config.image_thumbnails_dir.parent,
+                delete=False,
+            ) as temp_file:
+                temp_path = Path(temp_file.name)
+                image.save(temp_file, format="PNG", optimize=True)
+            temp_path.replace(target)
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=422, detail="failed to create thumbnail") from exc
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
     return target
 
 
@@ -135,17 +163,17 @@ def get_thumbnail_response(relative_path: str) -> FileResponse | Response:
     return FileResponse(ensure_thumbnail(relative_path), headers=headers)
 
 
-def get_image_download_response(relative_path: str) -> FileResponse:
+def get_image_download_response(relative_path: str) -> FileResponse | Response:
+    rel = normalize_image_relative_path(relative_path)
     cors_headers = {
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, OPTIONS",
         "Access-Control-Allow-Headers": "*",
     }
-    if image_storage_service.has_local(relative_path):
-        path = image_local_path(relative_path, require_file=True)
+    if Path(rel).suffix.lower() != ".svg" and image_storage_service.has_local(rel):
+        path = image_local_path(rel, require_file=True)
         headers = {**cors_headers, "Content-Disposition": f'attachment; filename="{path.name}"'}
         return FileResponse(path, filename=path.name, media_type=_mime_type_for_path(path), headers=headers)
-    rel = normalize_image_relative_path(relative_path)
     headers = {
         **cors_headers,
         "Content-Disposition": f'attachment; filename="{Path(rel).name}"',
@@ -335,39 +363,56 @@ def delete_images(paths: list[str] | None = None, start_date: str = "", end_date
     return {"removed": len(removed_paths)}
 
 
-def download_images_zip(paths: list[str]) -> io.BytesIO:
+def download_images_zip(paths: list[str]) -> BinaryIO:
     root = config.images_dir.resolve()
-    buf = io.BytesIO()
+    # 小归档留在内存；超过阈值后转入临时文件，关闭时自动删除。
+    memory_limit = 8 * 1024 * 1024
+    buf = tempfile.SpooledTemporaryFile(max_size=memory_limit, mode="w+b")
     added = 0
     used_names: set[str] = set()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for item in paths:
-            rel = normalize_image_relative_path(item)
-            path = (root / rel).resolve()
-            payload: bytes | None = None
-            try:
-                path.relative_to(root)
-            except ValueError:
-                continue
-            try:
-                payload = image_storage_service.get_bytes(rel)
-            except Exception:
-                continue
-            name = path.name
-            if name in used_names:
-                stem = path.stem
-                suffix = path.suffix
-                counter = 2
-                while f"{stem}_{counter}{suffix}" in used_names:
-                    counter += 1
-                name = f"{stem}_{counter}{suffix}"
-            used_names.add(name)
-            zf.writestr(name, payload)
-            added += 1
-    if added == 0:
-        raise HTTPException(status_code=404, detail="no images found")
-    buf.seek(0)
-    return buf
+    try:
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+            for item in paths:
+                rel = normalize_image_relative_path(item)
+                path = (root / rel).resolve()
+                try:
+                    path.relative_to(root)
+                except ValueError:
+                    continue
+                try:
+                    payload = image_storage_service.get_bytes(rel)
+                except Exception:
+                    continue
+                name = path.name
+                if name in used_names:
+                    stem = path.stem
+                    suffix = path.suffix
+                    counter = 2
+                    while f"{stem}_{counter}{suffix}" in used_names:
+                        counter += 1
+                    name = f"{stem}_{counter}{suffix}"
+                used_names.add(name)
+                # PNG/JPEG/WebP/GIF 已编码压缩；SVG 文本仍使用 ZIP 压缩。
+                compression = (
+                    zipfile.ZIP_DEFLATED
+                    if _mime_type_for_bytes(payload, rel) == "image/svg+xml"
+                    else zipfile.ZIP_STORED
+                )
+                # 大文件写入前转到磁盘，避免内存缓冲先扩容再整体搬迁。
+                if buf.tell() + len(payload) > memory_limit:
+                    buf.rollover()
+                zf.writestr(name, payload, compress_type=compression)
+                added += 1
+                del payload
+        if added == 0:
+            raise HTTPException(status_code=404, detail="no images found")
+        buf.seek(0)
+        return buf
+    except BaseException:
+        buf.close()
+        raise
+
+
 def storage_stats() -> dict:
     import shutil
     usage = shutil.disk_usage(config.images_dir)

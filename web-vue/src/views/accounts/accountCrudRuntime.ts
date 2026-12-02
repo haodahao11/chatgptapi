@@ -22,6 +22,8 @@ export type AccountForm = {
   proxy: string
   quota: string
   concurrency: string
+  memory_enabled: '' | 'enabled' | 'disabled'
+  memory_setting_error: string
 }
 
 type AccountCrudRuntimeOptions = {
@@ -45,6 +47,8 @@ function createDefaultForm(): AccountForm {
     proxy: '',
     quota: '',
     concurrency: '1',
+    memory_enabled: '',
+    memory_setting_error: '',
   }
 }
 
@@ -76,6 +80,7 @@ export function useAccountCrudRuntime(options: AccountCrudRuntimeOptions) {
     Boolean(activeAccountOperationId.value) || showModal.value || saving.value
   ))
   const form = reactive(createDefaultForm())
+  let initialMemorySetting: AccountForm['memory_enabled'] = ''
   const toast = useToast()
   const confirmDialog = useConfirmDialog()
   let syncProxyControlsFromProjection: (projection?: AccountProxyProjection) => void = () => {}
@@ -120,6 +125,7 @@ export function useAccountCrudRuntime(options: AccountCrudRuntimeOptions) {
   function resetForm() {
     editingId.value = null
     Object.assign(form, createDefaultForm())
+    initialMemorySetting = ''
     syncProxyControlsFromProjection()
   }
 
@@ -150,6 +156,9 @@ export function useAccountCrudRuntime(options: AccountCrudRuntimeOptions) {
       form.proxy = detail.configuration.proxy
       form.quota = detail.quota_unknown ? '' : String(detail.configuration.quota)
       form.concurrency = String(detail.configuration.concurrency || 1)
+      form.memory_enabled = detail.memory_state === 'unknown' ? '' : detail.memory_state
+      initialMemorySetting = form.memory_enabled
+      form.memory_setting_error = detail.memory_operation_error
       syncProxyControlsFromProjection(detail)
       showModal.value = true
     } catch (error) {
@@ -201,6 +210,22 @@ export function useAccountCrudRuntime(options: AccountCrudRuntimeOptions) {
         return
       }
       if (!result.account) throw new Error('后端未返回更新后的账号')
+      if (isEditing && form.memory_enabled && form.memory_enabled !== initialMemorySetting) {
+        const memoryResult = await accountsApi.memoryWithProgress(
+          [result.account.id],
+          form.memory_enabled === 'enabled' ? 'enable' : 'disable',
+          undefined,
+          1,
+        )
+        const progress = memoryResult.progress
+        if (!progress?.result) throw new Error('账号配置已保存，但记忆操作响应缺少结果')
+        if (Number(progress.result.confirmed || 0) !== 1) {
+          toast.warning(`账号配置已保存；${progress.message}`)
+          closeModal()
+          await options.loadData({ silentErrorToast: true })
+          return
+        }
+      }
       toast.success(isEditing ? `账号 ${accountLabel(result.account)} 已更新` : '账号已添加')
       closeModal()
       await options.loadData({ silentErrorToast: true })

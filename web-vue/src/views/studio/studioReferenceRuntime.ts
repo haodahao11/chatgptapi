@@ -12,7 +12,7 @@ function isImageFile(file: File) {
   return file.type.startsWith('image/') || /\.(avif|bmp|gif|heic|heif|ico|jpe?g|png|svg|tiff?|webp)$/i.test(file.name)
 }
 
-function readFileAsDataUrl(file: File) {
+function readFileAsDataUrl(file: Blob) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(String(reader.result || ''))
@@ -21,15 +21,29 @@ function readFileAsDataUrl(file: File) {
   })
 }
 
-export async function createStudioReferenceFromFile(file: File): Promise<StudioReference> {
-  const dataUrl = await readFileAsDataUrl(file)
+export async function snapshotStudioImageFile(file: File): Promise<File> {
+  try {
+    const bytes = await file.arrayBuffer()
+    if (!bytes.byteLength) throw new Error('参考图内容为空')
+    return new File([bytes], file.name || 'reference-image', { type: file.type || 'image/png' })
+  } catch {
+    throw new Error('读取参考图失败，请重新选择图片后重试')
+  }
+}
+
+async function createStudioReferenceFromSnapshot(snapshot: File): Promise<StudioReference> {
+  const dataUrl = await readFileAsDataUrl(snapshot)
   return {
     id: createStudioId('source'),
-    name: file.name || '参考图',
-    type: file.type || 'image/png',
-    size: file.size,
+    name: snapshot.name || '参考图',
+    type: snapshot.type || 'image/png',
+    size: snapshot.size,
     dataUrl,
   }
+}
+
+export async function createStudioReferenceFromFile(file: File): Promise<StudioReference> {
+  return createStudioReferenceFromSnapshot(await snapshotStudioImageFile(file))
 }
 
 export function toStudioMessageReferenceImage(reference: StudioReference): StudioReferenceImage {
@@ -69,8 +83,9 @@ export function useStudioReferenceRuntime(options: StudioReferenceRuntimeOptions
     if (!imageFiles.length) return false
 
     for (const file of imageFiles) {
-      const reference = await createStudioReferenceFromFile(file)
-      files.value.push(file)
+      const snapshot = await snapshotStudioImageFile(file)
+      const reference = await createStudioReferenceFromSnapshot(snapshot)
+      files.value.push(snapshot)
       references.value.push(reference)
     }
     return true

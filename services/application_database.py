@@ -4,10 +4,12 @@ import os
 import threading
 from pathlib import Path
 
-from sqlalchemy import create_engine, event, make_url
+from sqlalchemy import create_engine, event, make_url, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import declarative_base
 from sqlalchemy.pool import NullPool
+
+from services.application_schema_migrations import run_application_migrations
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -100,11 +102,19 @@ def _ensure_sqlite_parent_directory(database_url: str) -> None:
 
 
 def initialize_application_database(database_url: str) -> Engine:
-    """Create the current application schema."""
+    """在跨进程串行事务中创建并升级应用数据库结构。"""
     _ensure_sqlite_parent_directory(database_url)
     engine = create_database_engine(database_url)
-    with _schema_lock:
-        DatabaseBase.metadata.create_all(engine)
+    with _schema_lock, engine.begin() as connection:
+        if engine.dialect.name == "sqlite":
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        else:
+            connection.execute(
+                text("SELECT pg_advisory_xact_lock(:lock_id)"),
+                {"lock_id": 721935180246},
+            )
+        DatabaseBase.metadata.create_all(connection)
+        run_application_migrations(connection)
     return engine
 
 

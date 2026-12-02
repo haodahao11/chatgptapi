@@ -40,6 +40,8 @@ export type StudioSendRuntimeInput = {
   imageTaskRuntime: Pick<ReturnType<typeof useStudioImageTaskRuntime>, 'rememberTask' | 'merge' | 'schedulePoll'>
   fileTaskRuntime: Pick<ReturnType<typeof useStudioFileTaskRuntime>, 'merge' | 'schedulePoll'>
   imageForm: StudioImageForm
+  imageMaxN: Readonly<Ref<number>>
+  resolveImageOutputFormatForRequest: (model: string, format: string, withReferences: boolean) => Promise<string>
   toast: Pick<ReturnType<typeof useToast>, 'success' | 'error'>
   hooks: StudioSendRuntimeHooks
 }
@@ -377,7 +379,7 @@ export function useStudioSendRuntime(input: StudioSendRuntimeInput) {
       imageCount?: number
     } = {},
   ) {
-    const imageCount = normalizeImageCount(options.imageCount ?? imageForm.n)
+    const imageCount = normalizeImageCount(options.imageCount ?? imageForm.n, input.imageMaxN.value)
     const assistantMessage = messageRuntime.addMessage(conversation, {
       role: 'assistant',
       mode: 'image',
@@ -390,13 +392,16 @@ export function useStudioSendRuntime(input: StudioSendRuntimeInput) {
     })
 
     try {
+      const requestForm = { ...imageForm, n: imageCount }
+      requestForm.outputFormat = await input.resolveImageOutputFormatForRequest(
+        requestForm.model, requestForm.outputFormat, files.length > 0,
+      )
+      requestForm.n = normalizeImageCount(requestForm.n, input.imageMaxN.value)
+      assistantMessage.imageCount = requestForm.n
       const task = await createStudioImageTask({
         prompt,
         files,
-        imageForm: {
-          ...imageForm,
-          n: imageCount,
-        },
+        imageForm: requestForm,
       })
       assistantMessage.taskId = task.id
       assistantMessage.status = 'running'

@@ -34,25 +34,8 @@
 > 使用者须自行了解技术、账号与合规风险，遵守 OpenAI 服务条款及当地法律法规。严禁用于批量滥用、恶意竞争、账号盗用、诈骗、骚扰，以及生成或传播违法、暴力、色情或涉及未成年人的内容；使用者自行承担全部风险与责任。
 
 <p align="center">
-  <a href="https://qm.qq.com/q/yegwCqJisS">QQ 交流群：1005859624</a>
-  &nbsp;&nbsp;·&nbsp;&nbsp; <a href="https://pay.ldxp.cn/shop/yukkcat">购买生图账号</a>
-  &nbsp;&nbsp;·&nbsp;&nbsp; <a href="https://api.klong.lat">生图 API：小量 ¥0.02/张 · 中转 ¥0.01/张 · 大量/企业 ¥0.009/张</a>
+  <a href="https://github.com/haodahao11/chatgptapi">本项目 GitHub 仓库</a>
 </p>
-
-## 赞助商
-
-<table width="100%">
-  <tr>
-    <td align="center" valign="middle">
-      <a href="https://www.ipwo.net/?ref=githubchatgpt2api"><img src="docs/images/IPWO.png" width="100%" alt="IPWO住宅代理"></a>
-    </td>
-  </tr>
-  <tr>
-    <td valign="middle">
-      &nbsp;<strong><a href="https://www.ipwo.net/?ref=githubchatgpt2api"><u>IPWO</u></a></strong>&nbsp;覆盖195+地区动态住宅代理、静态住宅代理和不限量住宅代理支持HTTP、HTTPS及SOCKS5协议，为AI应用、多账号管理、自动化及海外网络访问提供灵活的代理解决方案。专属折扣码：<strong>0205</strong>
-    </td>
-  </tr>
-</table>
 
 ## 快速部署
 
@@ -267,7 +250,6 @@ npm run dev
   <img alt="Contributors" src="https://contrib.rocks/image?repo=basketikun/chatgpt2api" />
 </a>
 
-## 社区与友链
+## 项目地址
 
-- QQ 交流群：[1005859624](https://qm.qq.com/q/yegwCqJisS)
-- 社区：[Linux.do](https://linux.do)
+- GitHub：[https://github.com/haodahao11/chatgptapi](https://github.com/haodahao11/chatgptapi)

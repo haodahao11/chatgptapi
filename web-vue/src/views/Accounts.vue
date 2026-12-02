@@ -32,6 +32,13 @@
               selected-indicator="none"
               aria-label="账号组筛选"
             />
+            <GroupedSelectMenu
+              v-model="memoryFilter"
+              :options="memoryFilterOptions"
+              placeholder="记忆筛选"
+              selected-indicator="none"
+              aria-label="账号记忆筛选"
+            />
           </FilterToolbar>
 
           <div class="accounts-toolbar-view">
@@ -120,7 +127,7 @@
         loading-title="正在加载账号"
         loading-description="读取账号列表、分组和分页状态。"
         :show-empty="!loading && visibleAccounts.length === 0"
-        :empty-colspan="10"
+        :empty-colspan="11"
         :scroll-class="isWorkspaceLayout ? 'max-h-[min(36rem,60dvh)] lg:max-h-none' : ''"
         table-class="min-w-[980px] w-full"
         head-class="tracking-[0.16em]"
@@ -139,6 +146,7 @@
               <th class="py-2.5 pr-5">AT / RT</th>
               <th class="py-2.5 pr-5">来源 / 套餐</th>
               <th class="py-2.5 pr-5">状态</th>
+              <th class="py-2.5 pr-5">记忆</th>
               <th class="py-2.5 pr-5">账户信息</th>
               <th class="py-2.5 pr-5">创建时间</th>
               <th class="py-2.5 pr-5">图片额度</th>
@@ -171,6 +179,7 @@
               @toggle-enabled="toggleEnabled"
               @sync-account="syncAccount"
               @refresh-access-token="refreshAccessToken"
+              @memory-action="runMemoryAction"
               @remove="removeAccount"
             />
       </TableShell>
@@ -205,6 +214,7 @@
           @toggle-enabled="toggleEnabled"
           @sync-account="syncAccount"
           @refresh-access-token="refreshAccessToken"
+          @memory-action="runMemoryAction"
           @remove="removeAccount"
         />
       </div>
@@ -316,6 +326,15 @@
                         aria-label="账号来源"
                         block
                       />
+                    </div>
+                    <div v-if="editingId && form.source_type === 'web' && form.type.trim().toLowerCase() === 'free'" class="text-xs md:col-span-2">
+                      <span class="ui-field-label">上游记忆（仅 Web / Free）</span>
+                      <div class="mt-1 flex flex-wrap items-center gap-2">
+                        <Button size="xs" :variant="form.memory_enabled === 'disabled' ? 'primary' : 'outline'" @click="form.memory_enabled = 'disabled'">关闭记忆</Button>
+                        <Button size="xs" :variant="form.memory_enabled === 'enabled' ? 'primary' : 'outline'" @click="form.memory_enabled = 'enabled'">开启记忆</Button>
+                        <span class="text-muted-foreground">保存账号时同步到上游。{{ form.memory_enabled === '' ? ' 当前状态未知。' : '' }}</span>
+                        <p v-if="form.memory_setting_error" class="basis-full text-destructive">最近记忆操作：{{ form.memory_setting_error }}</p>
+                      </div>
                     </div>
                     <label class="text-xs">
                       <span class="ui-field-label">图片额度</span>
@@ -948,8 +967,10 @@ const {
   keyword,
   statusFilter,
   groupFilter,
+  memoryFilter,
   statusFilterOptions,
   groupFilterOptions,
+  memoryFilterOptions,
   editingId,
   accounts,
   accountListTotal,
@@ -1071,6 +1092,7 @@ const {
   syncAccount,
   refreshAccessToken,
   removeAccount,
+  runMemoryAction,
   runBulkAction,
   bindSelectedAccountsToGroup,
   exportAccounts,

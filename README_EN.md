@@ -25,8 +25,6 @@
   · <a href="./docs/README.md">Documentation</a>
 </p>
 
-<p align="center"><strong>QQ Group: 1005859624</strong></p>
-
 > [!IMPORTANT]
 > `v3.3.11` is a new release baseline. The remote `main` history has been consolidated, and older source history, Git tags, releases, and container images are no longer maintained as part of the current release line. Version 3.0 uses a new Application Database and cannot read the distributed storage used by 2.x directly. Reconfigure the service or re-import accounts after upgrading.
 
@@ -252,7 +250,6 @@ This project evolved from [basketikun/chatgpt2api](https://github.com/basketikun
   <img alt="Contributors" src="https://contrib.rocks/image?repo=basketikun/chatgpt2api" />
 </a>
 
-## Community and Links
+## Project Repository
 
-- QQ group: [1005859624](https://qm.qq.com/q/yegwCqJisS)
-- Community: [Linux.do](https://linux.do)
+- GitHub: [https://github.com/haodahao11/chatgptapi](https://github.com/haodahao11/chatgptapi)

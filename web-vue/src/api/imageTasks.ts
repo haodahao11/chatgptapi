@@ -1,5 +1,6 @@
 import apiClient from './client'
 import { detectImageMimeFromBase64, imageMimeFromUrl } from '@/lib/imageMime'
+import type { ImageOutputFormatCapability } from './models'
 
 export type ImageTaskStatus = 'queued' | 'running' | 'success' | 'partial_success' | 'failed' | 'text_review'
 export type ImageTaskMode = 'generate' | 'edit'
@@ -55,7 +56,7 @@ export interface CreateGenerationTaskInput {
   n?: number
   size?: string
   quality?: string
-  /** 输出格式：png/jpeg/webp 通用，gif/svg 仅 GIF_IMAGE_MODELS（2.6 系列）可选 */
+  /** 输出格式及模型限制由后端模型目录提供。 */
   outputFormat?: string
   frameCount?: number | string
   frameDurationMs?: number | string
@@ -70,17 +71,10 @@ export interface CreateEditTaskInput extends CreateGenerationTaskInput {
 
 /** 2.6 系列支持 GIF/SVG 输出 */
 export const NEW_IMAGE_MODEL = 'gpt-image-2.6'
-/** 支持 GIF/SVG 输出的模型（与后端 utils/helper.py 的 GIF_IMAGE_MODELS 保持一致） */
-export const GIF_IMAGE_MODELS = [
-  'gpt-image-2.6',
-  'gpt-image-2.6-flare',
-  'gpt-image-2.6-sunburst',
-]
 export const DEFAULT_IMAGE_MODEL = NEW_IMAGE_MODEL
 export const DEFAULT_IMAGE_QUALITY = 'auto'
 export const DEFAULT_IMAGE_SIZE = 'auto'
 export const DEFAULT_IMAGE_OUTPUT_FORMAT = 'png'
-export const IMAGE_OUTPUT_FORMATS = ['png', 'jpeg', 'webp', 'gif', 'svg']
 /** 模型目录接口不可用时使用的画图模型预设（含 2.6 系列） */
 export const IMAGE_MODEL_PRESETS = [
   'gpt-image-2.6',
@@ -93,37 +87,22 @@ export const IMAGE_MODEL_PRESETS = [
   'codex-gpt-image-2',
 ]
 
-export function isGifImageModel(model: unknown) {
-  const value = String(model ?? '').trim().toLowerCase()
-  return GIF_IMAGE_MODELS.some((item) => item.toLowerCase() === value)
+export function normalizeImageOutputFormat(outputFormat: unknown) {
+  const format = String(outputFormat ?? '').trim().toLowerCase()
+  return format === 'jpg' ? 'jpeg' : format || DEFAULT_IMAGE_OUTPUT_FORMAT
 }
 
-/** gif/svg 仅 2.6 系列可选，其余模型只支持静态光栅格式 */
-export function supportsImageOutputFormat(model: unknown, outputFormat: unknown) {
-  const format = String(outputFormat ?? '').trim().toLowerCase()
-  if (!format) return true
-  if (format === 'gif' || format === 'svg') return isGifImageModel(model)
-  return IMAGE_OUTPUT_FORMATS.includes(format)
+export function supportsImageOutputFormat(formats: readonly ImageOutputFormatCapability[], outputFormat: unknown) {
+  const format = normalizeImageOutputFormat(outputFormat)
+  return formats.some((item) => item.value === format)
 }
 
-/** 归一化要发送给后端的 output_format：非法/不支持时回退 png（与后端 resolve_image_output_format 对齐） */
-export function resolveImageOutputFormat(model: unknown, outputFormat: unknown) {
-  const format = String(outputFormat ?? '').trim().toLowerCase()
-  if (!format) return DEFAULT_IMAGE_OUTPUT_FORMAT
-  if (!supportsImageOutputFormat(model, format)) return DEFAULT_IMAGE_OUTPUT_FORMAT
+/** 请求阶段严格校验目录能力，不把非法或不支持的格式替换为 PNG。 */
+export function resolveImageOutputFormat(formats: readonly ImageOutputFormatCapability[], outputFormat: unknown) {
+  if (!formats.length) throw new Error('当前模型的图片格式能力不可用，请刷新模型目录')
+  const format = normalizeImageOutputFormat(outputFormat)
+  if (!supportsImageOutputFormat(formats, format)) throw new Error(`当前请求不支持图片格式：${format}`)
   return format
-}
-
-export function imageOutputFormatOptions(model: unknown): ImageSizeOption[] {
-  return [
-    { label: 'PNG', value: 'png' },
-    { label: 'JPEG', value: 'jpeg' },
-    { label: 'WebP', value: 'webp' },
-    ...(isGifImageModel(model) ? [
-      { label: 'GIF 动图', value: 'gif' },
-      { label: 'SVG 矢量图', value: 'svg' },
-    ] : []),
-  ]
 }
 
 export interface ImageSizeOption {
@@ -232,9 +211,8 @@ export function isImageSizeSupportedByModel(size: string, highResolutionEnabled 
 
 export function imageCountOptions(maxCount?: number) {
   const max = Number.isFinite(Number(maxCount)) ? Math.max(1, Math.trunc(Number(maxCount))) : 4
-  const quickMax = Math.min(max, 20)
+  const quickMax = Math.min(max, 4)
   const values = Array.from({ length: quickMax }, (_, index) => index + 1)
-  if (max > quickMax) values.push(max)
   return values.map((value) => ({ label: `${value} 张`, value }))
 }
 
@@ -243,9 +221,12 @@ function cleanString(value: unknown, fallback = '') {
   return text || fallback
 }
 
-export function normalizeImageCount(value: unknown) {
+export function normalizeImageCount(value: unknown, maximum?: number) {
   const count = Number.isFinite(Number(value)) ? Math.trunc(Number(value)) : 1
-  return Math.max(1, count)
+  if (maximum !== undefined && (!Number.isInteger(maximum) || maximum < 1)) {
+    throw new Error('图片数量上限必须为正整数')
+  }
+  return Math.min(Math.max(1, count), maximum ?? Number.POSITIVE_INFINITY)
 }
 
 export function createClientTaskId(prefix = 'img') {
@@ -390,7 +371,7 @@ function normalizeUrlList(value: string[] | undefined) {
   return (value || []).map((item) => item.trim()).filter(Boolean)
 }
 
-function createEditForm(input: CreateEditTaskInput) {
+async function createEditForm(input: CreateEditTaskInput) {
   const form = new FormData()
   form.append('client_task_id', input.clientTaskId || createClientTaskId('edit'))
   form.append('prompt', input.prompt)
@@ -398,7 +379,7 @@ function createEditForm(input: CreateEditTaskInput) {
   form.append('n', String(normalizeImageCount(input.n)))
   form.append('quality', input.quality || DEFAULT_IMAGE_QUALITY)
   // 默认 PNG 不显式传参，保持既有提示词与任务形状不变。
-  const outputFormat = resolveImageOutputFormat(input.model || DEFAULT_IMAGE_MODEL, input.outputFormat)
+  const outputFormat = normalizeImageOutputFormat(input.outputFormat)
   if (outputFormat !== DEFAULT_IMAGE_OUTPUT_FORMAT) form.append('output_format', outputFormat)
   if (input.frameCount !== undefined && input.frameCount !== '') {
     form.append('frame_count', String(input.frameCount))
@@ -417,12 +398,25 @@ function createEditForm(input: CreateEditTaskInput) {
   }
 
   for (const file of input.files || []) {
-    form.append('image', file, file.name)
+    const snapshot = await snapshotUploadFile(file)
+    form.append('image', snapshot, snapshot.name)
   }
   if (input.mask) {
-    form.append('mask', input.mask, input.mask.name || 'mask.png')
+    const snapshot = await snapshotUploadFile(input.mask)
+    form.append('mask', snapshot, snapshot.name || 'mask.png')
   }
   return form
+}
+
+async function snapshotUploadFile(file: File): Promise<File> {
+  let bytes: ArrayBuffer
+  try {
+    bytes = await file.arrayBuffer()
+  } catch {
+    throw new Error(`读取图片“${file.name || '参考图'}”失败，请重新选择后重试`)
+  }
+  if (!bytes.byteLength) throw new Error(`图片“${file.name || '参考图'}”内容为空`)
+  return new File([bytes], file.name || 'reference-image', { type: file.type || 'application/octet-stream' })
 }
 
 export function imageAssetUrl(asset: ImageTaskAsset) {
@@ -454,7 +448,7 @@ export const imageTasksApi = {
       size: requestSize(input.size),
       quality: input.quality || DEFAULT_IMAGE_QUALITY,
     }
-    const outputFormat = resolveImageOutputFormat(input.model || DEFAULT_IMAGE_MODEL, input.outputFormat)
+    const outputFormat = normalizeImageOutputFormat(input.outputFormat)
     if (outputFormat !== DEFAULT_IMAGE_OUTPUT_FORMAT) body.output_format = outputFormat
     if (input.frameCount !== undefined && input.frameCount !== '') {
       body.frame_count = input.frameCount
@@ -467,7 +461,7 @@ export const imageTasksApi = {
   },
 
   createEdit: async (input: CreateEditTaskInput) => {
-    const response = await apiClient.post<FormData, unknown>('/api/image-tasks/edits', createEditForm(input))
+    const response = await apiClient.post<FormData, unknown>('/api/image-tasks/edits', await createEditForm(input))
     return parseImageTask(response)
   },
 
