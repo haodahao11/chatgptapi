@@ -122,7 +122,21 @@ docker compose -f docker-compose.yml -f docker-compose.postgres.yml exec -T post
 
 ### 控制台在线更新
 
-使用当前标准 Compose 部署时，版本弹窗可直接启动在线更新。后端负责下载发布包、校验 SHA-256 与更新清单、替换运行文件、同步依赖和安排容器重启；前端只展示后端任务，刷新页面或重启完成后仍可恢复任务结果。文件或依赖同步失败时会恢复旧文件，并按旧锁文件重新同步依赖。
+使用当前标准 Compose 部署时，版本弹窗可直接启动在线更新。后端下载发布包、校验 SHA-256 与更新清单、替换运行文件、同步依赖并安排容器重启；前端展示任务进度，页面刷新后仍可恢复任务结果。文件或依赖同步失败时会恢复旧文件，并按旧锁文件重新同步依赖。
+
+检查到新版本后，容器部署还会显示手动镜像更新命令。该功能只复制命令，不连接 Docker Socket，也不会自行拉取镜像或重启容器。SQLite / 标准 Compose 可在项目目录依次执行：
+
+```bash
+docker compose pull app
+docker compose up -d app
+```
+
+PostgreSQL 18 Compose 部署须保留 overlay 文件：
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.postgres.yml pull app
+docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d app
+```
 
 源码运行和没有挂载受管 `/app` 运行目录的旧容器不会显示“立即更新”，只会给出 Git 或镜像升级提示。首次切换到受管运行目录时，应先更新仓库中的 Compose 文件，再执行一次镜像升级：
 

@@ -3,7 +3,7 @@
     :open="modal === 'cpa'"
     :aria-label="editingCpaPoolId ? '编辑 CPA 连接' : '新增 CPA 连接'"
     :z-index="130"
-    close-on-backdrop
+    :close-on-escape="false"
     @close="$emit('close')"
   >
     <ModalHeader
@@ -38,7 +38,7 @@
     :open="modal === 'sub2api'"
     :aria-label="editingSub2apiId ? '编辑 Sub2API 连接' : '新增 Sub2API 连接'"
     :z-index="130"
-    close-on-backdrop
+    :close-on-escape="false"
     @close="$emit('close')"
   >
     <ModalHeader

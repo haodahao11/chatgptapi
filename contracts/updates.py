@@ -26,6 +26,12 @@ class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class ManualUpdateMethodView(_StrictModel):
+    label: str = Field(min_length=1)
+    pull_command: str = Field(min_length=1)
+    recreate_command: str = Field(min_length=1)
+
+
 class UpdateStatusView(_StrictModel):
     current_tag: str = Field(min_length=1)
     latest_tag: str = ""
@@ -36,6 +42,7 @@ class UpdateStatusView(_StrictModel):
     tone: UpdateTone
     changelog: str = ""
     can_update: bool = False
+    manual_update_methods: tuple[ManualUpdateMethodView, ...] = ()
 
     @model_validator(mode="after")
     def validate_status(self) -> "UpdateStatusView":

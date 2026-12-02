@@ -3,7 +3,7 @@
     :open="modal === 'create'"
     aria-label="创建用户密钥"
     :z-index="130"
-    close-on-backdrop
+    :close-on-escape="false"
     @close="$emit('close')"
   >
     <ModalHeader
@@ -54,7 +54,7 @@
     :open="modal === 'edit' || modal === 'batch-edit'"
     :aria-label="modal === 'batch-edit' ? '批量修改用户密钥' : '编辑用户密钥'"
     :z-index="130"
-    close-on-backdrop
+    :close-on-escape="false"
     @close="$emit('close')"
   >
     <ModalHeader

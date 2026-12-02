@@ -198,7 +198,7 @@
     <ModalShell
       :open="isStorageModalOpen"
       aria-label="图片存储管理"
-      close-on-backdrop
+      :close-on-escape="false"
       @close="closeStorageModal"
     >
       <div class="gallery-storage-modal">

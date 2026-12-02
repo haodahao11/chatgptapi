@@ -197,6 +197,11 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
       const response = await userKeysApi.create({
         name: userKeyForm.value.name.trim(),
         count: userKeyForm.value.count,
+        allow_chat: userKeyForm.value.allow_chat,
+        allow_image: userKeyForm.value.allow_image,
+        chat_limit: userKeyForm.value.chat_limit,
+        image_limit: userKeyForm.value.image_limit,
+        concurrency_limit: userKeyForm.value.concurrency_limit,
       })
       upsertUserKeys(response.items)
       revealNewUserKeys(response.raw_keys)

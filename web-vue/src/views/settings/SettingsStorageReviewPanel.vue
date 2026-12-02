@@ -255,8 +255,8 @@
     :open="imageStorageTargetModal !== ''"
     aria-label="R2 图片存储目标"
     :z-index="130"
+    :close-on-escape="false"
     scrollable
-    close-on-backdrop
     @close="$emit('closeTargetModal')"
   >
     <ModalHeader

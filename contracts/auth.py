@@ -63,6 +63,11 @@ class AuthView(_StrictModel):
 class UserKeyCreateRequest(_StrictModel):
     name: str = ""
     count: int = Field(default=1, ge=1, le=100)
+    allow_chat: bool = True
+    allow_image: bool = True
+    chat_limit: int = Field(default=0, ge=0)
+    image_limit: int = Field(default=0, ge=0)
+    concurrency_limit: int = Field(default=0, ge=0, le=100)
 
 
 class UserKeyUpdateRequest(_StrictModel):

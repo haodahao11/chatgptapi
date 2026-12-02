@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v3.3.11-111827" alt="Version v3.3.11" />
+  <img src="https://img.shields.io/badge/version-v3.3.13-111827" alt="Version v3.3.13" />
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13" />
   <img src="https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white" alt="Vue 3" />
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 18" />
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.11">v3.3.11 Release</a>
+  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.13">v3.3.13 Release</a>
   · <a href="./CHANGELOG.md">Changelog</a>
   · <a href="./docs/README.md">Documentation</a>
 </p>
@@ -43,10 +43,10 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 The installer lets you choose SQLite, a local PostgreSQL 18 container, or an existing PostgreSQL URL. SQLite requires no additional service. Local PostgreSQL is started and persisted automatically through Compose.
 
-To install the fixed `v3.3.11` release:
+To install the fixed `v3.3.13` release:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.11/deploy/install.sh | sudo bash -s -- --branch v3.3.11
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.13/deploy/install.sh | sudo bash -s -- --branch v3.3.13
 ```
 
 ### Docker Compose
@@ -69,6 +69,8 @@ docker compose up -d
 | Data directory | `./data` |
 
 `CHATGPT2API_AUTH_KEY` in `.env` takes precedence over `auth-key` in `config.json`. Compose uses a dedicated runtime volume for console-managed online updates. Console settings, upstream accounts, user keys, call records, and metrics are stored in the Application Database. Do not commit local `.env`, `config.json`, or `data/` files.
+
+Sign in as an administrator and select the version indicator in the header to check for updates. Standard Compose deployments support in-console updates. When a new version is available, the dialog also provides copyable image-pull and service-recreation commands. The application only displays/copies commands; it does not receive Docker control access. For PostgreSQL Compose overlays or custom deployments, use the matching instructions in the [deployment guide](./docs/deployment.md).
 
 ### PostgreSQL 18
 
@@ -99,14 +101,14 @@ Shared UI components, themes, and interaction primitives come from [yukkcat/nano
 | 🔌 | API gateway | Chat Completions, Responses, Messages, search, image generation and editing, PPT/PSD generation, and unified editable-file tasks |
 | 💬 | Chat and image studio | Text chat, web search, text-to-image, image-to-image, multiple references, local editing, Markdown, syntax highlighting, citations, and reasoning effort |
 | 👥 | Account management | Manual, OAuth, Access Token, Session JSON, CPA, remote CPA, and Sub2API imports, plus search, filters, groups, exports, and batch actions |
-| 🔑 | Credentials and quotas | Separate AT/RT states, RT-based AT renewal, plan and quota synchronization, pinned-account text/image tests, and invalid-account handling |
+| 🔑 | Credentials and quotas | Separate AT/RT states, RT-based AT renewal, plan/quota sync, per-user-key chat/image quotas and concurrency limits, and invalid-account handling |
 | ⚙️ | Scheduling and concurrency | Multi-account selection, account-processing concurrency, per-account image concurrency, parallel images, account switching, quotas, and rate-limit state |
 | 🌐 | Proxy egress | Account and account-group proxies, multi-egress proxy groups, per-node image concurrency, rotation, default and fallback egress, and connectivity checks |
 | 📊 | Logs and monitoring | Persisted call records, active requests, recent and slow requests, account switches, egress details, image stage timelines, and raw upstream diagnostics |
-| 🖼️ | Images and files | Local/WebDAV/multiple-R2-target storage, gallery, tags, thumbnails, downloads, ZIP archives, compression, cleanup, PPT/PSD artifacts, and optional image upscaling |
+| 🖼️ | Images and files | Local, WebDAV, multiple R2 targets, and CF image hosting; actual GIF/SVG formats, gallery, tags, thumbnails, downloads, ZIP archives, cleanup, PPT/PSD artifacts, and optional image upscaling |
 | ✨ | Prompt library | Local prompt assets, cloud-source synchronization, categorized selection, and source health |
 | 💾 | Data and backups | SQLite, PostgreSQL 18, R2 backups, retention policies, request trends, success rates, and model metrics |
-| 🖥️ | Admin console | Dashboard, accounts, proxies, logs, real-time monitoring, gallery, chat and image studio, and settings on desktop and mobile |
+| 🖥️ | Admin console | Dashboard, accounts, proxies, logs, monitoring, gallery, chat/image studio, settings, and version checks; supports online updates or copyable Compose image-update commands |
 
 ## Architecture
 
@@ -120,7 +122,7 @@ flowchart LR
   Services --> Scheduler["Account scheduling and proxy egress"]
   Scheduler --> Upstream["ChatGPT Web"]
   Services --> AppDB["Application Database<br/>SQLite / PostgreSQL 18"]
-  Services --> Assets["Images and generated files<br/>Local / WebDAV / multiple R2 targets"]
+  Services --> Assets["Images and generated files<br/>Local / WebDAV / multiple R2 targets / CF image hosting"]
   Services --> Monitor["In-process real-time monitor"]
   Services --> Backup["R2 backup"]
 ```

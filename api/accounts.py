@@ -1235,6 +1235,11 @@ def create_router() -> APIRouter:
                 role="user",
                 name=body.name,
                 count=body.count,
+                allow_chat=body.allow_chat,
+                allow_image=body.allow_image,
+                chat_limit=body.chat_limit,
+                image_limit=body.image_limit,
+                concurrency_limit=body.concurrency_limit,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc

@@ -12,14 +12,14 @@ from urllib.parse import quote
 
 from curl_cffi import requests as curl_requests
 
-from contracts.updates import UpdateStatusView
+from contracts.updates import ManualUpdateMethodView, UpdateStatusView
 from utils.container_runtime import is_containerized as _in_docker
 from utils.log import logger
 
 
-GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/yukkcat/chatgpt2api/releases/latest"
-GITHUB_RELEASES_URL = "https://github.com/yukkcat/chatgpt2api/releases"
-GITHUB_CHANGELOG_URL = "https://api.github.com/repos/yukkcat/chatgpt2api/contents/CHANGELOG.md?ref=main"
+GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/haodahao11/chatgptapi/releases/latest"
+GITHUB_RELEASES_URL = "https://github.com/haodahao11/chatgptapi/releases"
+GITHUB_CHANGELOG_URL = "https://api.github.com/repos/haodahao11/chatgptapi/contents/CHANGELOG.md?ref=main"
 UPDATE_CHECK_TIMEOUT_SECS = 8
 UPDATE_CHECK_MAX_BYTES = 256 * 1024
 UPDATE_CHECK_CHUNK_BYTES = 64 * 1024
@@ -215,6 +215,23 @@ def _runtime_update_mode(root: Path | None = None) -> str:
     return "immutable_container"
 
 
+def _manual_update_methods(runtime_mode: str) -> tuple[ManualUpdateMethodView, ...]:
+    if runtime_mode not in {"managed_container", "immutable_container"}:
+        return ()
+    return (
+        ManualUpdateMethodView(
+            label="SQLite / 标准 Compose",
+            pull_command="docker compose pull app",
+            recreate_command="docker compose up -d app",
+        ),
+        ManualUpdateMethodView(
+            label="PostgreSQL 18 Compose",
+            pull_command="docker compose -f docker-compose.yml -f docker-compose.postgres.yml pull app",
+            recreate_command="docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d app",
+        ),
+    )
+
+
 class UpdateStatusService:
     def __init__(
         self,
@@ -297,6 +314,7 @@ class UpdateStatusService:
                     tone="success" if can_update else "warning",
                     changelog=changelog,
                     can_update=can_update,
+                    manual_update_methods=_manual_update_methods(runtime_mode),
                 )
             return UpdateStatusView(
                 current_tag=current_tag,

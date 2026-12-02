@@ -24,6 +24,11 @@ export interface UserKeysResponse {
 export interface UserKeyCreatePayload {
   name: string
   count: number
+  allow_chat: boolean
+  allow_image: boolean
+  chat_limit: number
+  image_limit: number
+  concurrency_limit: number
 }
 
 export interface UserKeyCreateResponse {
