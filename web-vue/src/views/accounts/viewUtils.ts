@@ -164,7 +164,7 @@ export function accountGroupNameMap(groups: readonly AccountGroup[]): Map<string
 
 export function accountGroupLabel(groupId: string | undefined, groupNames: ReadonlyMap<string, string>): string {
   const id = cleanString(groupId)
-  if (!id) return '未分组'
+  if (!id) return '默认分组'
   return groupNames.get(id) || id
 }
 

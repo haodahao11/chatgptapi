@@ -233,7 +233,7 @@ export function useAccountBulkActionsRuntime(options: AccountBulkActionsRuntimeO
     }
     const groupName = nextGroupId
       ? options.accountGroups.value.find((group) => group.id === nextGroupId)?.name || nextGroupId
-      : '未分组'
+      : '默认分组'
     const confirmed = await confirmDialog.ask({
       title: '批量绑定账号组',
       message: `确认把选中的 ${targetCount} 个账号绑定到 ${groupName} 吗？`,

@@ -1905,7 +1905,10 @@ class AccountService:
                 priority = int(group.get("priority", index + 1))
             except (TypeError, ValueError):
                 priority = min(10000, index + 1)
-            priorities[group_id] = max(1, min(10000, priority))
+            group_priority = max(1, min(10000, priority))
+            priorities[group_id] = group_priority
+            if group_id == "__ungrouped__":
+                priorities[""] = group_priority
         return priorities
 
     def _list_ready_candidate_tokens(

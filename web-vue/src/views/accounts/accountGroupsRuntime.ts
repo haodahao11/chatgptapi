@@ -89,8 +89,8 @@ export function useAccountGroupsRuntime(options: AccountGroupsRuntimeOptions) {
   })
 
   const accountGroupOptions = computed(() => [
-    { label: '不绑定账号组', value: '' },
-    ...accountGroups.value.map((group) => ({
+    { label: '默认分组', value: '' },
+    ...accountGroups.value.filter((group) => group.id !== '__ungrouped__').map((group) => ({
       label: `${group.enabled === false ? '停用 · ' : ''}优先级 ${group.priority} · ${group.name || group.id}`,
       value: group.id,
     })),
@@ -114,7 +114,7 @@ export function useAccountGroupsRuntime(options: AccountGroupsRuntimeOptions) {
   const bindAccountGroupOptions = computed(() => [
     { label: '选择账号组', value: '' },
     ...accountGroupOptions.value.slice(1),
-    { label: '取消分组', value: '__ungrouped__' },
+    { label: '移动到默认分组', value: '__ungrouped__' },
   ])
 
   const accountGroupProxyPreview = computed(() => {
@@ -200,7 +200,6 @@ export function useAccountGroupsRuntime(options: AccountGroupsRuntimeOptions) {
       : []
     if (
       options.groupFilter.value !== 'all'
-      && options.groupFilter.value !== '__ungrouped__'
       && !accountGroups.value.some((group) => group.id === options.groupFilter.value)
     ) {
       options.groupFilter.value = 'all'
@@ -254,7 +253,7 @@ export function useAccountGroupsRuntime(options: AccountGroupsRuntimeOptions) {
     Object.assign(accountGroupForm, {
       id: group.id,
       name: group.name || group.id,
-      priority: String(group.priority || 1),
+      priority: String(group.priority || (group.id === '__ungrouped__' ? 2 : 1)),
       proxy: group.proxy || '',
       proxy_group_id: group.proxy_group_id || '',
       enabled: group.enabled !== false,
@@ -323,7 +322,7 @@ export function useAccountGroupsRuntime(options: AccountGroupsRuntimeOptions) {
     const accountCount = Number(group.account_count || 0)
     const confirmed = await confirmDialog.ask({
       title: '删除账号组',
-      message: `确认删除账号组「${group.name || group.id}」吗？${accountCount ? `当前 ${accountCount} 个账号会变为未分组。` : '不会删除任何账号。'}`,
+      message: `确认删除账号组「${group.name || group.id}」吗？${accountCount ? `当前 ${accountCount} 个账号会移动到默认分组。` : '不会删除任何账号。'}`,
       confirmText: '确认删除',
       cancelText: '取消',
     })

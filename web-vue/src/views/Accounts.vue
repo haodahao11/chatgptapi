@@ -489,6 +489,7 @@
                     <span class="ui-field-label">账号组名称</span>
                     <Input
                       :model-value="accountGroupForm.name"
+                      :disabled="editingAccountGroupId === '__ungrouped__'"
                       block
                       placeholder="高额度账号 / Codex / 手动 Token"
                       @update:model-value="accountGroupForm.name = $event.trim()"
@@ -509,7 +510,7 @@
                     <span class="mt-1 block text-muted-foreground">数字越小越优先；高优先级组没有空闲并发时，会立即使用后续分组。</span>
                   </label>
 
-                  <div class="space-y-2 text-xs">
+                  <div v-if="editingAccountGroupId !== '__ungrouped__'" class="space-y-2 text-xs">
                     <div class="flex flex-wrap items-center justify-between gap-2">
                       <span class="ui-field-label">上游代理</span>
                       <Button size="xs" variant="outline" @click="showAdvancedAccountGroupProxy = !showAdvancedAccountGroupProxy">
@@ -570,6 +571,7 @@
                   <SurfaceBox tag="label" density="compact" class="flex items-center gap-2">
                     <Checkbox
                       :model-value="accountGroupForm.enabled"
+                      :disabled="editingAccountGroupId === '__ungrouped__'"
                       @update:model-value="accountGroupForm.enabled = Boolean($event)"
                     />
                     启用账号组
@@ -621,7 +623,7 @@
                         <Button size="xs" variant="outline" :disabled="accountGroupSaving" @click="editAccountGroup(group.raw)">
                           编辑
                         </Button>
-                        <Button size="xs" variant="outline" root-class="text-rose-600" :disabled="accountGroupSaving" @click="deleteAccountGroup(group.raw)">
+                        <Button v-if="group.id !== '__ungrouped__'" size="xs" variant="outline" root-class="text-rose-600" :disabled="accountGroupSaving" @click="deleteAccountGroup(group.raw)">
                           删除
                         </Button>
                       </div>

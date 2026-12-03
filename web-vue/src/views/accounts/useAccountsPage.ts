@@ -99,7 +99,6 @@ export function useAccountsPage() {
 
   const groupFilterOptions = computed(() => [
     { label: '全部账号组', value: 'all' },
-    { label: '未分组', value: '__ungrouped__' },
     ...accountGroups.value.map((group) => ({
       label: `${group.enabled === false ? '停用 · ' : ''}${group.name || group.id}`,
       value: group.id,

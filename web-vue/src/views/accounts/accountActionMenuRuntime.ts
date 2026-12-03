@@ -80,7 +80,7 @@ export function useAccountActionMenuRuntime(options: AccountActionMenuRuntimeOpt
       })),
       ungroupedOptions.map((option) => ({
         key: `${BIND_ACCOUNT_GROUP_ACTION_PREFIX}${option.value}`,
-        label: option.label,
+        label: option.label === '移动到默认分组' ? option.label : `移动到${option.label}`,
         disabled,
       })),
     )

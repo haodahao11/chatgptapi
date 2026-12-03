@@ -774,7 +774,26 @@ class ConfigStore:
         with self._lock:
             self.reload_if_changed()
             groups = self.data.get("account_groups")
-            return copy.deepcopy(groups) if isinstance(groups, list) else []
+            return self.normalize_account_groups(groups)
+
+    @staticmethod
+    def normalize_account_groups(value: object) -> list[dict[str, object]]:
+        groups = (
+            [copy.deepcopy(group) for group in value if isinstance(group, dict)]
+            if isinstance(value, list) else []
+        )
+        default = next((group for group in groups if group.get("id") == "__ungrouped__"), {})
+        default = {
+            **default,
+            "id": "__ungrouped__",
+            "name": "默认分组",
+            "priority": default.get("priority", 2),
+            "enabled": True,
+            "proxy": "",
+            "proxy_group_id": "",
+        }
+        # 既有空 group_id 继续代表默认分组，不迁移账号数据。
+        return [group for group in groups if group.get("id") != "__ungrouped__"] + [default]
 
     def get(self) -> dict[str, object]:
         with self._lock:

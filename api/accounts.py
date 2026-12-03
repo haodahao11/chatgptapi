@@ -268,12 +268,16 @@ def _config_dict_list(key: str) -> list[dict[str, Any]]:
 
 
 def _account_group_id(value: object) -> str:
+    if _clean_text(value) == "__ungrouped__":
+        return "__ungrouped__"
     return _slug_id(value)
 
 
 def _target_account_group_id(value: str | None) -> str | None:
     if value is None:
         return None
+    if value.strip() == "__ungrouped__":
+        return ""
     group_id = _account_group_id(value)
     if not group_id:
         return ""
@@ -286,7 +290,7 @@ def _account_group_payload(groups: list[dict[str, Any]] | None = None) -> dict[s
     accounts = account_service.list_accounts()
     counts: dict[str, int] = {}
     for account in accounts:
-        group_id = _clean_text(account.get("group_id"))
+        group_id = _clean_text(account.get("group_id")) or "__ungrouped__"
         if group_id:
             counts[group_id] = counts.get(group_id, 0) + 1
     proxy_groups = [
@@ -299,7 +303,7 @@ def _account_group_payload(groups: list[dict[str, Any]] | None = None) -> dict[s
         if _clean_text(group.get("id"))
     }
     normalized_groups = []
-    source_groups = groups if groups is not None else _config_dict_list("account_groups")
+    source_groups = config.normalize_account_groups(groups) if groups is not None else _config_dict_list("account_groups")
     for index, group in enumerate(source_groups):
         group_id = _account_group_id(group.get("id"))
         if not group_id:
@@ -354,6 +358,8 @@ def _upsert_account_group(body: AccountGroupRequest) -> dict[str, Any]:
             "enabled": body.enabled,
             "notes": body.notes.strip(),
         }
+        if group_id == "__ungrouped__":
+            item.update(name="默认分组", enabled=True, proxy="", proxy_group_id="")
         next_groups = []
         for index, group in enumerate(groups):
             if _account_group_id(group.get("id")) == group_id:
@@ -389,11 +395,13 @@ def _account_status_category(account: dict[str, Any]) -> Literal["normal", "limi
 
 
 def _account_group_names() -> dict[str, str]:
-    return {
+    names = {
         group_id: _clean_text(group.get("name")) or group_id
         for group in _config_dict_list("account_groups")
         if (group_id := _account_group_id(group.get("id")))
     }
+    names[""] = names["__ungrouped__"]
+    return names
 
 
 def _account_available(account: dict[str, Any]) -> bool:
@@ -1476,6 +1484,8 @@ def create_router() -> APIRouter:
     async def delete_account_group(group_id: str, authorization: str | None = Header(default=None)):
         require_admin(authorization)
         normalized = _account_group_id(group_id)
+        if normalized == "__ungrouped__":
+            raise HTTPException(status_code=400, detail={"error": "默认分组不可删除"})
         groups = _config_dict_list("account_groups")
         next_groups = [group for group in groups if _account_group_id(group.get("id")) != normalized]
         if len(next_groups) == len(groups):
@@ -2105,6 +2115,8 @@ def create_router() -> APIRouter:
             }.items()
             if value is not None
         }
+        if "group_id" in updates:
+            updates["group_id"] = _target_account_group_id(str(updates["group_id"])) or ""
         if uses_management_id:
             replacement_access_token = _clean_text(body.access_token)
             replacement_refresh_token = _clean_text(body.refresh_token)
