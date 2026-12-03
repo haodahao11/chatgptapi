@@ -6,7 +6,7 @@ from threading import Event, Thread
 from fastapi import HTTPException, Request
 
 from services.account_service import account_service
-from services.auth_service import auth_service
+from services.auth_service import AuthService, auth_service
 from services.config import config
 
 BASE_DIR = Path(__file__).resolve().parents[1]
@@ -33,6 +33,18 @@ def require_identity(authorization: str | None) -> dict[str, object]:
     if identity is None:
         raise HTTPException(status_code=401, detail={"error": "密钥无效或已失效，请重新登录"})
     return identity
+
+
+def auth_access_http_error(exc: AuthService.AccessDenied) -> HTTPException:
+    status_code = (
+        429 if exc.code == "quota_exhausted"
+        else 503 if exc.code == "auth_unavailable"
+        else 403
+    )
+    return HTTPException(
+        status_code=status_code,
+        detail={"error": exc.message, "code": exc.code},
+    )
 
 
 def require_auth_key(authorization: str | None) -> None:

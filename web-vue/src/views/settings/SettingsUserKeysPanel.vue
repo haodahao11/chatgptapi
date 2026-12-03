@@ -23,7 +23,11 @@
           搜索
         </Button>
         <Button size="sm" variant="outline" :disabled="userKeyBusy === 'export'" @click="$emit('export')">
-          导出 CSV
+          导出 TXT 备份
+        </Button>
+        <input ref="importInput" type="file" accept=".txt,text/plain" class="hidden" @change="onImportFileChange" />
+        <Button size="sm" variant="outline" :disabled="userKeyBusy === 'import'" @click="importInput?.click()">
+          {{ userKeyBusy === 'import' ? '导入中...' : '导入 TXT 备份' }}
         </Button>
         <Button size="sm" variant="outline" :disabled="userKeysLoading" @click="$emit('load')">
           {{ userKeysLoading ? '刷新中...' : '刷新密钥' }}
@@ -39,19 +43,30 @@
       class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"
     >
       <p class="font-medium">新密钥只展示一次，请现在复制保存。</p>
-      <div v-for="(key, index) in newUserKeys" :key="index" class="mt-2 flex items-center gap-2">
-        <code class="min-w-0 flex-1 break-all font-mono text-xs">{{ key }}</code>
-        <Button size="xs" variant="outline" root-class="shrink-0" @click="$emit('copy', key)">复制</Button>
+      <div class="mt-2 flex items-center gap-2">
+        <span class="text-xs">已创建 {{ newUserKeys.length }} 条密钥</span>
+        <Button size="xs" variant="outline" root-class="shrink-0" @click="$emit('copy-all')">复制全部 Key</Button>
       </div>
+      <p class="mt-2 break-all font-mono text-xs">{{ newUserKeys.join('\n') }}</p>
     </div>
 
-    <div v-if="userKeys.length" class="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-3 py-2">
+    <div v-if="userKeys.length" class="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border border-border bg-card px-3 py-3">
+      <label class="flex items-center gap-2 text-xs text-muted-foreground">
+        创建日期
+        <Input v-model="createdDate" type="date" class="w-40" aria-label="按创建日期筛选" />
+      </label>
+      <label class="flex items-center gap-2 text-xs text-muted-foreground">
+        状态
+        <select v-model="statusFilter" class="h-9 rounded-lg border border-border bg-background px-2 text-sm text-foreground">
+          <option value="all">全部</option><option value="normal">正常</option><option value="invalid">失效</option>
+        </select>
+      </label>
       <label class="flex items-center gap-2 text-sm">
         <Checkbox :model-value="selectAll" @update:model-value="$emit('toggle-select-all')" />
         全选
       </label>
       <span class="text-xs text-muted-foreground">已选 {{ selectedIds.length }} 条</span>
-      <div class="ml-auto flex flex-wrap gap-2">
+      <div class="ml-auto flex flex-wrap items-center gap-2">
         <Button size="xs" variant="outline" :disabled="userKeyBusy === 'batch'" @click="$emit('batch-enable')">批量启用</Button>
         <Button size="xs" variant="outline" :disabled="userKeyBusy === 'batch'" @click="$emit('batch-disable')">批量禁用</Button>
         <Button size="xs" variant="outline" :disabled="userKeyBusy === 'batch'" @click="$emit('batch-edit')">批量修改</Button>
@@ -68,60 +83,55 @@
     <StateBlock v-else-if="userKeys.length === 0" compact dashed>
       暂无普通用户密钥。创建后可以分发给只需要画图入口的用户。
     </StateBlock>
-    <div v-else class="space-y-2">
-      <div
-        v-for="item in userKeys"
-        :key="item.id"
-        class="flex flex-col gap-3 rounded-xl border border-border bg-card px-4 py-3 md:flex-row md:items-center md:justify-between"
-        :class="{ 'opacity-60': isExhausted(item) }"
-      >
-        <div class="flex min-w-0 items-start gap-3">
-          <Checkbox
-            class="mt-1 shrink-0"
-            :model-value="selectedIds.includes(item.id)"
-            @update:model-value="$emit('toggle-select', item.id)"
-          />
-          <div class="min-w-0">
-            <div class="flex flex-wrap items-center gap-2">
-              <p class="truncate text-sm font-medium text-foreground">{{ item.name || item.id }}</p>
-              <StateBadge
-                :tone="stateTone(item)"
-                size="xs"
-                shape="rounded"
-              >
-                {{ stateLabel(item) }}
-              </StateBadge>
-              <StateBadge v-if="!item.allow_chat" tone="muted" size="xs" shape="rounded">禁对话</StateBadge>
-              <StateBadge v-if="!item.allow_image" tone="muted" size="xs" shape="rounded">禁画图</StateBadge>
-            </div>
-            <p class="mt-1 text-xs text-muted-foreground">
-              对话 {{ quotaText(item.chat_limit, item.chat_used) }} · 画图 {{ quotaText(item.image_limit, item.image_used) }} · 并发 {{ item.concurrency_limit || '不限' }}
-            </p>
-            <p class="mt-1 text-xs text-muted-foreground">
-              创建 {{ formatDateTime(item.created_at) }} · 最近使用 {{ formatDateTime(item.last_used_at) }}
-            </p>
-          </div>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <Button
-            v-if="item.key_value"
-            size="xs"
-            variant="outline"
-            :disabled="userKeyBusy === item.id"
-            @click="$emit('copy', item.key_value)"
-          >复制 Key</Button>
+    <div v-else-if="filteredUserKeys.length === 0" class="rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
+      当前筛选条件下没有用户密钥。
+    </div>
+    <div v-else class="overflow-x-auto rounded-xl border border-border">
+      <table class="w-full min-w-[1120px] border-collapse text-left text-sm">
+        <thead class="bg-muted/40 text-xs text-muted-foreground"><tr>
+          <th class="w-10 px-3 py-3"></th><th class="px-3 py-3">用户名</th><th class="px-3 py-3">Key</th>
+          <th class="px-3 py-3">创建时间</th><th class="px-3 py-3">首次使用时间</th><th class="px-3 py-3">额度（对话 / 画图）</th>
+          <th class="px-3 py-3">并发</th><th class="px-3 py-3">状态</th><th class="px-3 py-3">操作</th>
+        </tr></thead>
+        <tbody class="divide-y divide-border">
+      <tr v-for="item in pagedUserKeys" :key="item.id" :class="{ 'opacity-60': isExhausted(item) }">
+        <td class="px-3 py-3"><Checkbox :model-value="selectedIds.includes(item.id)" @update:model-value="$emit('toggle-select', item.id)" /></td>
+        <td class="max-w-40 truncate px-3 py-3 font-medium text-foreground">{{ item.name || '--' }}</td>
+        <td class="px-3 py-3 font-mono text-xs text-muted-foreground">{{ keyPreview(item) }}</td>
+        <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">{{ formatDateTime(item.created_at) }}</td>
+        <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">{{ formatDateTime(item.first_used_at) }}</td>
+        <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">{{ quotaText(item.chat_limit, item.chat_used) }} / {{ quotaText(item.image_limit, item.image_used) }}</td>
+        <td class="px-3 py-3 text-xs text-muted-foreground">{{ item.concurrency_limit || '不限' }}</td>
+        <td class="px-3 py-3"><StateBadge :tone="stateTone(item)" size="xs" shape="rounded">{{ stateLabel(item) }}</StateBadge></td>
+        <td class="px-3 py-3"><div class="flex items-center gap-1.5">
+          <Button v-if="item.key_value" size="xs" variant="outline" :disabled="userKeyBusy === item.id" @click="$emit('copy', item.key_value)">复制</Button>
           <Button size="xs" variant="outline" :disabled="userKeyBusy === item.id" @click="$emit('edit', item)">编辑</Button>
-          <Button size="xs" variant="outline" :disabled="userKeyBusy === item.id" @click="$emit('toggle', item)">
-            {{ item.enabled ? '禁用' : '启用' }}
-          </Button>
+          <Button size="xs" variant="outline" :disabled="userKeyBusy === item.id" @click="$emit('toggle', item)">{{ item.enabled ? '禁用' : '启用' }}</Button>
           <Button size="xs" variant="outline" root-class="text-rose-600" :disabled="userKeyBusy === item.id" @click="$emit('delete', item)">删除</Button>
-        </div>
+        </div></td>
+      </tr>
+        </tbody>
+      </table>
+    </div>
+    <div v-if="filteredUserKeys.length" class="flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">
+      <div class="flex items-center gap-2">
+        <span>每页</span>
+        <select v-model.number="pageSize" class="h-8 rounded-md border border-border bg-background px-2 text-foreground" aria-label="每页显示数量">
+          <option :value="20">20</option><option :value="50">50</option><option :value="100">100</option><option :value="200">200</option>
+        </select>
+        <span>条，共 {{ filteredUserKeys.length }} 条</span>
+      </div>
+      <div class="flex items-center gap-2">
+        <Button size="xs" variant="outline" :disabled="currentPage <= 1" @click="currentPage--">上一页</Button>
+        <span>第 {{ currentPage }} / {{ pageCount }} 页</span>
+        <Button size="xs" variant="outline" :disabled="currentPage >= pageCount" @click="currentPage++">下一页</Button>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { computed, ref, watch } from 'vue'
 import { Button, Checkbox, Input } from 'nanocat-ui'
 import type { UserKey } from '@/api/userKeys'
 import PageLoadingState from '@/components/ai/PageLoadingState.vue'
@@ -129,24 +139,14 @@ import StateBadge from '@/components/ai/StateBadge.vue'
 import StateBlock from '@/components/ai/StateBlock.vue'
 import { formatDateTime } from '@/views/settings/settingsView'
 
-defineProps<{
-  keyword: string
-  userKeys: UserKey[]
-  selectedIds: string[]
-  selectAll: boolean
-  totalChatRemaining: number
-  totalImageRemaining: number
-  userKeysLoading: boolean
-  userKeyBusy: string
-  newUserKeys: string[]
-}>()
-
-defineEmits<{
+const emit = defineEmits<{
   load: []
   'update:keyword': [value: string]
   export: []
+  'import-file': [file: File]
   create: []
   copy: [value: string]
+  'copy-all': []
   edit: [item: UserKey]
   toggle: [item: UserKey]
   delete: [item: UserKey]
@@ -158,25 +158,74 @@ defineEmits<{
   'batch-delete': []
 }>()
 
+const props = defineProps<{
+  keyword: string
+  userKeys: UserKey[]
+  selectedIds: string[]
+  selectAll: boolean
+  totalChatRemaining: number
+  totalImageRemaining: number
+  userKeysLoading: boolean
+  userKeyBusy: string
+  newUserKeys: string[]
+}>()
+
+const createdDate = ref('')
+const statusFilter = ref<'all' | 'normal' | 'invalid'>('all')
+const currentPage = ref(1)
+const pageSize = ref(20)
+const importInput = ref<HTMLInputElement | null>(null)
+const filteredUserKeys = computed(() => props.userKeys.filter((item) => {
+  const timestamp = Date.parse(item.created_at || '')
+  if (createdDate.value) {
+    if (!Number.isFinite(timestamp)) return false
+    const createdAt = new Date(timestamp)
+    const itemDate = [createdAt.getFullYear(), String(createdAt.getMonth() + 1).padStart(2, '0'), String(createdAt.getDate()).padStart(2, '0')].join('-')
+    if (itemDate !== createdDate.value) return false
+  }
+  if (statusFilter.value === 'invalid' && item.status !== 'invalid') return false
+  if (statusFilter.value === 'normal' && item.status !== 'normal') return false
+  return true
+}))
+const pageCount = computed(() => Math.max(1, Math.ceil(filteredUserKeys.value.length / pageSize.value)))
+const pagedUserKeys = computed(() => {
+  const start = (currentPage.value - 1) * pageSize.value
+  return filteredUserKeys.value.slice(start, start + pageSize.value)
+})
+watch([createdDate, statusFilter, pageSize, () => props.keyword], () => { currentPage.value = 1 })
+watch(pageCount, value => { if (currentPage.value > value) currentPage.value = value })
+
+function onImportFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (file) emit('import-file', file)
+}
+
 function quotaText(limit: number, used: number): string {
   return limit > 0 ? `${used}/${limit}` : '不限'
 }
 
 function isExhausted(item: UserKey): boolean {
-  if (!item.enabled) return true
-  if (item.chat_limit > 0 && item.chat_used >= item.chat_limit) return true
-  if (item.image_limit > 0 && item.image_used >= item.image_limit) return true
-  return false
+  return isInvalid(item)
+}
+
+function isInvalid(item: UserKey): boolean {
+  return item.status === 'invalid'
+}
+
+function keyPreview(item: UserKey): string {
+  const value = item.key_value || item.id
+  return value.length > 14 ? `${value.slice(0, 8)}…${value.slice(-4)}` : value
 }
 
 function stateTone(item: UserKey): 'success' | 'warning' | 'muted' {
-  if (isExhausted(item)) return 'warning'
+  if (isInvalid(item)) return 'warning'
   return item.enabled ? 'success' : 'muted'
 }
 
 function stateLabel(item: UserKey): string {
-  if (!item.enabled) return '已禁用'
-  if (isExhausted(item)) return '失效'
+  if (isInvalid(item)) return '失效'
   return '正常'
 }
 </script>

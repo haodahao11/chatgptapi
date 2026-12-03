@@ -337,22 +337,57 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
     }
   }
 
-  async function exportUserKeys(enabledOnly: boolean = false) {
+  async function exportUserKeys() {
     userKeyBusy.value = 'export'
     try {
-      const csv = await userKeysApi.export(userKeyKeyword.value, enabledOnly)
-      const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' })
+      const content = await userKeysApi.export(userKeyKeyword.value)
+      const blob = new Blob(['\ufeff' + content], { type: 'text/plain;charset=utf-8' })
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
       link.href = url
-      link.download = 'chatgptapi-user-keys.csv'
+      link.download = 'chatgptapi-user-keys.txt'
       link.click()
       URL.revokeObjectURL(url)
-      toast.success('用户密钥已导出')
+      toast.success('用户密钥 TXT 备份已导出')
     } catch (error) {
       toast.error(errorMessage(error, '导出用户密钥失败'))
     } finally {
       userKeyBusy.value = ''
+    }
+  }
+
+  async function importUserKeys(file: File) {
+    if (file.size > 2_000_000) {
+      toast.error('备份文件不能超过 2 MB')
+      return
+    }
+    const confirmed = await confirmDialog.ask({
+      title: '导入用户密钥备份',
+      message: '已有相同 Key 的记录会更新名称、额度、状态及时间；不存在的 Key 会新增。确认继续吗？',
+      confirmText: '导入并更新',
+      cancelText: '取消',
+    })
+    if (!confirmed) return
+    userKeyBusy.value = 'import'
+    try {
+      const content = await file.text()
+      const response = await userKeysApi.import(content)
+      await loadUserKeys()
+      toast.success(`已导入或更新 ${response.items.length} 条用户密钥`)
+    } catch (error) {
+      toast.error(errorMessage(error, '导入用户密钥失败'))
+    } finally {
+      userKeyBusy.value = ''
+    }
+  }
+
+  async function copyAllNewUserKeys() {
+    if (!newUserKeys.value.length) return
+    try {
+      await navigator.clipboard.writeText(newUserKeys.value.join('\n'))
+      toast.success(`已复制全部 ${newUserKeys.value.length} 条密钥`)
+    } catch {
+      toast.error('复制失败，请检查浏览器剪贴板权限')
     }
   }
 
@@ -390,6 +425,7 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
     newUserKeys,
     userKeyForm,
     copyUserKey,
+    copyAllNewUserKeys,
     resetUserKeyForm,
     openUserKeyCreateModal,
     openUserKeyEditModal,
@@ -406,6 +442,7 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
     toggleSelectAll,
     toggleSelectItem,
     exportUserKeys,
+    importUserKeys,
     invalidate,
   }
 }

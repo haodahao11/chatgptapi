@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.image_inputs import parse_image_edit_request, read_image_sources
-from api.support import require_identity, resolve_image_base_url
+from api.support import auth_access_http_error, require_identity, resolve_image_base_url
 from services.auth_service import AuthService, auth_service
 from services.content_filter import check_request, request_shape, request_text
 from services.editable_file_task_service import (
@@ -127,7 +127,7 @@ def create_router() -> APIRouter:
         try:
             auth_service.check_access(identity, kind)
         except AuthService.AccessDenied as exc:
-            raise HTTPException(status_code=403, detail={"error": exc.message}) from exc
+            raise auth_access_http_error(exc) from exc
 
     def acquire_key_slot(identity: dict[str, object]) -> str | None:
         token = auth_service.acquire_concurrency(identity)
@@ -147,10 +147,10 @@ def create_router() -> APIRouter:
                 count += 1
         return count
 
-    def make_success_callback(identity: dict[str, object], kind: str, requested_images: int = 0):
+    def make_success_callback(kind: str, quota_reservation):
         def callback(payload: dict[str, object]) -> None:
             if kind == "chat":
-                auth_service.consume_success(identity, "chat", 1)
+                quota_reservation.settle(1)
                 return
             count = 0
             if "result" in payload:
@@ -160,11 +160,30 @@ def create_router() -> APIRouter:
                 images = (metrics or {}).get("result_images") if isinstance(metrics, dict) else None
                 if isinstance(images, list):
                     count = len(images)
-            if count <= 0:
-                count = max(0, int(requested_images or 0))
-            if count > 0:
-                auth_service.consume_success(identity, "image", count)
+            quota_reservation.settle(count)
         return callback
+
+    async def run_reserved_call(
+        identity: dict[str, object],
+        call: LoggedCall,
+        kind: str,
+        units: int,
+        handler,
+        *args,
+        sse: str = "openai",
+    ):
+        try:
+            quota_reservation = auth_service.reserve_quota(identity=identity, kind=kind, units=units)
+        except AuthService.AccessDenied as exc:
+            raise auth_access_http_error(exc) from exc
+        call.on_success = make_success_callback(kind, quota_reservation)
+        call.on_failure = quota_reservation.release
+        call.on_progress = quota_reservation.renew
+        try:
+            return await call.run(handler, *args, sse=sse)
+        except BaseException:
+            quota_reservation.release()
+            raise
 
     async def submit_editable_file_task(submit, identity, **kwargs):
         try:
@@ -205,9 +224,11 @@ def create_router() -> APIRouter:
         attach_trace_headers(call, request)
         call.attach_trace_metadata(payload)
         await filter_or_log(call, body.prompt)
-        call.on_success = make_success_callback(identity, "image", payload["n"])
         try:
-            return await call.run(openai_v1_image_generations.handle, payload)
+            return await run_reserved_call(
+                identity, call, "image", payload["n"],
+                openai_v1_image_generations.handle, payload
+            )
         finally:
             auth_service.release_concurrency(concurrency_token)
 
@@ -238,9 +259,11 @@ def create_router() -> APIRouter:
         if mask_sources:
             payload["mask"] = await read_image_sources(mask_sources)
         payload["base_url"] = resolve_image_base_url(request)
-        call.on_success = make_success_callback(identity, "image", 1)
         try:
-            return await call.run(openai_v1_image_edit.handle, payload)
+            return await run_reserved_call(
+                identity, call, "image", parse_image_count(payload.get("n", 1)),
+                openai_v1_image_edit.handle, payload,
+            )
         finally:
             auth_service.release_concurrency(concurrency_token)
 
@@ -269,9 +292,15 @@ def create_router() -> APIRouter:
         attach_trace_headers(call, request)
         call.attach_trace_metadata(payload)
         await filter_or_log(call, request_preview)
-        call.on_success = make_success_callback(identity, "image" if image_chat else "chat", int(payload.get("n") or 1) if image_chat else 1)
         try:
-            return await call.run(openai_v1_chat_complete.handle, payload)
+            return await run_reserved_call(
+                identity,
+                call,
+                "image" if image_chat else "chat",
+                parse_image_count(payload.get("n") or 1) if image_chat else 1,
+                openai_v1_chat_complete.handle,
+                payload,
+            )
         finally:
             auth_service.release_concurrency(concurrency_token)
 
@@ -295,9 +324,11 @@ def create_router() -> APIRouter:
         )
         call.attach_trace_metadata(payload)
         await filter_or_log(call, request_preview)
-        call.on_success = make_success_callback(identity, "image" if image_response else "chat", 1)
         try:
-            return await call.run(openai_v1_response.handle, payload)
+            return await run_reserved_call(
+                identity, call, "image" if image_response else "chat", 1,
+                openai_v1_response.handle, payload,
+            )
         finally:
             auth_service.release_concurrency(concurrency_token)
 
@@ -316,18 +347,24 @@ def create_router() -> APIRouter:
         request_preview = request_text(payload.get("system"), payload.get("messages"), payload.get("tools"))
         call = LoggedCall(identity, "/v1/messages", model, "Messages", request_text=request_preview)
         await filter_or_log(call, request_preview)
-        call.on_success = make_success_callback(identity, "chat")
         try:
-            return await call.run(anthropic_v1_messages.handle, payload, sse="anthropic")
+            return await run_reserved_call(
+                identity, call, "chat", 1,
+                anthropic_v1_messages.handle, payload, sse="anthropic"
+            )
         finally:
             auth_service.release_concurrency(concurrency_token)
 
     @router.post("/v1/search")
     async def search(body: SearchRequest, authorization: str | None = Header(default=None)):
         identity = require_identity(authorization)
+        require_key_access(identity, "chat")
         call = LoggedCall(identity, "/v1/search", openai_search.MODEL, "搜索", request_text=body.prompt)
         await filter_or_log(call, body.prompt)
-        return await call.run(openai_search.handle, body.model_dump(mode="python"))
+        return await run_reserved_call(
+            identity, call, "chat", 1,
+            openai_search.handle, body.model_dump(mode="python"),
+        )
 
     @router.get("/v1/editable-file-tasks")
     async def list_editable_file_tasks(

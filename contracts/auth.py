@@ -7,6 +7,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 AuthRole = Literal["admin", "user", "unknown"]
 AuthHomeRoute = Literal["/login", "/", "/studio"]
+USER_KEY_BACKUP_COLUMNS = (
+    "key", "name", "created_at", "first_used_at", "status",
+    "allow_chat", "allow_image", "chat_limit", "chat_used",
+    "image_limit", "image_used", "concurrency_limit",
+)
 
 
 class _StrictModel(BaseModel):
@@ -81,6 +86,10 @@ class UserKeyUpdateRequest(_StrictModel):
     concurrency_limit: int | None = Field(default=None, ge=0, le=100)
 
 
+class UserKeyImportRequest(_StrictModel):
+    content: str = Field(min_length=1, max_length=2_000_000)
+
+
 class UserKeyView(_StrictModel):
     id: str
     name: str
@@ -95,7 +104,8 @@ class UserKeyView(_StrictModel):
     concurrency_limit: int = 0
     key_value: str | None = None
     created_at: str | None = None
-    last_used_at: str | None = None
+    first_used_at: str | None = None
+    status: Literal["normal", "invalid"] = "normal"
 
     @property
     def remaining_chat(self) -> int:
@@ -107,13 +117,7 @@ class UserKeyView(_StrictModel):
 
     @property
     def exhausted(self) -> bool:
-        if not self.enabled:
-            return True
-        if self.chat_limit > 0 and self.chat_used >= self.chat_limit:
-            return True
-        if self.image_limit > 0 and self.image_used >= self.image_limit:
-            return True
-        return False
+        return self.status == "invalid"
 
 
 class UserKeyListView(_StrictModel):

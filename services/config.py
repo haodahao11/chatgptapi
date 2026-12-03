@@ -786,11 +786,11 @@ class ConfigStore:
         default = {
             **default,
             "id": "__ungrouped__",
-            "name": "默认分组",
+            "name": str(default.get("name") or "默认分组").strip() or "默认分组",
             "priority": default.get("priority", 2),
-            "enabled": True,
-            "proxy": "",
-            "proxy_group_id": "",
+            "enabled": bool(default.get("enabled", True)),
+            "proxy": str(default.get("proxy") or ""),
+            "proxy_group_id": str(default.get("proxy_group_id") or ""),
         }
         # 既有空 group_id 继续代表默认分组，不迁移账号数据。
         return [group for group in groups if group.get("id") != "__ungrouped__"] + [default]

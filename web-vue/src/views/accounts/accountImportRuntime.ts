@@ -179,7 +179,7 @@ export function useAccountImportRuntime(options: AccountImportRuntimeOptions) {
   const importBusy = ref(false)
   const showImportModal = ref(false)
   const importMode = ref<AccountImportMode>('access_token')
-  const importTargetGroupValue = ref('__preserve__')
+  const importTargetGroupValue = ref('__ungrouped__')
   const oauthEmailHint = ref('')
   const oauthCallbackText = ref('')
   const oauthSessionId = ref('')
@@ -199,7 +199,7 @@ export function useAccountImportRuntime(options: AccountImportRuntimeOptions) {
 
   const importModeOptions = ACCOUNT_IMPORT_MODE_CATALOG
   const targetGroupId = () => (
-    importTargetGroupValue.value === '__preserve__' ? null : importTargetGroupValue.value
+    importTargetGroupValue.value
   )
 
   const sessionAutoImportStatusText = computed(() => {
@@ -279,6 +279,7 @@ export function useAccountImportRuntime(options: AccountImportRuntimeOptions) {
       return
     }
     options.bulkProgress.close()
+    importTargetGroupValue.value = '__ungrouped__'
     showImportModal.value = true
     setImportMode(mode)
     void options.loadGroups?.({ silentErrorToast: true })

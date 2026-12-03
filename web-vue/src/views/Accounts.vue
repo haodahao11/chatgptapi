@@ -472,7 +472,7 @@
     >
             <ModalHeader
               title="账号组管理"
-              subtitle="先创建账号组，再在账号列表勾选账号批量绑定。"
+              subtitle="默认分组开箱即用；可编辑分组，或在账号列表中批量移动账号。"
               :close-disabled="accountGroupSaving"
               compact
               @close="closeAccountGroupsModal"
@@ -489,7 +489,6 @@
                     <span class="ui-field-label">账号组名称</span>
                     <Input
                       :model-value="accountGroupForm.name"
-                      :disabled="editingAccountGroupId === '__ungrouped__'"
                       block
                       placeholder="高额度账号 / Codex / 手动 Token"
                       @update:model-value="accountGroupForm.name = $event.trim()"
@@ -510,7 +509,7 @@
                     <span class="mt-1 block text-muted-foreground">数字越小越优先；高优先级组没有空闲并发时，会立即使用后续分组。</span>
                   </label>
 
-                  <div v-if="editingAccountGroupId !== '__ungrouped__'" class="space-y-2 text-xs">
+                  <div class="space-y-2 text-xs">
                     <div class="flex flex-wrap items-center justify-between gap-2">
                       <span class="ui-field-label">上游代理</span>
                       <Button size="xs" variant="outline" @click="showAdvancedAccountGroupProxy = !showAdvancedAccountGroupProxy">
@@ -571,7 +570,6 @@
                   <SurfaceBox tag="label" density="compact" class="flex items-center gap-2">
                     <Checkbox
                       :model-value="accountGroupForm.enabled"
-                      :disabled="editingAccountGroupId === '__ungrouped__'"
                       @update:model-value="accountGroupForm.enabled = Boolean($event)"
                     />
                     启用账号组
@@ -595,7 +593,7 @@
 
               <div class="max-h-[32rem] overflow-y-auto p-4">
                 <StateBlock v-if="accountGroupRows.length === 0" dashed>
-                  还没有账号组。先在左侧创建，比如高额度账号、Codex、手动 Token。
+                  账号组加载后会显示默认分组；也可以在左侧创建自定义分组。
                 </StateBlock>
 
                 <div v-else class="space-y-2">

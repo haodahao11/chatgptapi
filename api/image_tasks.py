@@ -6,8 +6,9 @@ from pydantic import BaseModel, Field
 
 from api.image_inputs import parse_image_edit_request, read_image_sources
 from api.image_task_contract import ImageTaskPage, ImageTaskRow
-from api.support import require_identity, resolve_image_base_url
+from api.support import auth_access_http_error, require_identity, resolve_image_base_url
 from services.content_filter import check_request
+from services.auth_service import AuthService, auth_service
 from services.image_task_service import ImageTaskQueueFullError, image_task_service
 from services.log_service import LoggedCall
 from services.protocol.conversation import MISSING_IMAGE_OPTION, validate_image_output_request
@@ -41,6 +42,13 @@ def _queue_full_http_error(exc: ImageTaskQueueFullError) -> HTTPException:
     )
 
 
+def _require_image_access(identity: dict[str, object]) -> None:
+    try:
+        auth_service.check_access(identity, "image")
+    except AuthService.AccessDenied as exc:
+        raise auth_access_http_error(exc) from exc
+
+
 async def filter_or_log(call: LoggedCall, text: str) -> None:
     try:
         await run_in_threadpool(check_request, text)
@@ -67,6 +75,7 @@ def create_router() -> APIRouter:
         authorization: str | None = Header(default=None),
     ):
         identity = require_identity(authorization)
+        _require_image_access(identity)
         n = parse_image_count(body.n)
         output_format = (
             resolve_image_output_format(body.model, body.output_format)
@@ -100,6 +109,8 @@ def create_router() -> APIRouter:
             )
         except ImageTaskQueueFullError as exc:
             raise _queue_full_http_error(exc) from exc
+        except AuthService.AccessDenied as exc:
+            raise auth_access_http_error(exc) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
 
@@ -109,6 +120,7 @@ def create_router() -> APIRouter:
         authorization: str | None = Header(default=None),
     ):
         identity = require_identity(authorization)
+        _require_image_access(identity)
         payload, image_sources, mask_sources = await parse_image_edit_request(request)
         client_task_id = str(payload.get("client_task_id") or "").strip()
         if not client_task_id:
@@ -148,6 +160,8 @@ def create_router() -> APIRouter:
             )
         except ImageTaskQueueFullError as exc:
             raise _queue_full_http_error(exc) from exc
+        except AuthService.AccessDenied as exc:
+            raise auth_access_http_error(exc) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
         finally:
@@ -162,6 +176,7 @@ def create_router() -> APIRouter:
         authorization: str | None = Header(default=None),
     ):
         identity = require_identity(authorization)
+        _require_image_access(identity)
         try:
             return await run_in_threadpool(
                 image_task_service.resume_poll,
@@ -171,6 +186,8 @@ def create_router() -> APIRouter:
             )
         except ImageTaskQueueFullError as exc:
             raise _queue_full_http_error(exc) from exc
+        except AuthService.AccessDenied as exc:
+            raise auth_access_http_error(exc) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
 

@@ -149,8 +149,10 @@
         @load="loadUserKeys"
         @update:keyword="value => userKeyKeyword = value"
         @export="exportUserKeys()"
+        @import-file="importUserKeys"
         @create="openUserKeyCreateModal"
         @copy="copyUserKey"
+        @copy-all="copyAllNewUserKeys"
         @edit="openUserKeyEditModal"
         @toggle="toggleUserKey"
         @delete="deleteUserKey"
@@ -425,7 +427,7 @@ const remoteImportActive = externalSourcesRuntime.remoteImportActive
 const remoteImportAccountGroups = externalSourcesRuntime.accountGroups
 const remoteImportAccountGroupsLoading = externalSourcesRuntime.accountGroupsLoading
 const resolvedRemoteImportTargetGroupId = computed(() => (
-  remoteImportTargetGroupValue.value === '__preserve__' ? null : remoteImportTargetGroupValue.value
+  remoteImportTargetGroupValue.value
 ))
 const cpaPools = externalSourcesRuntime.cpaPools
 const sub2apiServers = externalSourcesRuntime.sub2apiServers
@@ -503,6 +505,7 @@ const editingUserKey = userKeysRuntime.editingUserKey
 const newUserKeys = userKeysRuntime.newUserKeys
 const userKeyForm = userKeysRuntime.userKeyForm
 const copyUserKey = userKeysRuntime.copyUserKey
+const copyAllNewUserKeys = userKeysRuntime.copyAllNewUserKeys
 const openUserKeyCreateModal = userKeysRuntime.openUserKeyCreateModal
 const openUserKeyEditModal = userKeysRuntime.openUserKeyEditModal
 const openUserKeyBatchEditModal = userKeysRuntime.openBatchEditModal
@@ -518,6 +521,7 @@ const deleteSelectedUserKeys = userKeysRuntime.deleteSelectedUserKeys
 const toggleUserKeySelect = userKeysRuntime.toggleSelectItem
 const toggleUserKeySelectAll = userKeysRuntime.toggleSelectAll
 const exportUserKeys = userKeysRuntime.exportUserKeys
+const importUserKeys = userKeysRuntime.importUserKeys
 
 const sensitiveWordsText = computed({
   get: () => (localSettings.value?.sensitive_words || []).join('\n'),

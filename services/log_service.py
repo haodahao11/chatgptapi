@@ -481,6 +481,24 @@ class LoggedCall:
     perf_timings: dict[str, int] = field(default_factory=dict)
     trace_metadata: dict[str, object] = field(default_factory=dict)
     on_success: Callable[[dict[str, object]], None] | None = field(default=None, repr=False)
+    on_failure: Callable[[], None] | None = field(default=None, repr=False)
+    on_progress: Callable[[], None] | None = field(default=None, repr=False)
+
+    def _release_quota_reservation(self) -> None:
+        if self.on_failure is None:
+            return
+        try:
+            self.on_failure()
+        except Exception as exc:
+            logger.error({"event": "quota_reservation_release_failed", "error": str(exc)})
+
+    def _renew_quota_reservation(self) -> None:
+        if self.on_progress is None:
+            return
+        try:
+            self.on_progress()
+        except Exception as exc:
+            logger.error({"event": "quota_reservation_renew_failed", "error": str(exc)})
 
     async def run(self, handler, *args, sse: str = "openai"):
         if args and isinstance(args[0], dict):
@@ -527,14 +545,17 @@ class LoggedCall:
         try:
             result = await run_in_threadpool(_call_handler)
         except ImageGenerationError as exc:
+            self._release_quota_reservation()
             self.log("调用失败", status="failed", error=_public_image_exception_message(exc), account_email=getattr(exc, "account_email", ""),
                      conversation_id=getattr(exc, "conversation_id", ""),
                      extra=_exception_log_fields(exc, image=image_request))
             return _image_error_response(exc)
         except HTTPException as exc:
+            self._release_quota_reservation()
             self.log("调用失败", status="failed", error=str(exc.detail))
             raise
         except Exception as exc:
+            self._release_quota_reservation()
             self.log("调用失败", status="failed", error=(
                 _public_image_exception_message(exc) if image_request else str(exc)
             ), account_email=getattr(exc, "account_email", ""),
@@ -562,6 +583,8 @@ class LoggedCall:
             )
             if projected_status == "success" and self.on_success is not None:
                 self.on_success({"result": result})
+            elif projected_status != "success":
+                self._release_quota_reservation()
             return _strip_internal_response_fields(result)
 
         if self.endpoint.startswith("/v1/images"):
@@ -604,14 +627,17 @@ class LoggedCall:
         try:
             has_first, first = await run_in_threadpool(_next_item_with_timing)
         except ImageGenerationError as exc:
+            self._release_quota_reservation()
             self.log("调用失败", status="failed", error=_public_image_exception_message(exc), account_email=getattr(exc, "account_email", ""),
                      conversation_id=getattr(exc, "conversation_id", ""),
                      extra=_exception_log_fields(exc, image=image_request))
             return _image_error_response(exc)
         except HTTPException as exc:
+            self._release_quota_reservation()
             self.log("调用失败", status="failed", error=str(exc.detail))
             raise
         except Exception as exc:
+            self._release_quota_reservation()
             self.log("调用失败", status="failed", error=(
                 _public_image_exception_message(exc) if image_request else str(exc)
             ), account_email=getattr(exc, "account_email", ""),
@@ -620,6 +646,7 @@ class LoggedCall:
                 return _image_error_response(exc)
             return _protocol_error_response(exc, 502, sse)
         if not has_first:
+            self._release_quota_reservation()
             self.log("流式调用结束")
             return StreamingResponse(sender(()), media_type="text/event-stream")
         return StreamingResponse(sender(self.stream(itertools.chain([first], result))), media_type="text/event-stream")
@@ -654,6 +681,7 @@ class LoggedCall:
         image_request = self._is_image_request()
         try:
             for item in items:
+                self._renew_quota_reservation()
                 if image_request:
                     for key, value in image_result_metrics(item).items():
                         if key == "result_images":
@@ -667,6 +695,7 @@ class LoggedCall:
                 yield _strip_internal_response_fields(item)
         except Exception as exc:
             failed = True
+            self._release_quota_reservation()
             extra = _exception_log_fields(exc, image=image_request)
             extra.update(result_metrics)
             combined_attempts = collect_image_attempts([image_attempts, exc])
@@ -693,6 +722,14 @@ class LoggedCall:
                     failure=classify_image_exception(exc),
                     raw_error=raw_error,
                 ) from exc
+            raise
+        except GeneratorExit:
+            failed = True
+            self._release_quota_reservation()
+            raise
+        except BaseException:
+            failed = True
+            self._release_quota_reservation()
             raise
         finally:
             if not failed:

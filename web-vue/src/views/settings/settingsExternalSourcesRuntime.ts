@@ -39,7 +39,7 @@ export function useSettingsExternalSourcesRuntime(options: SettingsExternalSourc
   const remoteImportCPAPoolId = ref('')
   const remoteImportSub2APIServerId = ref('')
   const remoteImportSub2APIGroupId = ref<string | undefined>(undefined)
-  const remoteImportTargetGroupValue = ref('__preserve__')
+  const remoteImportTargetGroupValue = ref('__ungrouped__')
   const remoteImportBusy = ref(false)
   const accountGroups = ref<AccountGroup[]>([])
   const accountGroupsLoading = ref(false)
@@ -320,7 +320,7 @@ export function useSettingsExternalSourcesRuntime(options: SettingsExternalSourc
     remoteImportCPAPoolId.value = pool.id
     remoteImportSub2APIServerId.value = ''
     remoteImportSub2APIGroupId.value = undefined
-    remoteImportTargetGroupValue.value = '__preserve__'
+    remoteImportTargetGroupValue.value = '__ungrouped__'
     remoteImportBusy.value = false
     remoteImportModal.value = 'cpa'
     void loadAccountGroups()
@@ -334,7 +334,7 @@ export function useSettingsExternalSourcesRuntime(options: SettingsExternalSourc
     remoteImportCPAPoolId.value = ''
     remoteImportSub2APIServerId.value = server.id
     remoteImportSub2APIGroupId.value = groupId
-    remoteImportTargetGroupValue.value = '__preserve__'
+    remoteImportTargetGroupValue.value = '__ungrouped__'
     remoteImportBusy.value = false
     remoteImportModal.value = 'sub2api'
     void loadAccountGroups()

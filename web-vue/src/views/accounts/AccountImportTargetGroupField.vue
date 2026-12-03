@@ -34,8 +34,6 @@ defineEmits<{
 }>()
 
 const options = computed(() => [
-  { label: '保留来源分组', value: '__preserve__' },
-  { label: '未分组', value: '' },
   ...props.groups.map((group) => ({
     label: group.name || group.id,
     value: group.id,

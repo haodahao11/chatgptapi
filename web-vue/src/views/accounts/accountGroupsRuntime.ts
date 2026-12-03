@@ -88,8 +88,12 @@ export function useAccountGroupsRuntime(options: AccountGroupsRuntimeOptions) {
     errorMessage: '加载账号组失败',
   })
 
+  const defaultAccountGroupName = computed(() => (
+    accountGroups.value.find((group) => group.id === '__ungrouped__')?.name || '默认分组'
+  ))
+
   const accountGroupOptions = computed(() => [
-    { label: '默认分组', value: '' },
+    { label: defaultAccountGroupName.value, value: '' },
     ...accountGroups.value.filter((group) => group.id !== '__ungrouped__').map((group) => ({
       label: `${group.enabled === false ? '停用 · ' : ''}优先级 ${group.priority} · ${group.name || group.id}`,
       value: group.id,
@@ -114,7 +118,7 @@ export function useAccountGroupsRuntime(options: AccountGroupsRuntimeOptions) {
   const bindAccountGroupOptions = computed(() => [
     { label: '选择账号组', value: '' },
     ...accountGroupOptions.value.slice(1),
-    { label: '移动到默认分组', value: '__ungrouped__' },
+    { label: `移动到${defaultAccountGroupName.value}`, value: '__ungrouped__' },
   ])
 
   const accountGroupProxyPreview = computed(() => {
@@ -319,10 +323,18 @@ export function useAccountGroupsRuntime(options: AccountGroupsRuntimeOptions) {
 
   async function deleteAccountGroup(group: AccountGroup) {
     if (accountGroupSaving.value) return
+    if (group.id === '__ungrouped__') {
+      toast.warning('默认分组不可删除')
+      return
+    }
     const accountCount = Number(group.account_count || 0)
+    if (accountCount > 0) {
+      toast.warning('该分组中有账号，请先备份或移到其他分组中后再删除')
+      return
+    }
     const confirmed = await confirmDialog.ask({
       title: '删除账号组',
-      message: `确认删除账号组「${group.name || group.id}」吗？${accountCount ? `当前 ${accountCount} 个账号会移动到默认分组。` : '不会删除任何账号。'}`,
+      message: `确认删除空分组「${group.name || group.id}」吗？不会删除账号。`,
       confirmText: '确认删除',
       cancelText: '取消',
     })

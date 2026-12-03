@@ -22,6 +22,8 @@ from contracts.auth import (
     UserKeyCreateResult,
     UserKeyDeleteResult,
     UserKeyListView,
+    UserKeyImportRequest,
+    USER_KEY_BACKUP_COLUMNS,
     UserKeyUpdateRequest,
     UserKeyUpdateResult,
 )
@@ -303,7 +305,11 @@ def _account_group_payload(groups: list[dict[str, Any]] | None = None) -> dict[s
         if _clean_text(group.get("id"))
     }
     normalized_groups = []
-    source_groups = config.normalize_account_groups(groups) if groups is not None else _config_dict_list("account_groups")
+    source_groups = (
+        config.normalize_account_groups(groups)
+        if groups is not None
+        else config.get_account_groups()
+    )
     for index, group in enumerate(source_groups):
         group_id = _account_group_id(group.get("id"))
         if not group_id:
@@ -358,8 +364,6 @@ def _upsert_account_group(body: AccountGroupRequest) -> dict[str, Any]:
             "enabled": body.enabled,
             "notes": body.notes.strip(),
         }
-        if group_id == "__ungrouped__":
-            item.update(name="默认分组", enabled=True, proxy="", proxy_group_id="")
         next_groups = []
         for index, group in enumerate(groups):
             if _account_group_id(group.get("id")) == group_id:
@@ -397,10 +401,12 @@ def _account_status_category(account: dict[str, Any]) -> Literal["normal", "limi
 def _account_group_names() -> dict[str, str]:
     names = {
         group_id: _clean_text(group.get("name")) or group_id
-        for group in _config_dict_list("account_groups")
+        for group in config.get_account_groups()
         if (group_id := _account_group_id(group.get("id")))
     }
-    names[""] = names["__ungrouped__"]
+    default_name = names.get("__ungrouped__", "默认分组")
+    names["__ungrouped__"] = default_name
+    names[""] = default_name
     return names
 
 
@@ -1234,21 +1240,65 @@ def create_router() -> APIRouter:
         import csv
         import io
 
-        buffer = io.StringIO()
-        writer = csv.writer(buffer, lineterminator="\n")
-        writer.writerow(["key", "name"])
+        columns = USER_KEY_BACKUP_COLUMNS
+        buffer = io.StringIO(newline="")
+        writer = csv.writer(buffer, delimiter="|", lineterminator="\n")
+        writer.writerow(columns)
         for item in items:
             if enabled_only and not item.get("enabled"):
                 continue
             value = str(item.get("key_value") or "").strip()
             if not value:
                 continue
-            writer.writerow([value, str(item.get("name") or "")])
+            writer.writerow([
+                value,
+                str(item.get("name") or ""),
+                str(item.get("created_at") or ""),
+                str(item.get("first_used_at") or ""),
+                "失效" if item.get("status") == "invalid" else "正常",
+                str(bool(item.get("allow_chat"))).lower(),
+                str(bool(item.get("allow_image"))).lower(),
+                item.get("chat_limit", 0),
+                item.get("chat_used", 0),
+                item.get("image_limit", 0),
+                item.get("image_used", 0),
+                item.get("concurrency_limit", 0),
+            ])
         return PlainTextResponse(
             content=buffer.getvalue(),
-            media_type="text/csv; charset=utf-8",
-            headers={"Content-Disposition": 'attachment; filename="chatgptapi-user-keys.csv"'},
+            media_type="text/plain; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="chatgptapi-user-keys.txt"'},
         )
+
+    @router.post("/api/auth/users/import", response_model=UserKeyListView)
+    async def import_user_keys(body: UserKeyImportRequest, authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        import csv
+        import io
+
+        try:
+            reader = csv.reader(io.StringIO(body.content.removeprefix("\ufeff"), newline=""), delimiter="|", strict=True)
+            columns = tuple(next(reader, ()))
+            if columns != USER_KEY_BACKUP_COLUMNS:
+                raise ValueError("文件格式不正确，请使用用户密钥备份 TXT")
+            rows = []
+            for row in reader:
+                if not row or (len(row) == 1 and not row[0].strip()):
+                    continue
+                if len(row) != len(USER_KEY_BACKUP_COLUMNS):
+                    raise ValueError("备份文件中有字段数量不匹配的行")
+                rows.append(dict(zip(USER_KEY_BACKUP_COLUMNS, row)))
+                if len(rows) > 2000:
+                    raise ValueError("单次最多导入 2000 条用户密钥")
+        except (csv.Error, StopIteration) as exc:
+            raise HTTPException(status_code=400, detail={"error": "备份文件格式无效"}) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+        try:
+            items = await run_in_threadpool(auth_service.import_user_keys, rows)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+        return {"items": items}
 
     @router.post("/api/auth/users", response_model=UserKeyCreateResult)
     async def create_user_key(body: UserKeyCreateRequest, authorization: str | None = Header(default=None)):
@@ -1490,45 +1540,19 @@ def create_router() -> APIRouter:
         next_groups = [group for group in groups if _account_group_id(group.get("id")) != normalized]
         if len(next_groups) == len(groups):
             raise HTTPException(status_code=404, detail={"error": "account group not found"})
-        updated = config.update({"account_groups": next_groups})
-        targets = [
-            (
-                _clean_text(account.get("access_token")),
-                _clean_text(account.get("management_id")),
-            )
-            for account in account_service.list_accounts()
+        group_accounts = [
+            account for account in account_service.list_accounts()
             if _clean_text(account.get("group_id")) == normalized
-            and _clean_text(account.get("access_token"))
-            and _clean_text(account.get("management_id"))
         ]
-        if targets:
-            result = await run_in_threadpool(
-                account_service.update_accounts,
-                [token for token, _account_id in targets],
-                {"group_id": ""},
-                quiet=True,
+        if group_accounts:
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "该分组中有账号，请先备份或移到其他分组中后再删除"},
             )
-        else:
-            result = {
-                "updated_ids": [],
-                "removed_ids": [],
-                "missing_tokens": [],
-            }
-        updated_ids = list(result.get("updated_ids") or [])
-        removed_ids = list(result.get("removed_ids") or [])
-        id_by_token = {token: account_id for token, account_id in targets}
-        removed_ids.extend(
-            id_by_token[token]
-            for token in result.get("missing_tokens") or []
-            if token in id_by_token
-        )
+        updated = config.update({"account_groups": next_groups})
         return {
             "deleted": normalized,
             **_account_group_payload(updated.get("account_groups", [])),
-            **_account_mutation_payload(
-                updated_ids=updated_ids,
-                removed_ids=removed_ids,
-            ),
         }
 
     @router.post("/api/accounts")

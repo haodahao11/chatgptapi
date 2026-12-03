@@ -14,10 +14,15 @@ export interface UserKey {
   concurrency_limit: number
   key_value?: string | null
   created_at?: string | null
-  last_used_at?: string | null
+  first_used_at?: string | null
+  status: 'normal' | 'invalid'
 }
 
 export interface UserKeysResponse {
+  items: UserKey[]
+}
+
+export interface UserKeyImportResponse {
   items: UserKey[]
 }
 
@@ -75,11 +80,14 @@ export const userKeysApi = {
   list: (keyword: string = '') =>
     apiClient.get<never, UserKeysResponse>('/api/auth/users', { params: { keyword } }),
 
-  export: (keyword: string = '', enabledOnly: boolean = false) =>
+  export: (keyword: string = '') =>
     apiClient.get<never, string>('/api/auth/users/export', {
-      params: { keyword, enabled_only: enabledOnly },
+      params: { keyword },
       responseType: 'text',
     }),
+
+  import: (content: string) =>
+    apiClient.post<{ content: string }, UserKeyImportResponse>('/api/auth/users/import', { content }),
 
   create: (payload: UserKeyCreatePayload) =>
     apiClient.post<UserKeyCreatePayload, UserKeyCreateResponse>('/api/auth/users', payload),
