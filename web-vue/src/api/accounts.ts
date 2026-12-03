@@ -155,6 +155,7 @@ export interface AccountsResponse {
 export interface AccountGroup {
   id: string
   name: string
+  priority: number
   proxy?: string
   proxy_group_id?: string
   proxy_mode: AccountGroupProxyMode

@@ -12,6 +12,7 @@ type AccountProxyMode = 'global' | 'direct' | 'group' | 'custom'
 type AccountGroupForm = {
   id: string
   name: string
+  priority: string
   proxy: string
   proxy_group_id: string
   enabled: boolean
@@ -30,6 +31,7 @@ function createDefaultAccountGroupForm(): AccountGroupForm {
   return {
     id: '',
     name: '',
+    priority: '1',
     proxy: '',
     proxy_group_id: '',
     enabled: true,
@@ -89,7 +91,7 @@ export function useAccountGroupsRuntime(options: AccountGroupsRuntimeOptions) {
   const accountGroupOptions = computed(() => [
     { label: '不绑定账号组', value: '' },
     ...accountGroups.value.map((group) => ({
-      label: `${group.enabled === false ? '停用 · ' : ''}${group.name || group.id}`,
+      label: `${group.enabled === false ? '停用 · ' : ''}优先级 ${group.priority} · ${group.name || group.id}`,
       value: group.id,
     })),
   ])
@@ -234,6 +236,10 @@ export function useAccountGroupsRuntime(options: AccountGroupsRuntimeOptions) {
   function openAccountGroupsModal() {
     showAccountGroupsModal.value = true
     resetAccountGroupForm()
+    accountGroupForm.priority = String(Math.min(
+      10000,
+      Math.max(0, ...accountGroups.value.map((group, index) => Number(group.priority) || index + 1)) + 1,
+    ))
     void loadAccountGroups({ silentErrorToast: true })
   }
 
@@ -248,6 +254,7 @@ export function useAccountGroupsRuntime(options: AccountGroupsRuntimeOptions) {
     Object.assign(accountGroupForm, {
       id: group.id,
       name: group.name || group.id,
+      priority: String(group.priority || 1),
       proxy: group.proxy || '',
       proxy_group_id: group.proxy_group_id || '',
       enabled: group.enabled !== false,
@@ -262,6 +269,11 @@ export function useAccountGroupsRuntime(options: AccountGroupsRuntimeOptions) {
     const id = (accountGroupForm.id || editingAccountGroupId.value || createAccountGroupId(name)).trim()
     if (!name) {
       toast.warning('请填写账号组名称')
+      return
+    }
+    const priority = Number(accountGroupForm.priority.trim())
+    if (!Number.isInteger(priority) || priority < 1 || priority > 10000) {
+      toast.warning('调用优先级需填写 1–10000 的整数，数字越小越优先')
       return
     }
     const normalizedName = normalizeAccountGroupName(name)
@@ -288,6 +300,7 @@ export function useAccountGroupsRuntime(options: AccountGroupsRuntimeOptions) {
       const response = await accountsApi.saveGroup({
         id,
         name,
+        priority,
         proxy: accountGroupForm.proxy.trim(),
         proxy_group_id: accountGroupForm.proxy_group_id.trim(),
         enabled: accountGroupForm.enabled,

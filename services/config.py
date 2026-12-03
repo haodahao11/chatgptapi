@@ -770,6 +770,12 @@ class ConfigStore:
             return "0.0.0"
         return value or "0.0.0"
 
+    def get_account_groups(self) -> list[dict[str, object]]:
+        with self._lock:
+            self.reload_if_changed()
+            groups = self.data.get("account_groups")
+            return copy.deepcopy(groups) if isinstance(groups, list) else []
+
     def get(self) -> dict[str, object]:
         with self._lock:
             self.reload_if_changed()

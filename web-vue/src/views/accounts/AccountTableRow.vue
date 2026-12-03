@@ -22,6 +22,9 @@
         <p class="font-medium text-foreground">{{ accountSourceText(item) }}</p>
       </div>
     </td>
+    <td class="py-3 pr-5 align-middle text-xs text-muted-foreground">
+      {{ item.group_name || item.group_id || '未分组' }}
+    </td>
     <td class="py-3 pr-5 align-middle">
       <StatusDetailPill
         :label="statusText(item)"

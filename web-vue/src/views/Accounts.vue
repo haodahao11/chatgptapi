@@ -127,9 +127,9 @@
         loading-title="正在加载账号"
         loading-description="读取账号列表、分组和分页状态。"
         :show-empty="!loading && visibleAccounts.length === 0"
-        :empty-colspan="11"
+        :empty-colspan="12"
         :scroll-class="isWorkspaceLayout ? 'max-h-[min(36rem,60dvh)] lg:max-h-none' : ''"
-        table-class="min-w-[980px] w-full"
+        table-class="min-w-[1120px] w-full"
         head-class="tracking-[0.16em]"
       >
         <template #head>
@@ -145,6 +145,7 @@
               </th>
               <th class="py-2.5 pr-5">AT / RT</th>
               <th class="py-2.5 pr-5">来源 / 套餐</th>
+              <th class="py-2.5 pr-5">账号组</th>
               <th class="py-2.5 pr-5">状态</th>
               <th class="py-2.5 pr-5">记忆</th>
               <th class="py-2.5 pr-5">账户信息</th>
@@ -291,6 +292,7 @@
                       spellcheck="false"
                     ></textarea>
                   </label>
+
                   <label class="block text-xs">
                     <span class="ui-field-label">RT（可选）</span>
                     <textarea
@@ -493,6 +495,20 @@
                     />
                   </label>
 
+                  <label class="block text-xs">
+                    <span class="ui-field-label">调用优先级</span>
+                    <Input
+                      v-model="accountGroupForm.priority"
+                      block
+                      type="number"
+                      min="1"
+                      max="10000"
+                      step="1"
+                      aria-label="账号组调用优先级"
+                    />
+                    <span class="mt-1 block text-muted-foreground">数字越小越优先；高优先级组没有空闲并发时，会立即使用后续分组。</span>
+                  </label>
+
                   <div class="space-y-2 text-xs">
                     <div class="flex flex-wrap items-center justify-between gap-2">
                       <span class="ui-field-label">上游代理</span>
@@ -596,7 +612,7 @@
                           </StateBadge>
                         </div>
                         <p class="mt-1 text-xs text-muted-foreground">
-                          {{ group.account_count }} 个账号 · 默认出口：{{ group.proxy_label }}
+                          优先级 {{ group.priority }} · {{ group.account_count }} 个账号 · 默认出口：{{ group.proxy_label }}
                         </p>
                         <p v-if="group.notes" class="mt-1 line-clamp-2 text-xs text-muted-foreground">{{ group.notes }}</p>
                       </div>

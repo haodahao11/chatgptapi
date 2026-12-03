@@ -162,6 +162,7 @@ class AccountGroupRequest(BaseModel):
     name: str = ""
     proxy: str = ""
     proxy_group_id: str = ""
+    priority: int = Field(default=1, ge=1, le=10000)
     enabled: bool = True
     notes: str = ""
     create_only: bool = False
@@ -298,10 +299,15 @@ def _account_group_payload(groups: list[dict[str, Any]] | None = None) -> dict[s
         if _clean_text(group.get("id"))
     }
     normalized_groups = []
-    for group in groups if groups is not None else _config_dict_list("account_groups"):
+    source_groups = groups if groups is not None else _config_dict_list("account_groups")
+    for index, group in enumerate(source_groups):
         group_id = _account_group_id(group.get("id"))
         if not group_id:
             continue
+        try:
+            priority = max(1, min(10000, int(group.get("priority", index + 1))))
+        except (TypeError, ValueError):
+            priority = min(10000, index + 1)
         projection = project_proxy_assignment(
             group.get("proxy"),
             legacy_group_id=group.get("proxy_group_id"),
@@ -311,6 +317,7 @@ def _account_group_payload(groups: list[dict[str, Any]] | None = None) -> dict[s
             {
                 "id": group_id,
                 "name": _clean_text(group.get("name")) or group_id,
+                "priority": priority,
                 "proxy": projection.reference,
                 "proxy_group_id": projection.group_id,
                 "proxy_mode": projection.mode,
@@ -320,6 +327,7 @@ def _account_group_payload(groups: list[dict[str, Any]] | None = None) -> dict[s
                 "account_count": counts.get(group_id, 0),
             }
         )
+    normalized_groups.sort(key=lambda group: group["priority"])
     return {
         "groups": normalized_groups,
         "proxy_groups": proxy_groups,
@@ -340,17 +348,25 @@ def _upsert_account_group(body: AccountGroupRequest) -> dict[str, Any]:
         item = {
             "id": group_id,
             "name": body.name.strip() or group_id,
+            "priority": body.priority,
             "proxy": projection.reference,
             "proxy_group_id": projection.group_id,
             "enabled": body.enabled,
             "notes": body.notes.strip(),
         }
-        next_groups = [
-            group
-            for group in groups
-            if _account_group_id(group.get("id")) != group_id
-        ]
-        next_groups.append(item)
+        next_groups = []
+        for index, group in enumerate(groups):
+            if _account_group_id(group.get("id")) == group_id:
+                next_groups.append(item)
+                continue
+            retained = dict(group)
+            try:
+                retained["priority"] = max(1, min(10000, int(group.get("priority", index + 1))))
+            except (TypeError, ValueError):
+                retained["priority"] = min(10000, index + 1)
+            next_groups.append(retained)
+        if not exists:
+            next_groups.append(item)
         updated = config.update({"account_groups": next_groups})
         payload = _account_group_payload(updated.get("account_groups", []))
         projected_group = next(

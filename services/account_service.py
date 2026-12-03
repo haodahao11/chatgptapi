@@ -1891,15 +1891,33 @@ class AccountService:
         with self._lock:
             return list(self._accounts)
 
+    @staticmethod
+    def _account_group_priorities() -> dict[str, int]:
+        groups = config.get_account_groups()
+        priorities: dict[str, int] = {}
+        for index, group in enumerate(groups):
+            if not isinstance(group, dict):
+                continue
+            group_id = str(group.get("id") or "").strip()
+            if not group_id:
+                continue
+            try:
+                priority = int(group.get("priority", index + 1))
+            except (TypeError, ValueError):
+                priority = min(10000, index + 1)
+            priorities[group_id] = max(1, min(10000, priority))
+        return priorities
+
     def _list_ready_candidate_tokens(
             self,
             excluded_tokens: set[str] | None = None,
             plan_type: str | None = None,
             source_type: str | None = None,
             plan_types: set[str] | tuple[str, ...] | None = None,
+            group_priorities: dict[str, int] | None = None,
     ) -> list[str]:
         excluded = set(excluded_tokens or set())
-        return [
+        tokens = [
             token
             for item in self._accounts.values()
             if self._is_image_account_available(item)
@@ -1909,6 +1927,15 @@ class AccountService:
                and (token := item.get("access_token") or "")
                and token not in excluded
         ]
+        priorities = group_priorities or {}
+        fallback_priority = max(priorities.values(), default=0) + 1
+        tokens.sort(
+            key=lambda token: priorities.get(
+                str((self._accounts.get(token) or {}).get("group_id") or "").strip(),
+                fallback_priority,
+            )
+        )
+        return tokens
 
     def _list_available_candidate_tokens(
             self,
@@ -1916,6 +1943,7 @@ class AccountService:
             plan_type: str | None = None,
             source_type: str | None = None,
             plan_types: set[str] | tuple[str, ...] | None = None,
+            group_priorities: dict[str, int] | None = None,
     ) -> list[str]:
         return [
             token
@@ -1924,6 +1952,7 @@ class AccountService:
                 plan_type,
                 source_type,
                 plan_types,
+                group_priorities,
             )
             if self._account_inflight_locked(token) < effective_account_concurrency(
                 self._accounts.get(token) or {}
@@ -1945,6 +1974,7 @@ class AccountService:
             deadline_monotonic: float | None = None,
     ) -> str:
         while True:
+            group_priorities = self._account_group_priorities()
             with self._image_slot_condition:
                 remaining = (
                     float(deadline_monotonic) - time.monotonic()
@@ -1969,6 +1999,7 @@ class AccountService:
                     plan_type,
                     source_type,
                     plan_types,
+                    group_priorities,
                 ):
                     raise self._no_ready_candidate_error(
                         plan_type,
@@ -1981,10 +2012,11 @@ class AccountService:
                     plan_type,
                     source_type,
                     plan_types,
+                    group_priorities,
                 )
                 if tokens:
-                    access_token = tokens[self._index % len(tokens)]
-                    self._index += 1
+                    # 优先使用高优先级账号组，再逐级溢出。
+                    access_token = tokens[0]
                     self._image_inflight[access_token] = int(self._image_inflight.get(access_token, 0)) + 1
                     return access_token
                 self._image_slot_condition.wait(
@@ -2158,6 +2190,7 @@ class AccountService:
         attempted = set(excluded_tokens or set())
         while True:
             access_token = ""
+            group_priorities = self._account_group_priorities()
             with self._text_slot_condition:
                 resolved_attempted = {
                     self._resolve_access_token_locked(token)
@@ -2175,6 +2208,13 @@ class AccountService:
                        and (token := account.get("access_token") or "")
                        and token not in resolved_attempted
                 ]
+                fallback_priority = max(group_priorities.values(), default=0) + 1
+                ready.sort(
+                    key=lambda token: group_priorities.get(
+                        str((self._accounts.get(token) or {}).get("group_id") or "").strip(),
+                        fallback_priority,
+                    )
+                )
                 if not ready:
                     return ""
                 candidates = [
@@ -2185,8 +2225,8 @@ class AccountService:
                     )
                 ]
                 if candidates:
-                    access_token = candidates[self._index % len(candidates)]
-                    self._index += 1
+                    # 高优先级组没有空闲槽时，候选列表自然落到后续分组。
+                    access_token = candidates[0]
                     self._text_inflight[access_token] = (
                         int(self._text_inflight.get(access_token, 0)) + 1
                     )
