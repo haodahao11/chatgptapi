@@ -13,6 +13,7 @@ from contracts.settings import (
     AIReviewSettings,
     BackupIncludeSettings,
     BackupSettings,
+    CFBedEndpointSettings,
     GenBoxPushSettings,
     ImageStorageSettings,
     InfiniteCanvasSettings,
@@ -84,7 +85,6 @@ _MANAGED_TOP_LEVEL_FIELDS = (
 _SENSITIVE_PATHS = (
     ("ai_review", "api_key"),
     ("image_storage", "webdav_password"),
-    ("image_storage", "cfbed_password"),
     ("genbox_push", "push_key"),
     ("backup", "secret_access_key"),
     ("backup", "passphrase"),
@@ -281,8 +281,7 @@ _FIELD_SPECS: dict[str, dict[str, Any]] = {
     "image_storage.webdav_password": _field_metadata("", sensitive=True),
     "image_storage.webdav_root_path": _field_metadata(DEFAULT_IMAGE_STORAGE["webdav_root_path"]),
     "image_storage.public_base_url": _field_metadata(""),
-    "image_storage.cfbed_api_url": _field_metadata(""),
-    "image_storage.cfbed_password": _field_metadata("", sensitive=True),
+    "image_storage.cfbed_endpoints": _field_metadata([]),
     "genbox_push.enabled": _field_metadata(False),
     "genbox_push.base_url": _field_metadata(""),
     "genbox_push.source_id": _field_metadata(""),
@@ -454,6 +453,16 @@ class SettingsManagementService:
         stored_ai_review = _dict(stored.get("ai_review"))
         image_storage = _dict(effective.get("image_storage"))
         stored_image_storage = _dict(stored.get("image_storage"))
+        cfbed_endpoints = [
+            CFBedEndpointSettings(
+                id=_text(endpoint.get("id")),
+                api_url=_text(endpoint.get("api_url")),
+                password="",
+                has_password=bool(_text(endpoint.get("password"))),
+            )
+            for endpoint in image_storage.get("cfbed_endpoints", [])
+            if isinstance(endpoint, Mapping)
+        ]
         genbox_push = _dict(effective.get("genbox_push"))
         stored_genbox_push = _dict(stored.get("genbox_push"))
         backup = _dict(effective.get("backup"))
@@ -593,9 +602,7 @@ class SettingsManagementService:
                     or str(DEFAULT_IMAGE_STORAGE["webdav_root_path"])
                 ),
                 public_base_url=_url(image_storage.get("public_base_url")),
-                cfbed_api_url=_url(image_storage.get("cfbed_api_url")),
-                cfbed_password="",
-                has_cfbed_password=bool(_text(stored_image_storage.get("cfbed_password"))),
+                cfbed_endpoints=cfbed_endpoints,
             ),
             genbox_push=GenBoxPushSettings(
                 enabled=_bool(genbox_push.get("enabled"), False),
@@ -673,6 +680,30 @@ class SettingsManagementService:
                 if not isinstance(base, Mapping):
                     base = effective.get(key)
                 updates[key] = _deep_merge(_dict(base), value)
+                if key == "image_storage" and isinstance(value.get("cfbed_endpoints"), list):
+                    stored_storage = _dict(stored.get("image_storage"))
+                    effective_storage = _dict(effective.get("image_storage"))
+                    previous = {
+                        _text(item.get("id")): item
+                        for item in effective_storage.get("cfbed_endpoints", [])
+                        if isinstance(item, Mapping)
+                    }
+                    previous.update({
+                        _text(item.get("id")): item
+                        for item in stored_storage.get("cfbed_endpoints", [])
+                        if isinstance(item, Mapping)
+                    })
+                    endpoints = []
+                    for endpoint in value["cfbed_endpoints"]:
+                        if not isinstance(endpoint, Mapping):
+                            continue
+                        item = dict(endpoint)
+                        if not _text(item.get("password")):
+                            existing = previous.get(_text(item.get("id")))
+                            if existing:
+                                item["password"] = _text(existing.get("password"))
+                        endpoints.append(item)
+                    updates[key]["cfbed_endpoints"] = endpoints
             else:
                 updates[key] = copy.deepcopy(value)
         return updates

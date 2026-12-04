@@ -49,8 +49,7 @@ DEFAULT_IMAGE_STORAGE = {
     "webdav_password": "",
     "webdav_root_path": "chatgpt2api/images",
     "public_base_url": "",
-    "cfbed_api_url": "",
-    "cfbed_password": "",
+    "cfbed_endpoints": [{"id": "cfbed-default", "api_url": "", "password": ""}],
 }
 
 DEFAULT_GENBOX_PUSH = {
@@ -187,6 +186,29 @@ def _normalize_image_storage_settings(value: object) -> dict[str, object]:
     root_path = str(source.get("webdav_root_path") or DEFAULT_IMAGE_STORAGE["webdav_root_path"]).strip().strip("/")
     normalized = copy.deepcopy(source)
     normalized.pop("has_webdav_password", None)
+    raw_endpoints = source.get("cfbed_endpoints")
+    if isinstance(raw_endpoints, list):
+        endpoints = [
+            {
+                "id": str(item.get("id") or f"cfbed-{index + 1}").strip(),
+                "api_url": str(item.get("api_url") or "").strip().rstrip("/"),
+                "password": str(item.get("password") or "").strip(),
+            }
+            for index, item in enumerate(raw_endpoints)
+            if isinstance(item, dict)
+        ]
+    else:
+        legacy_url = str(source.get("cfbed_api_url") or "").strip().rstrip("/")
+        legacy_password = str(source.get("cfbed_password") or "").strip()
+        endpoints = [{
+            "id": "cfbed-default",
+            "api_url": legacy_url,
+            "password": legacy_password,
+        }]
+    if not endpoints:
+        endpoints = [{"id": "cfbed-default", "api_url": "", "password": ""}]
+    normalized.pop("cfbed_api_url", None)
+    normalized.pop("cfbed_password", None)
     normalized.pop("has_cfbed_password", None)
     normalized.update({
         "enabled": enabled,
@@ -196,8 +218,7 @@ def _normalize_image_storage_settings(value: object) -> dict[str, object]:
         "webdav_password": str(source.get("webdav_password") or "").strip(),
         "webdav_root_path": root_path or str(DEFAULT_IMAGE_STORAGE["webdav_root_path"]),
         "public_base_url": str(source.get("public_base_url") or "").strip().rstrip("/"),
-        "cfbed_api_url": str(source.get("cfbed_api_url") or "").strip().rstrip("/"),
-        "cfbed_password": str(source.get("cfbed_password") or "").strip(),
+        "cfbed_endpoints": endpoints,
         # Retained only for migrating the pre-target single R2 configuration.
         "r2_account_id": str(source.get("r2_account_id") or "").strip(),
         "r2_access_key_id": str(source.get("r2_access_key_id") or "").strip(),
@@ -449,12 +470,23 @@ def _validate_image_storage_settings(settings: dict[str, object]) -> None:
     if mode == "cfbed":
         from services.cfbed_client import CFBedError, normalize_cfbed_api_url
 
-        try:
-            settings["cfbed_api_url"] = normalize_cfbed_api_url(str(settings.get("cfbed_api_url") or ""))
-        except CFBedError as exc:
-            raise ValueError(str(exc)) from None
-        if not str(settings.get("cfbed_password") or "").strip():
-            raise ValueError("启用 CF 图床后必须填写上传认证码")
+        endpoints = settings.get("cfbed_endpoints")
+        if not isinstance(endpoints, list) or not endpoints:
+            raise ValueError("启用 CF 图床后至少需要配置一个 API 地址")
+        seen_ids: set[str] = set()
+        for endpoint in endpoints:
+            if not isinstance(endpoint, dict):
+                raise ValueError("CF 图床 API 配置格式无效")
+            endpoint_id = str(endpoint.get("id") or "").strip()
+            if not endpoint_id or endpoint_id in seen_ids:
+                raise ValueError("CF 图床 API 配置标识无效或重复")
+            seen_ids.add(endpoint_id)
+            try:
+                endpoint["api_url"] = normalize_cfbed_api_url(str(endpoint.get("api_url") or ""))
+            except CFBedError as exc:
+                raise ValueError(str(exc)) from None
+            if not str(endpoint.get("password") or "").strip():
+                raise ValueError("每个 CF 图床 API 地址都必须填写对应的上传认证码")
     if mode in {"webdav", "both"}:
         if not str(settings.get("webdav_url") or "").strip():
             raise ValueError("启用 WebDAV 图片存储后必须填写 WebDAV URL")

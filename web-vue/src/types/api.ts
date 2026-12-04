@@ -112,9 +112,12 @@ export interface Settings {
     has_webdav_password: boolean
     webdav_root_path: string
     public_base_url: string
-    cfbed_api_url: string
-    cfbed_password: string
-    has_cfbed_password: boolean
+    cfbed_endpoints: Array<{
+      id: string
+      api_url: string
+      password: string
+      has_password: boolean
+    }>
   }
   genbox_push: SettingsGenBoxPush
   backup: {

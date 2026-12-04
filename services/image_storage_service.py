@@ -31,6 +31,8 @@ from utils.timezone import beijing_datetime_from_timestamp, beijing_now, beijing
 
 IMAGE_INDEX_FILE = DATA_DIR / "image_index.json"
 IMAGE_INDEX_LOCK = Lock()
+CFBED_UPLOAD_LOCK = Lock()
+CFBED_NEXT_ENDPOINT_INDEX = 0
 # .gif/.svg：gpt-image-2.6 支持 GIF 与 SVG 输出，必须按真实 MIME 落盘/下发，
 # 不能被当作 PNG 处理（见 utils.helper.image_mime_from_bytes）。
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
@@ -283,6 +285,39 @@ class ImageStorageService:
 
     def settings(self) -> dict[str, object]:
         return config.get_image_storage_settings()
+
+    @staticmethod
+    def _upload_cfbed(
+        settings: dict[str, object],
+        rel: str,
+        image_data: bytes,
+        mime_type: str,
+        deadline_monotonic: float | None,
+    ) -> str:
+        global CFBED_NEXT_ENDPOINT_INDEX
+        endpoints = settings.get("cfbed_endpoints")
+        if not isinstance(endpoints, list) or not endpoints:
+            raise ImageStorageError("未配置 CF 图床 API 地址")
+
+        with CFBED_UPLOAD_LOCK:
+            start_index = CFBED_NEXT_ENDPOINT_INDEX % len(endpoints)
+            CFBED_NEXT_ENDPOINT_INDEX = (start_index + 1) % len(endpoints)
+
+        failures: list[str] = []
+        for offset in range(len(endpoints)):
+            _raise_if_save_deadline_elapsed(deadline_monotonic)
+            endpoint = endpoints[(start_index + offset) % len(endpoints)]
+            if not isinstance(endpoint, dict):
+                failures.append(f"第 {offset + 1} 个 API 配置无效")
+                continue
+            timeout = CFBED_REQUEST_TIMEOUT_SECS
+            if deadline_monotonic is not None and deadline_monotonic > 0:
+                timeout = min(timeout, max(0.001, deadline_monotonic - time.monotonic()))
+            try:
+                return CFBedClient(endpoint).upload(rel, image_data, mime_type, timeout=timeout)
+            except Exception as exc:
+                failures.append(str(exc) or exc.__class__.__name__)
+        raise ImageStorageError("所有 CF 图床 API 地址均上传失败：" + "；".join(failures))
 
     def mode(self) -> str:
         settings = self.settings()
@@ -639,11 +674,8 @@ class ImageStorageService:
 
             if mode == "cfbed":
                 _raise_if_save_deadline_elapsed(deadline_monotonic)
-                timeout = CFBED_REQUEST_TIMEOUT_SECS
-                if deadline_monotonic is not None and deadline_monotonic > 0:
-                    timeout = min(timeout, max(0.001, deadline_monotonic - time.monotonic()))
-                remote_url = CFBedClient(self.settings()).upload(
-                    rel, image_data, resolved_mime, timeout=timeout,
+                remote_url = self._upload_cfbed(
+                    self.settings(), rel, image_data, resolved_mime, deadline_monotonic,
                 )
 
             if mode == "r2":

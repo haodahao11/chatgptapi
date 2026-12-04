@@ -55,6 +55,17 @@ class AIReviewPatch(_AIReviewFields):
     pass
 
 
+class CFBedEndpointPatch(_StrictModel):
+    id: str = Field(min_length=1, max_length=80)
+    api_url: str = Field(default="", max_length=2048)
+    password: str = Field(default="", max_length=4096)
+
+
+class CFBedEndpointSettings(CFBedEndpointPatch):
+    password: str = ""
+    has_password: bool = False
+
+
 class _ImageStorageFields(_StrictModel):
     enabled: bool = False
     mode: ImageStorageMode = "local"
@@ -63,13 +74,12 @@ class _ImageStorageFields(_StrictModel):
     webdav_password: str = ""
     webdav_root_path: str = "chatgpt2api/images"
     public_base_url: str = ""
-    cfbed_api_url: str = Field(default="", max_length=2048)
-    cfbed_password: str = Field(default="", max_length=4096)
+    cfbed_endpoints: list[CFBedEndpointPatch] = Field(default_factory=list)
 
 
 class ImageStorageSettings(_ImageStorageFields):
     has_webdav_password: bool = False
-    has_cfbed_password: bool = False
+    cfbed_endpoints: list[CFBedEndpointSettings] = Field(default_factory=list)
 
 
 class ImageStoragePatch(_ImageStorageFields):

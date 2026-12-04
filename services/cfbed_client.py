@@ -80,8 +80,10 @@ def _connection_options(url: str) -> dict[CurlOpt, object]:
 
 class CFBedClient:
     def __init__(self, settings: dict[str, object]):
-        self.base_url = normalize_cfbed_api_url(str(settings.get("cfbed_api_url") or ""))
-        self.auth_code = str(settings.get("cfbed_password") or "").strip()
+        self.base_url = normalize_cfbed_api_url(str(
+            settings.get("api_url") or settings.get("cfbed_api_url") or ""
+        ))
+        self.auth_code = str(settings.get("password") or settings.get("cfbed_password") or "").strip()
 
     @staticmethod
     def _request(

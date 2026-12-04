@@ -37,26 +37,47 @@
       </FormField>
 
       <template v-if="imageStorage.mode === 'cfbed'">
-        <FormField label="CF 图床 API 地址">
-          <Input
-            v-model.trim="imageStorage.cfbed_api_url"
-            block
-            :disabled="fieldReadOnly('image_storage.cfbed_api_url')"
-            placeholder="https://tu.552500.xyz"
-          />
-        </FormField>
-        <FormField label="上传认证码（密码）">
-          <Input
-            v-model="imageStorage.cfbed_password"
-            type="password"
-            block
-            :disabled="fieldReadOnly('image_storage.cfbed_password')"
-            :placeholder="imageStorage.has_cfbed_password ? '已配置，留空不修改' : '请输入 CF 图床上传认证码'"
-          />
+        <FormField label="CF 图床 API 地址与密码">
+          <div class="space-y-2">
+            <div
+              v-for="(endpoint, index) in imageStorage.cfbed_endpoints"
+              :key="endpoint.id"
+              class="grid grid-cols-1 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
+            >
+              <Input
+                v-model.trim="endpoint.api_url"
+                block
+                :disabled="fieldReadOnly('image_storage.cfbed_endpoints')"
+                :aria-label="`CF 图床 API 地址 ${index + 1}`"
+                placeholder="请输入api地址"
+              />
+              <Input
+                v-model="endpoint.password"
+                type="password"
+                block
+                :disabled="fieldReadOnly('image_storage.cfbed_endpoints')"
+                :aria-label="`CF 图床 API 密码 ${index + 1}`"
+                :placeholder="endpoint.has_password ? '已配置，留空不修改' : '请输入密码'"
+              />
+              <Button
+                size="xs"
+                variant="outline"
+                :disabled="fieldReadOnly('image_storage.cfbed_endpoints') || imageStorage.cfbed_endpoints.length <= 1"
+                :aria-label="`删除第 ${index + 1} 个 CF 图床 API 地址`"
+                @click="removeCFBedEndpoint(index)"
+              >删除</Button>
+            </div>
+            <Button
+              size="xs"
+              variant="outline"
+              :disabled="fieldReadOnly('image_storage.cfbed_endpoints')"
+              @click="addCFBedEndpoint"
+            >新增 API 地址</Button>
+          </div>
         </FormField>
         <p class="text-xs text-muted-foreground">
           保存设置后生效。支持站点地址或 /upload 地址；图片、GIF、SVG 按实际格式上传，图床需允许对应格式。
-          图库删除仅移除本项目记录，远程文件保留，可在图床后台删除。
+          多个地址按顺序轮询，当前地址失败时自动尝试下一个；图库删除仅移除本项目记录，远程文件保留，可在图床后台删除。
         </p>
       </template>
 
@@ -368,6 +389,21 @@ function handleImageStorageModeClick(event: Event, mode: string) {
   if (imageStorage.value.mode !== mode) return
   event.preventDefault()
   selectImageStorageMode(mode)
+}
+
+function addCFBedEndpoint() {
+  if (fieldReadOnly('image_storage.cfbed_endpoints')) return
+  imageStorage.value.cfbed_endpoints.push({
+    id: crypto.randomUUID(),
+    api_url: '',
+    password: '',
+    has_password: false,
+  })
+}
+
+function removeCFBedEndpoint(index: number) {
+  if (fieldReadOnly('image_storage.cfbed_endpoints') || imageStorage.value.cfbed_endpoints.length <= 1) return
+  imageStorage.value.cfbed_endpoints.splice(index, 1)
 }
 
 function formatBytes(value: number) {

@@ -234,8 +234,8 @@ function validateStorage(value: unknown) {
   expectObject(storage.application_database, 'response.storage.application_database')
   const imageStorage = expectObject(storage.image_storage, 'response.storage.image_storage')
   expectBoolean(imageStorage.enabled, 'response.storage.image_storage.enabled')
-  if (imageStorage.mode !== 'local' && imageStorage.mode !== 'webdav' && imageStorage.mode !== 'both' && imageStorage.mode !== 'r2') {
-    contractError('response.storage.image_storage.mode', 'local | webdav | both | r2')
+  if (imageStorage.mode !== 'local' && imageStorage.mode !== 'webdav' && imageStorage.mode !== 'both' && imageStorage.mode !== 'r2' && imageStorage.mode !== 'cfbed') {
+    contractError('response.storage.image_storage.mode', 'local | webdav | both | r2 | cfbed')
   }
   if (imageStorage.status !== 'not_checked') {
     contractError('response.storage.image_storage.status', 'not_checked')
