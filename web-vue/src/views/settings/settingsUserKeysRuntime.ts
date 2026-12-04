@@ -5,6 +5,7 @@ import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import type { usePageRuntime } from '@/composables/usePageRuntime'
 import { usePageQuery } from '@/composables/usePageQuery'
 import { useToast } from '@/composables/useToast'
+import { writeClipboardText } from '@/lib/clipboard'
 import { errorMessage } from '@/lib/errorMessage'
 
 export type UserKeyForm = {
@@ -107,7 +108,7 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
   async function copyUserKey(value: string) {
     if (!value) return
     try {
-      await navigator.clipboard.writeText(value)
+      await writeClipboardText(value)
       toast.success('已复制密钥')
     } catch {
       toast.error('复制失败，请手动复制')
@@ -384,7 +385,7 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
   async function copyAllNewUserKeys() {
     if (!newUserKeys.value.length) return
     try {
-      await navigator.clipboard.writeText(newUserKeys.value.join('\n'))
+      await writeClipboardText(newUserKeys.value.join('\n'))
       toast.success(`已复制全部 ${newUserKeys.value.length} 条密钥`)
     } catch {
       toast.error('复制失败，请检查浏览器剪贴板权限')
