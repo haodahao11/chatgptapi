@@ -19,7 +19,7 @@
           <Input v-model.trim="cpaForm.name" block placeholder="主 CPA" />
         </FormField>
         <FormField label="CPA 地址">
-          <Input v-model.trim="cpaForm.base_url" block placeholder="http://your-cpa-host:8317" />
+          <Input v-model.trim="cpaForm.base_url" block placeholder="请输入api地址" />
         </FormField>
       </div>
       <FormField label="管理密钥">
@@ -54,7 +54,7 @@
           <Input v-model.trim="sub2apiForm.name" block placeholder="自建 Sub2API" />
         </FormField>
         <FormField label="Sub2API 地址">
-          <Input v-model.trim="sub2apiForm.base_url" block placeholder="http://your-sub2api-host:8080" />
+          <Input v-model.trim="sub2apiForm.base_url" block placeholder="请输入api地址" />
         </FormField>
         <FormField label="管理员邮箱">
           <Input v-model.trim="sub2apiForm.email" block placeholder="admin@example.com" />

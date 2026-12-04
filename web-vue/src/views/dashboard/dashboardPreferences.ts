@@ -6,7 +6,7 @@ import {
 
 export const DASHBOARD_REFRESH_INTERVAL_STORAGE_KEY = 'chatgpt2api_dashboard_refresh_interval_secs'
 export const DASHBOARD_DEFAULT_TIME_RANGE_STORAGE_KEY = 'chatgpt2api_dashboard_default_time_range'
-export const DEFAULT_DASHBOARD_REFRESH_INTERVAL_SECONDS = 10
+export const DEFAULT_DASHBOARD_REFRESH_INTERVAL_SECONDS = 15
 export const MIN_DASHBOARD_REFRESH_INTERVAL_SECONDS = 5
 export const MAX_DASHBOARD_REFRESH_INTERVAL_SECONDS = 300
 

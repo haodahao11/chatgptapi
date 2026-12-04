@@ -161,6 +161,12 @@ class ModelCatalogService:
         }
         capabilities = {
             "image_upscale": bool(settings.get("image_upscale_enabled")),
+            "image_resolution_tiers": [
+                tier for tier, enabled in (
+                    ("2K", settings.get("image_resolution_2k_enabled")),
+                    ("4K", settings.get("image_resolution_4k_enabled")),
+                ) if enabled
+            ],
             "high_resolution_image_models": high_resolution_models,
             "image_max_n": config.image_max_n,
             "gif_image_models": gif_image_models,
@@ -184,6 +190,7 @@ class ModelCatalogService:
             defaults=ModelCatalogDefaults(**defaults),
             capabilities=ModelCatalogCapabilities(
                 image_upscale=capabilities["image_upscale"],
+                image_resolution_tiers=tuple(capabilities["image_resolution_tiers"]),
                 high_resolution_image_models=tuple(high_resolution_models),
                 image_max_n=capabilities["image_max_n"],
                 gif_image_models=tuple(gif_image_models),

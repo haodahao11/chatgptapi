@@ -60,11 +60,14 @@ _MANAGED_TOP_LEVEL_FIELDS = (
     "image_poll_initial_wait_secs",
     "image_poll_interval_secs",
     "image_account_concurrency",
+    "thread_tokens",
     "image_max_n",
     "gif_models",
     "account_processing_concurrency",
     "image_account_retry_enabled",
     "image_upscale_enabled",
+    "image_resolution_2k_enabled",
+    "image_resolution_4k_enabled",
     "image_upscale_engine",
     "image_max_account_attempts",
     "image_remove_conversation_after_result",
@@ -254,11 +257,14 @@ _FIELD_SPECS: dict[str, dict[str, Any]] = {
     "image_poll_initial_wait_secs": _numeric_field_metadata("image_poll_initial_wait_secs"),
     "image_poll_interval_secs": _numeric_field_metadata("image_poll_interval_secs"),
     "image_account_concurrency": _numeric_field_metadata("image_account_concurrency"),
+    "thread_tokens": _numeric_field_metadata("thread_tokens"),
     "image_max_n": _numeric_field_metadata("image_max_n"),
     "gif_models": _field_metadata(list(DEFAULT_GIF_MODELS), options=sorted(PUBLIC_IMAGE_MODELS)),
     "account_processing_concurrency": _numeric_field_metadata("account_processing_concurrency"),
     "image_account_retry_enabled": _field_metadata(True),
     "image_upscale_enabled": _field_metadata(False),
+    "image_resolution_2k_enabled": _field_metadata(False),
+    "image_resolution_4k_enabled": _field_metadata(False),
     "image_upscale_engine": _field_metadata("sharp_lanczos3", options=("sharp_lanczos3", "pillow_lanczos")),
     "image_max_account_attempts": _numeric_field_metadata("image_max_account_attempts"),
     "image_remove_conversation_after_result": _field_metadata(False),
@@ -545,6 +551,10 @@ class SettingsManagementService:
                 "image_account_concurrency",
                 effective.get("image_account_concurrency"),
             ),
+            thread_tokens=normalize_integer_setting(
+                "thread_tokens",
+                effective.get("thread_tokens"),
+            ),
             image_max_n=normalize_integer_setting(
                 "image_max_n",
                 effective.get("image_max_n"),
@@ -556,6 +566,8 @@ class SettingsManagementService:
             gif_models=normalize_gif_models(effective.get("gif_models", list(DEFAULT_GIF_MODELS))),
             image_account_retry_enabled=_bool(effective.get("image_account_retry_enabled"), True),
             image_upscale_enabled=_bool(effective.get("image_upscale_enabled"), False),
+            image_resolution_2k_enabled=_bool(effective.get("image_resolution_2k_enabled"), False),
+            image_resolution_4k_enabled=_bool(effective.get("image_resolution_4k_enabled"), False),
             image_upscale_engine=_enum(
                 effective.get("image_upscale_engine"),
                 "sharp_lanczos3",
@@ -659,6 +671,9 @@ class SettingsManagementService:
             path = tuple(dotted_path.split("."))
             source = "configured" if _path_exists(stored, path) else "default"
             values = dict(spec)
+            if dotted_path == "thread_tokens" and not _path_exists(stored, path):
+                if os.getenv("CHATGPT2API_THREAD_TOKENS", "").strip():
+                    source = "environment"
             if dotted_path == "base_url" and environment_base_url:
                 source = "environment"
                 values["read_only"] = True

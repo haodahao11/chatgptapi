@@ -449,7 +449,11 @@ export function useDashboardPage() {
   const dashboardPolling = useSerialVisibilityPolling({
     runtime: pageRuntime,
     key: DASHBOARD_POLL_TIMER_KEY,
-    intervalMs: () => readDashboardRefreshIntervalSeconds() * 1000,
+    intervalMs: () => {
+      const baseIntervalMs = readDashboardRefreshIntervalSeconds() * 1000
+      const jitterRatio = (Math.random() - 0.5) * 0.1
+      return Math.round(baseIntervalMs * (1 + jitterRatio))
+    },
     action: async () => {
       await refreshDashboardData({ silent: true })
     },

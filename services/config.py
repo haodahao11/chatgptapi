@@ -13,6 +13,7 @@ from contracts.settings_specification import (
     normalize_integer_setting,
     numeric_setting_spec,
 )
+from services.runtime_configuration import DEFAULT_THREAD_TOKENS, env_int
 from services.json_file import read_json_object, write_json_file
 from services.storage.base import StorageBackend
 from services.storage.configuration_repository import (
@@ -656,6 +657,15 @@ class ConfigStore:
         )
 
     @property
+    def thread_tokens(self) -> int:
+        self.reload_if_changed()
+        configured = self.data.get(
+            "thread_tokens",
+            env_int("CHATGPT2API_THREAD_TOKENS", DEFAULT_THREAD_TOKENS),
+        )
+        return normalize_integer_setting("thread_tokens", configured)
+
+    @property
     def gif_models(self) -> list[str]:
         from utils.helper import DEFAULT_GIF_MODELS, normalize_gif_models
 
@@ -679,6 +689,16 @@ class ConfigStore:
     def image_upscale_enabled(self) -> bool:
         self.reload_if_changed()
         return _normalize_bool(self.data.get("image_upscale_enabled"), False)
+
+    @property
+    def image_resolution_2k_enabled(self) -> bool:
+        self.reload_if_changed()
+        return _normalize_bool(self.data.get("image_resolution_2k_enabled"), False)
+
+    @property
+    def image_resolution_4k_enabled(self) -> bool:
+        self.reload_if_changed()
+        return _normalize_bool(self.data.get("image_resolution_4k_enabled"), False)
 
     @property
     def image_upscale_engine(self) -> str:
@@ -841,11 +861,14 @@ class ConfigStore:
             data["image_poll_interval_secs"] = self.image_poll_interval_secs
             data["image_poll_initial_wait_secs"] = self.image_poll_initial_wait_secs
             data["image_account_concurrency"] = self.image_account_concurrency
+            data["thread_tokens"] = self.thread_tokens
             data["image_max_n"] = self.image_max_n
             data["gif_models"] = self.gif_models
             data["account_processing_concurrency"] = self.account_processing_concurrency
             data["image_account_retry_enabled"] = self.image_account_retry_enabled
             data["image_upscale_enabled"] = self.image_upscale_enabled
+            data["image_resolution_2k_enabled"] = self.image_resolution_2k_enabled
+            data["image_resolution_4k_enabled"] = self.image_resolution_4k_enabled
             data["image_upscale_engine"] = self.image_upscale_engine
             data["image_max_account_attempts"] = self.image_max_account_attempts
             data["image_parallel_generation"] = self.image_parallel_generation

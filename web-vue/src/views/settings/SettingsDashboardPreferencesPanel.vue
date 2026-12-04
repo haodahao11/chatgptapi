@@ -17,7 +17,7 @@
 
       <FormField label="自动刷新间隔（秒）">
         <template #label-extra>
-          <HelpTip text="默认 10 秒，可设置为 5–300 秒。修改后保存在当前浏览器，不写入后端业务配置。" />
+          <HelpTip text="默认 15 秒，可设置为 5–300 秒。修改后保存在当前浏览器，不写入后端业务配置。" />
         </template>
         <Input
           :model-value="refreshIntervalDraft"

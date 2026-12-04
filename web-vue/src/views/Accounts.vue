@@ -800,7 +800,7 @@
                       <Input
                         v-model.trim="sessionAutoImportBaseUrl"
                         block
-                        placeholder="http://127.0.0.1:5000"
+                        placeholder="请输入api地址"
                         :disabled="sessionAutoImportSaving"
                       />
                     </label>

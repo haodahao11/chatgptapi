@@ -99,6 +99,12 @@
             @paste="handlePaste"
             @keydown.enter.exact.prevent="handleSubmit"
           ></textarea>
+          <div v-if="mode === 'chat' || mode === 'image'" class="chat-prompt-counter">
+            <span v-if="isImagePromptOverLimit" class="chat-prompt-limit-warning" role="alert">
+              文本提示词次数超限！
+            </span>
+            <span>{{ promptCharacterCount.toLocaleString('zh-CN') }}{{ mode === 'image' ? ' / 32,000 字符' : ' 字' }}</span>
+          </div>
         </div>
 
         <div class="chat-input-actions" @click.stop>
@@ -350,8 +356,8 @@
               v-else
               type="submit"
               class="chat-input-send"
-              :class="text.trim() && !isSending ? 'chat-input-send-ready' : 'chat-input-send-idle'"
-              :disabled="isSending || !text.trim()"
+              :class="text.trim() && !isSending && !isImagePromptOverLimit ? 'chat-input-send-ready' : 'chat-input-send-idle'"
+              :disabled="isSending || !text.trim() || isImagePromptOverLimit"
               :aria-label="submitAriaLabel"
               @click.stop
             >
@@ -399,6 +405,7 @@ const props = defineProps<{
   imageForm: StudioImageForm
   imageModelOptions: string[]
   imageHighResolutionEnabled: boolean
+  imageResolutionTiers: Array<'2K' | '4K'>
   imageMaxN: number
   imageOutputFormats: ImageSizeOption[]
   references: StudioReference[]
@@ -440,6 +447,7 @@ const attachmentInputRef = ref<HTMLInputElement | null>(null)
 const settingsAnchorRef = ref<HTMLElement | null>(null)
 const isDragging = ref(false)
 const settingsOpen = ref(false)
+const IMAGE_PROMPT_MAX_CHARS = 32_000
 let textareaResizeFrame = 0
 let composerResizeObserver: ResizeObserver | null = null
 
@@ -489,7 +497,11 @@ const imageModelSelectOptions = computed(() => props.imageModelOptions.map((mode
   value: model,
 })))
 
-const sizePresets = computed(() => resolveImageSizePresets(props.imageHighResolutionEnabled))
+const sizePresets = computed(() => resolveImageSizePresets(
+  props.imageHighResolutionEnabled,
+  props.imageResolutionTiers,
+  props.imageForm.outputFormat,
+))
 const selectedPreset = computed(() => sizePresets.value.find((preset) => preset.value === props.imageForm.size))
 const selectedRatio = computed(() => selectedPreset.value?.ratio || 'auto')
 const selectedResolution = computed(() => selectedPreset.value?.resolution || 'auto')
@@ -535,9 +547,14 @@ function commitImageCount() {
 }
 
 function handleSubmit() {
+  if (isImagePromptOverLimit.value) return
   if (props.mode === 'image') commitImageCount()
   emit('submit')
 }
+const promptCharacterCount = computed(() => Array.from(props.text).length)
+const isImagePromptOverLimit = computed(() => (
+  props.mode === 'image' && promptCharacterCount.value > IMAGE_PROMPT_MAX_CHARS
+))
 const canAttachReferences = computed(() => props.mode === 'image' || props.mode === 'chat' || props.mode === 'file')
 /** 目标 #355：文件附件仅在 chat 对话模式开放（不影响 image/file/search 语义）。 */
 const canAttachFileDocuments = computed(() => props.mode === 'chat')
@@ -986,7 +1003,7 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: 1rem;
   background: transparent;
-  padding: 0.15rem 0.25rem 0.15rem 0.25rem;
+  padding: 0.15rem 0.25rem 1.2rem 0.25rem;
   color: hsl(var(--foreground));
   font-family: inherit;
   font-size: 0.9375rem;
@@ -997,7 +1014,24 @@ onBeforeUnmount(() => {
 .chat-input-panel-inner-attach .chat-input {
   min-height: 2.7rem;
   padding-top: 0.15rem;
-  padding-bottom: 0.2rem;
+  padding-bottom: 1.2rem;
+}
+
+.chat-prompt-counter {
+  position: absolute;
+  right: 0.35rem;
+  bottom: 0.2rem;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: hsl(var(--muted-foreground));
+  font-size: 0.7rem;
+  line-height: 1rem;
+  pointer-events: none;
+}
+
+.chat-prompt-limit-warning {
+  color: hsl(var(--destructive));
 }
 
 .chat-input::placeholder {

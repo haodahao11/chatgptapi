@@ -25,6 +25,8 @@ function validateCatalog(payload: ModelCatalogResponse | null | undefined): Mode
     || !Array.isArray(payload.all_models)
     || !payload.defaults
     || !payload.capabilities
+    || !Array.isArray(payload.capabilities.image_resolution_tiers)
+    || payload.capabilities.image_resolution_tiers.some((tier) => tier !== '2K' && tier !== '4K')
     || !Number.isInteger(payload.capabilities.image_max_n)
     || payload.capabilities.image_max_n < 1
     || !payload.capabilities.image_output_formats

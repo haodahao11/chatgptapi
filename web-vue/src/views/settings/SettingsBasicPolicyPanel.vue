@@ -86,6 +86,25 @@
     </FormSection>
 
     <FormSection title="图片放大">
+      <div class="settings-check-grid">
+        <div class="settings-check-item">
+          <div class="settings-check-control">
+            <Checkbox
+              v-model="settings.image_resolution_2k_enabled"
+              :disabled="fieldReadOnly('image_resolution_2k_enabled')"
+            >开启 2K</Checkbox>
+          </div>
+        </div>
+        <div class="settings-check-item">
+          <div class="settings-check-control">
+            <Checkbox
+              v-model="settings.image_resolution_4k_enabled"
+              :disabled="fieldReadOnly('image_resolution_4k_enabled')"
+            >开启 4K</Checkbox>
+          </div>
+        </div>
+      </div>
+      <p class="text-xs text-muted-foreground">默认均关闭，分别控制画图编辑中的尺寸选项；GIF 和 SVG 不显示 2K、4K。尺寸不足时是否自动放大，仍由下方开关控制。</p>
       <div class="settings-check-grid settings-check-grid--single">
         <div class="settings-check-item">
           <div class="settings-check-control">

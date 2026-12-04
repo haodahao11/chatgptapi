@@ -5,9 +5,9 @@ import {
   DEFAULT_IMAGE_QUALITY,
   DEFAULT_IMAGE_SIZE,
   IMAGE_MODEL_PRESETS,
-  isImageSizeSupportedByModel,
   normalizeImageCount,
   normalizeImageOutputFormat,
+  resolveImageSizePresets,
   resolveImageOutputFormat,
   supportsImageOutputFormat,
 } from '@/api/imageTasks'
@@ -42,6 +42,12 @@ export function useStudioModelFormRuntime(hasReferences: Readonly<Ref<boolean>>)
       || capabilities?.high_resolution_image_models.includes(imageForm.model),
     )
   })
+  const imageResolutionTiers = computed(() => catalog.value?.capabilities.image_resolution_tiers || [])
+  const imageSizePresets = computed(() => resolveImageSizePresets(
+    imageHighResolutionEnabled.value,
+    imageResolutionTiers.value,
+    imageForm.outputFormat,
+  ))
   function outputFormatsForRequest(model: string, withReferences: boolean) {
     const formatsByModel = catalog.value?.capabilities.image_output_formats
     const formats = formatsByModel && Object.hasOwn(formatsByModel, model) ? formatsByModel[model] : []
@@ -86,15 +92,16 @@ export function useStudioModelFormRuntime(hasReferences: Readonly<Ref<boolean>>)
       imageForm.model = value.defaults.image_model
     }
   }, { immediate: true })
-  watch([() => imageForm.model, imageHighResolutionEnabled], ([, highResolutionEnabled]) => {
-    // 尺寸校验：新增的 gpt-image-2.6 与既有模型共用同一套尺寸预设
-    if (!isImageSizeSupportedByModel(imageForm.size, highResolutionEnabled)) imageForm.size = DEFAULT_IMAGE_SIZE
-  })
+  watch([imageSizePresets, () => imageForm.size], ([presets]) => {
+    // 格式、配置或历史草稿变化后，禁止继续提交已隐藏的大尺寸。
+    if (!presets.some((preset) => preset.value === imageForm.size)) imageForm.size = DEFAULT_IMAGE_SIZE
+  }, { immediate: true, flush: 'sync' })
 
   return {
     imageForm,
     imageModelOptions,
     imageHighResolutionEnabled,
+    imageResolutionTiers,
     imageOutputFormats,
     imageMaxN,
     setImageCount,

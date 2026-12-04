@@ -3596,6 +3596,22 @@ def _generate_single_image(
                     if hasattr(exc, attr):
                         setattr(image_error, attr, getattr(exc, attr))
 
+            if any(output.kind == "result" and output.data for output in outputs):
+                finalize_image_slot(True)
+                attach_attempts(image_error)
+                outputs.append(ImageOutput(
+                    kind="message",
+                    model=request.model,
+                    index=index,
+                    total=total,
+                    text=public_image_error_message(failure),
+                    failure=failure,
+                    account_email=account_email,
+                    conversation_id=attempt_conversation_id,
+                    image_attempts=list(image_attempts),
+                ))
+                return outputs
+
             logger.warning({
                 "event": "image_attempt_failed",
                 "request_token": token,
@@ -3762,11 +3778,21 @@ def stream_image_outputs_with_pool(request: ConversationRequest) -> Iterator[Ima
                 yield output
         if successful_slots:
             for index, exc in errors.items():
+                failure = getattr(exc, "failure", None) or classify_image_exception(exc)
                 logger.warning({
                     "event": "image_serial_partial_failure",
                     "failed_index": index,
                     "error": str(exc)[:200],
                 })
+                yield ImageOutput(
+                    kind="message",
+                    model=request.model,
+                    index=index,
+                    total=request.n,
+                    text=public_image_error_message(failure, exc),
+                    failure=failure,
+                    image_attempts=list(getattr(exc, "image_attempts", None) or []),
+                )
             return
         if selected_error := _select_image_pool_error(errors):
             raise selected_error
@@ -3848,11 +3874,22 @@ def stream_image_outputs_with_pool(request: ConversationRequest) -> Iterator[Ima
     if successful_slots:
         for index in range(1, request.n + 1):
             if index in errors:
+                error = errors[index]
+                failure = getattr(error, "failure", None) or classify_image_exception(error)
                 logger.warning({
                     "event": "image_parallel_partial_failure",
                     "failed_index": index,
-                    "error": str(errors[index])[:200],
+                    "error": str(error)[:200],
                 })
+                yield ImageOutput(
+                    kind="message",
+                    model=request.model,
+                    index=index,
+                    total=request.n,
+                    text=public_image_error_message(failure, error),
+                    failure=failure,
+                    image_attempts=list(getattr(error, "image_attempts", None) or []),
+                )
         return
 
     if selected_error := _select_image_pool_error(errors):
@@ -3881,6 +3918,7 @@ def stream_image_chunks(
     partial_images: object = 0,
 ) -> Iterator[dict[str, Any]]:
     prefix = str(event_prefix or "image_generation").strip() or "image_generation"
+    has_completed_image = False
     # ChatGPT Web only gives us final image bytes here. Emitting those bytes as a
     # synthetic partial_image makes some clients display the same image twice.
     for output in outputs:
@@ -3901,12 +3939,30 @@ def stream_image_chunks(
                 if output.image_urls:
                     completed_payload["_image_urls"] = list(output.image_urls)
                 yield completed_payload
+                has_completed_image = True
         elif output.kind == "message" and output.text:
-            yield _image_stream_payload(
-                output,
-                f"{prefix}.failed",
-                {"error": {"message": output.text, "type": "image_generation_error"}},
-            )
+            if has_completed_image and output.failure is not None:
+                partial_payload = _image_stream_payload(
+                    output,
+                    f"{prefix}.partial_success",
+                    {
+                        "partial_success": True,
+                        "warning": "部分图片生成失败，已返回可用图片；失败详情已记录。",
+                        "error": {
+                            "message": public_image_error_message(output.failure),
+                            "type": "image_generation_error",
+                            "code": output.failure.code,
+                        },
+                    },
+                )
+                partial_payload["_image_failure"] = output.failure.diagnostic_fields()
+                yield partial_payload
+            else:
+                yield _image_stream_payload(
+                    output,
+                    f"{prefix}.failed",
+                    {"error": {"message": output.text, "type": "image_generation_error"}},
+                )
 
 
 def collect_image_outputs(
@@ -3948,6 +4004,26 @@ def collect_image_outputs(
             "no_image_generated",
             raw_detail=failed_output.text,
         )
+        if data:
+            result: dict[str, Any] = {
+                "created": created or int(time.time()),
+                "data": data,
+                "partial_success": True,
+                "warning": "部分图片生成失败，已返回可用图片；失败详情已记录。",
+                "_call_status": "partial_success",
+                "_call_error": public_image_error_message(failure),
+                "error_code": failure.code,
+                "_image_failure": failure.diagnostic_fields(),
+            }
+            if account_email:
+                result["_account_email"] = account_email
+            if conversation_id:
+                result["_conversation_id"] = conversation_id
+            if image_urls:
+                result["_image_urls"] = list(dict.fromkeys(image_urls))
+            if image_attempts:
+                result["_image_attempts"] = image_attempts
+            return result
         raise ImageGenerationError(
             failed_output.text or public_image_error_message(failure),
             failure=failure,

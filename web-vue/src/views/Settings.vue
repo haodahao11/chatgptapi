@@ -39,6 +39,7 @@
               :image-poll-initial-wait-field="imagePollInitialWaitField"
               :image-poll-interval-field="imagePollIntervalField"
               :image-account-concurrency-field="imageAccountConcurrencyField"
+              :thread-tokens-field="threadTokensField"
               :image-max-n-field="imageMaxNField"
               :account-processing-concurrency-field="accountProcessingConcurrencyField"
             />
@@ -643,6 +644,14 @@ const imageMaxNField = useNumberSettingField(
     localSettings.value.image_max_n = value
   },
   { integer: true, metadata: () => fieldMetadata('image_max_n') },
+)
+const threadTokensField = useNumberSettingField(
+  () => localSettings.value?.thread_tokens,
+  (value) => {
+    if (!localSettings.value) return
+    localSettings.value.thread_tokens = value
+  },
+  { integer: true, metadata: () => fieldMetadata('thread_tokens') },
 )
 const accountProcessingConcurrencyField = useNumberSettingField(
   () => localSettings.value?.account_processing_concurrency,

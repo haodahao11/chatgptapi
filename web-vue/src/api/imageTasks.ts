@@ -194,10 +194,18 @@ export function supportsHighResolutionImageSizes(highResolutionEnabled = false) 
   return highResolutionEnabled
 }
 
-export function resolveImageSizePresets(highResolutionEnabled = false): ImageSizePreset[] {
-  return supportsHighResolutionImageSizes(highResolutionEnabled)
-    ? IMAGE_SIZE_PRESETS
-    : STANDARD_IMAGE_SIZE_PRESETS
+export function resolveImageSizePresets(
+  highResolutionEnabled = false,
+  enabledTiers: readonly ImageSizeResolution[] = ['2K', '4K'],
+  outputFormat = DEFAULT_IMAGE_OUTPUT_FORMAT,
+): ImageSizePreset[] {
+  if (!supportsHighResolutionImageSizes(highResolutionEnabled) || ['gif', 'svg'].includes(normalizeImageOutputFormat(outputFormat))) {
+    return STANDARD_IMAGE_SIZE_PRESETS
+  }
+  return [
+    ...STANDARD_IMAGE_SIZE_PRESETS,
+    ...HIGH_RES_IMAGE_SIZE_PRESETS.filter((preset) => enabledTiers.includes(preset.resolution)),
+  ]
 }
 
 export function resolveImageSizeOptions(highResolutionEnabled = false): ImageSizeOption[] {

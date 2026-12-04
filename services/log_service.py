@@ -45,6 +45,7 @@ INTERNAL_RESPONSE_KEYS = {
     "_call_status",
     "_image_urls",
     "_image_attempts",
+    "_image_failure",
     "_image_metadata",
 }
 LOG_IMAGE_URL_RE = re.compile(r"(?:!\[[^\]]*\]\()(?P<url>(?:https?://|/images/|/image-thumbnails/)[^\s)\"']+)\)")
@@ -566,14 +567,16 @@ class LoggedCall:
 
         if isinstance(result, dict):
             projected_status = str(result.get("_call_status") or "success").strip().lower()
-            if projected_status not in {"success", "failed", "text_review"}:
+            if projected_status not in {"success", "failed", "text_review", "partial_success"}:
                 projected_status = "success"
             projected_error = str(result.get("_call_error") or "").strip()
             projected_extra: dict[str, object] = {}
             if projected_status != "success" and result.get("error_code"):
                 projected_extra["error_code"] = result["error_code"]
+            if isinstance(result.get("_image_failure"), dict):
+                projected_extra["image_failure"] = result["_image_failure"]
             self.log(
-                "调用失败" if projected_status == "failed" else "调用完成",
+                "调用失败" if projected_status == "failed" else "调用部分成功" if projected_status == "partial_success" else "调用完成",
                 result,
                 status=projected_status,
                 error=projected_error,
@@ -581,9 +584,9 @@ class LoggedCall:
                 conversation_id=str(result.get("_conversation_id") or ""),
                 extra=projected_extra or None,
             )
-            if projected_status == "success" and self.on_success is not None:
+            if projected_status in {"success", "partial_success"} and self.on_success is not None:
                 self.on_success({"result": result})
-            elif projected_status != "success":
+            elif projected_status not in {"success", "partial_success"}:
                 self._release_quota_reservation()
             return _strip_internal_response_fields(result)
 
@@ -678,6 +681,7 @@ class LoggedCall:
         image_attempts: list[dict[str, object]] = []
         result_metrics: dict[str, Any] = {}
         failed = False
+        partial_failure: dict[str, Any] | None = None
         image_request = self._is_image_request()
         try:
             for item in items:
@@ -692,6 +696,12 @@ class LoggedCall:
                 account_emails.extend(_collect_account_emails(item))
                 conversation_ids.extend(_collect_conversation_ids(item))
                 image_attempts = collect_image_attempts([image_attempts, item])
+                if isinstance(item, dict) and str(item.get("type") or "").endswith(".partial_success"):
+                    partial_failure = {
+                        "error": item.get("error") if isinstance(item.get("error"), dict) else {},
+                        "image_failure": item.get("_image_failure")
+                        if isinstance(item.get("_image_failure"), dict) else {},
+                    }
                 yield _strip_internal_response_fields(item)
         except Exception as exc:
             failed = True
@@ -736,8 +746,28 @@ class LoggedCall:
                 extra = dict(result_metrics)
                 if image_attempts:
                     extra["image_attempts"] = image_attempts
-                self.log("流式调用结束", urls=urls, account_email=account_emails[0] if account_emails else "",
-                         conversation_id=conversation_ids[0] if conversation_ids else "", extra=extra)
+                if partial_failure:
+                    partial_error = partial_failure.get("error")
+                    if isinstance(partial_error, dict):
+                        extra["error_code"] = str(partial_error.get("code") or "upstream_error")
+                        partial_error_message = str(partial_error.get("message") or "部分图片生成失败")
+                    else:
+                        partial_error_message = "部分图片生成失败"
+                    image_failure = partial_failure.get("image_failure")
+                    if isinstance(image_failure, dict) and image_failure:
+                        extra["image_failure"] = image_failure
+                    self.log(
+                        "调用部分成功",
+                        status="partial_success",
+                        error=partial_error_message,
+                        urls=urls,
+                        account_email=account_emails[0] if account_emails else "",
+                        conversation_id=conversation_ids[0] if conversation_ids else "",
+                        extra=extra,
+                    )
+                else:
+                    self.log("流式调用结束", urls=urls, account_email=account_emails[0] if account_emails else "",
+                             conversation_id=conversation_ids[0] if conversation_ids else "", extra=extra)
                 if self.on_success is not None:
                     self.on_success({"metrics": dict(extra)})
 

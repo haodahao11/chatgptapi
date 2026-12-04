@@ -151,7 +151,7 @@
             v-model.trim="imageStorage.webdav_url"
             block
             :disabled="fieldReadOnly('image_storage.webdav_url')"
-            placeholder="https://example.com/dav"
+            placeholder="请输入api地址"
           />
         </FormField>
 
@@ -237,7 +237,7 @@
           v-model.trim="settings.ai_review.base_url"
           block
           :disabled="fieldReadOnly('ai_review.base_url')"
-          placeholder="https://api.openai.com"
+          placeholder="请输入api地址"
         />
       </FormField>
 

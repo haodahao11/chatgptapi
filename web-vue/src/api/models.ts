@@ -21,6 +21,7 @@ export interface ModelCatalogResponse {
   }
   capabilities: {
     image_upscale: boolean
+    image_resolution_tiers: Array<'2K' | '4K'>
     high_resolution_image_models: string[]
     /** 后端配置的图片请求数量上限，缺省 4 */
     image_max_n: number

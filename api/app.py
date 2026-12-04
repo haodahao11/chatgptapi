@@ -3,7 +3,6 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from threading import Event
 
-from anyio.to_thread import current_default_thread_limiter
 from fastapi import FastAPI, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,10 +21,9 @@ from services.genbox_push_service import (
 )
 from services.image_task_service import image_task_service
 from services.log_service import log_service
-from services.realtime_monitor_service import realtime_monitor_service
 from services.retention_cleanup_service import retention_cleanup_coordinator, start_retention_cleanup_scheduler
-from services.runtime_configuration import DEFAULT_THREAD_TOKENS, env_int
 from services.session_json_auto_import_service import session_json_auto_import_service
+from services.threadpool_capacity_service import apply_threadpool_capacity
 from utils.log import logger
 
 
@@ -33,17 +31,7 @@ RETENTION_SHUTDOWN_TIMEOUT_SECS = 1.0
 
 
 def _configure_threadpool() -> None:
-    tokens = env_int("CHATGPT2API_THREAD_TOKENS", DEFAULT_THREAD_TOKENS)
-    limiter = current_default_thread_limiter()
-    previous = int(getattr(limiter, "total_tokens", 0) or 0)
-    if previous != tokens:
-        limiter.total_tokens = tokens
-    realtime_monitor_service.set_threadpool(tokens=tokens, previous_tokens=previous)
-    logger.info({
-        "event": "runtime_threadpool_configured",
-        "previous_tokens": previous,
-        "tokens": tokens,
-    })
+    apply_threadpool_capacity(config.thread_tokens)
 
 
 def create_app() -> FastAPI:

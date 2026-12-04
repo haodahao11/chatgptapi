@@ -60,7 +60,7 @@
               v-model.trim="settings.genbox_push.base_url"
               block
               :disabled="fieldReadOnly('genbox_push.base_url')"
-              placeholder="https://genbox.example.com"
+              placeholder="请输入api地址"
             />
           </FormField>
 

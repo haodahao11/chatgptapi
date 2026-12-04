@@ -55,6 +55,13 @@
           </template>
           <SettingsNumberInput :field="accountProcessingConcurrencyField" />
         </FormField>
+
+        <FormField label="后端线程池容量">
+          <template #label-extra>
+            <HelpTip text="控制后端同步线程池可同时处理的任务容量，默认 120。保存后立即生效，无需重启；这不是单账号并发限制，调高会增加资源占用。" />
+          </template>
+          <SettingsNumberInput :field="threadTokensField" />
+        </FormField>
       </div>
     </FormSection>
 
@@ -123,6 +130,7 @@ const props = defineProps<{
   imagePollInitialWaitField: NumberSettingField
   imagePollIntervalField: NumberSettingField
   imageAccountConcurrencyField: NumberSettingField
+  threadTokensField: NumberSettingField
   imageMaxNField: NumberSettingField
   accountProcessingConcurrencyField: NumberSettingField
 }>()

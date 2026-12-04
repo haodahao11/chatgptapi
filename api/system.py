@@ -83,6 +83,7 @@ from services.proxy_management_service import (
 from services.proxy_service import proxy_settings, test_clearance, test_proxy
 from services.realtime_monitor_service import realtime_monitor_service
 from services.retention_cleanup_service import retention_cleanup_coordinator
+from services.threadpool_capacity_service import apply_threadpool_capacity
 from services.settings_management_service import (
     SettingsRevisionConflictError,
     settings_management_service,
@@ -260,6 +261,8 @@ def create_router(app_version: str) -> APIRouter:
         require_admin(authorization)
         try:
             result = await run_in_threadpool(settings_management_service.update, body)
+            if "thread_tokens" in result.changed_fields:
+                apply_threadpool_capacity(result.settings.thread_tokens)
             _notify_retention_cleanup_if_changed(result.changed_fields)
             return result
         except SettingsRevisionConflictError as exc:

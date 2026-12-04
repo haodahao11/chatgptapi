@@ -109,6 +109,7 @@
             :image-form="imageForm"
             :image-model-options="imageModelOptions"
             :image-high-resolution-enabled="imageHighResolutionEnabled"
+            :image-resolution-tiers="modelFormRuntime.imageResolutionTiers.value"
             :image-max-n="imageMaxN"
             :image-output-formats="modelFormRuntime.imageOutputFormats.value"
             :references="referenceRuntime.references.value"
