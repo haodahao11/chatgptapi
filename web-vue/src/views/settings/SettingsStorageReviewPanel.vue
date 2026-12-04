@@ -44,22 +44,35 @@
               :key="endpoint.id"
               class="grid grid-cols-1 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
             >
-              <Input
-                v-model.trim="endpoint.api_url"
-                block
-                :disabled="fieldReadOnly('image_storage.cfbed_endpoints')"
-                :aria-label="`CF 图床 API 地址 ${index + 1}`"
-                placeholder="请输入api地址"
-              />
-              <Input
-                v-model="endpoint.password"
-                type="password"
-                block
-                :disabled="fieldReadOnly('image_storage.cfbed_endpoints')"
-                :aria-label="`CF 图床 API 密码 ${index + 1}`"
-                :placeholder="endpoint.has_password ? '已配置，留空不修改' : '请输入密码'"
-              />
+              <div class="min-w-0">
+                <Input
+                  v-model.trim="endpoint.api_url"
+                  block
+                  :disabled="fieldReadOnly('image_storage.cfbed_endpoints')"
+                  :root-class="endpointFieldHasError(endpoint.id, 'api_url') ? 'cfbed-endpoint-input--invalid' : ''"
+                  :aria-label="`CF 图床 API 地址 ${index + 1}`"
+                  placeholder="请输入api地址"
+                />
+                <p v-if="endpointFieldError(endpoint.id, 'api_url')" class="cfbed-endpoint-error" role="alert">
+                  {{ endpointFieldError(endpoint.id, 'api_url') }}
+                </p>
+              </div>
+              <div class="min-w-0">
+                <Input
+                  v-model="endpoint.password"
+                  type="password"
+                  block
+                  :disabled="fieldReadOnly('image_storage.cfbed_endpoints')"
+                  :root-class="endpointFieldHasError(endpoint.id, 'password') ? 'cfbed-endpoint-input--invalid' : ''"
+                  :aria-label="`CF 图床 API 密码 ${index + 1}`"
+                  :placeholder="endpoint.has_password ? '已配置，留空不修改' : '请输入密码'"
+                />
+                <p v-if="endpointFieldError(endpoint.id, 'password')" class="cfbed-endpoint-error" role="alert">
+                  {{ endpointFieldError(endpoint.id, 'password') }}
+                </p>
+              </div>
               <Button
+                type="button"
                 size="xs"
                 variant="outline"
                 :disabled="fieldReadOnly('image_storage.cfbed_endpoints') || imageStorage.cfbed_endpoints.length <= 1"
@@ -68,6 +81,7 @@
               >删除</Button>
             </div>
             <Button
+              type="button"
               size="xs"
               variant="outline"
               :disabled="fieldReadOnly('image_storage.cfbed_endpoints')"
@@ -342,12 +356,15 @@ import type { Settings } from '@/types/api'
 import {
   settingsFieldOptions,
   settingsFieldReadOnly,
+  type CFBedEndpointFieldErrors,
   type SettingsFields,
 } from '@/views/settings/settingsView'
 
 const props = defineProps<{
   settings: Settings
   fields: SettingsFields
+  cfbedEndpointErrors: CFBedEndpointFieldErrors
+  showCfbedEndpointErrors: boolean
   imageStorageBusy: string
   imageStorageTestResult: ImageStorageTestResult | null
   imageStorageTargets: ImageStorageTarget[]
@@ -394,11 +411,24 @@ function handleImageStorageModeClick(event: Event, mode: string) {
 function addCFBedEndpoint() {
   if (fieldReadOnly('image_storage.cfbed_endpoints')) return
   imageStorage.value.cfbed_endpoints.push({
-    id: crypto.randomUUID(),
+    id: createCFBedEndpointId(),
     api_url: '',
     password: '',
     has_password: false,
   })
+}
+
+function createCFBedEndpointId() {
+  return `cfbed-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function endpointFieldError(endpointId: string, field: 'api_url' | 'password') {
+  if (!props.showCfbedEndpointErrors) return ''
+  return props.cfbedEndpointErrors[endpointId]?.[field] || ''
+}
+
+function endpointFieldHasError(endpointId: string, field: 'api_url' | 'password') {
+  return Boolean(endpointFieldError(endpointId, field))
 }
 
 function removeCFBedEndpoint(index: number) {
@@ -430,6 +460,17 @@ function healthClass(status: string) {
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   align-items: start;
+}
+
+.cfbed-endpoint-error {
+  margin-top: 0.25rem;
+  color: hsl(var(--tone-error-strong));
+  font-size: 0.75rem;
+}
+
+:deep(.cfbed-endpoint-input--invalid) {
+  border-color: hsl(var(--tone-error-border));
+  box-shadow: 0 0 0 1px hsl(var(--tone-error-border));
 }
 
 @media (min-width: 1280px) {

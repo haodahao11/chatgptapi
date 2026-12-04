@@ -140,8 +140,8 @@ export interface PublicThirdPartyAppsView {
   third_party_apps: PublicThirdPartyAppsSettings
 }
 
-type SettingsPatchValue<T> = T extends readonly unknown[]
-  ? T
+type SettingsPatchValue<T> = T extends readonly (infer Item)[]
+  ? SettingsPatchValue<Item>[]
   : T extends object
     ? { [K in keyof T as K extends `has_${string}` | 'provider' ? never : K]?: SettingsPatchValue<T[K]> }
     : T
@@ -157,12 +157,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
+function stripSettingsResponseFields(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripSettingsResponseFields)
+  if (!isRecord(value)) return value
+
+  const result: Record<string, unknown> = {}
+  for (const [key, child] of Object.entries(value)) {
+    if (key.startsWith('has_') || key === 'provider') continue
+    result[key] = stripSettingsResponseFields(child)
+  }
+  return result
+}
+
 function valuesEqual(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right)
 }
 
 function buildLeafPatch(next: unknown, previous: unknown): unknown {
   if (valuesEqual(next, previous)) return undefined
+  if (Array.isArray(next)) return stripSettingsResponseFields(next)
   if (!isRecord(next)) return cloneJsonValue(next)
 
   const baseline = isRecord(previous) ? previous : {}

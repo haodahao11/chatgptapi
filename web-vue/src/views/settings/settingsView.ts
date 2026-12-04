@@ -21,6 +21,7 @@ export type NumberSettingOptions = {
 }
 
 export type SettingsFields = Record<string, SettingsFieldMetadata>
+export type CFBedEndpointFieldErrors = Record<string, { api_url?: string; password?: string }>
 
 const dateTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric',
@@ -73,6 +74,21 @@ export function settingsFieldReadOnly(
   path: string,
 ): boolean {
   return Boolean(settingsField(fields, path)?.read_only)
+}
+
+export function validateCFBedEndpoints(
+  imageStorage: Settings['image_storage'] | null | undefined,
+): CFBedEndpointFieldErrors {
+  if (!imageStorage || imageStorage.mode !== 'cfbed') return {}
+
+  const errors: CFBedEndpointFieldErrors = {}
+  for (const endpoint of imageStorage.cfbed_endpoints) {
+    const endpointErrors: { api_url?: string; password?: string } = {}
+    if (!endpoint.api_url.trim()) endpointErrors.api_url = '请输入 API 地址，或删除此行'
+    if (!endpoint.has_password && !endpoint.password.trim()) endpointErrors.password = '请输入对应密码'
+    if (Object.keys(endpointErrors).length) errors[endpoint.id] = endpointErrors
+  }
+  return errors
 }
 
 export function settingsFieldOptions(

@@ -86,6 +86,8 @@
         v-else-if="activeSettingsTab === 'storage'"
         :settings="localSettings"
         :fields="settingsFields"
+        :cfbed-endpoint-errors="cfbedEndpointErrors"
+        :show-cfbed-endpoint-errors="showCfbedEndpointErrors"
         :image-storage-busy="imageStorageBusy"
         :image-storage-test-result="imageStorageTestResult"
         :image-storage-targets="imageStorageTargets"
@@ -322,7 +324,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent } from 'vue'
+import { computed, defineAsyncComponent, ref } from 'vue'
 import { Button, FormField, FormSection, HelpTip } from 'nanocat-ui'
 import { usePageRuntime } from '@/composables/usePageRuntime'
 import ConsoleSegmentedTabs from '@/components/ai/ConsoleSegmentedTabs.vue'
@@ -340,6 +342,7 @@ import {
   backupStatusText as buildBackupStatusText,
   settingsFieldReadOnly,
   settingsTabs,
+  validateCFBedEndpoints,
   type SettingsFields,
 } from '@/views/settings/settingsView'
 import SettingsBasicConfigPanel from '@/views/settings/SettingsBasicConfigPanel.vue'
@@ -564,6 +567,8 @@ const testImageStorageTarget = imageStorageRuntime.testImageStorageTarget
 const settingsFields = computed<SettingsFields>(() => settingsStore.view?.fields || {})
 const fieldReadOnly = (path: string) => settingsFieldReadOnly(settingsFields.value, path)
 const fieldMetadata = (path: string) => settingsFields.value[path]
+const showCfbedEndpointErrors = ref(false)
+const cfbedEndpointErrors = computed(() => validateCFBedEndpoints(localSettings.value?.image_storage))
 
 const imageRetentionHoursField = useNumberSettingField(
   () => localSettings.value?.image_retention_hours,
@@ -727,7 +732,9 @@ const hasInvalidNumberSettings = computed(() => (
 ))
 
 async function handleSave() {
-  if (settingsStore.isLoading || hasInvalidNumberSettings.value) return
+  if (settingsStore.isLoading) return
+  showCfbedEndpointErrors.value = true
+  if (Object.keys(cfbedEndpointErrors.value).length || hasInvalidNumberSettings.value) return
   await saveSettings()
 }
 
