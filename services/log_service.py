@@ -140,6 +140,7 @@ IMAGE_ATTEMPT_KEYS = {
     "raw_error",
     "upstream_error",
     "raw_upstream_message",
+    "exception_detail",
     "account_failure",
     "switched_account",
     "conversation_id",

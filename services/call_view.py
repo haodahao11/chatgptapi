@@ -418,7 +418,7 @@ def _attempt_duration_ms(
 
 
 def build_attempt_summary(value: Mapping[str, Any]) -> dict[str, Any]:
-    attempt = dict(value)
+    attempt = _record(scrub_diagnostic_value(value))
     outcome = call_outcome(attempt)
     error_code = _clean(attempt.get("error_code") or attempt.get("failure_code"))
     monitor = _record(attempt.get("monitor"))
@@ -443,6 +443,10 @@ def build_attempt_summary(value: Mapping[str, Any]) -> dict[str, Any]:
         "error_code": error_code,
         "error_label": error_label,
         "public_error": _clean(attempt.get("public_error") or attempt.get("error")),
+        "internal_error": (
+            json.dumps(diagnostic, ensure_ascii=False, indent=2)
+            if (diagnostic := _internal_error_diagnostic(attempt, outcome=outcome)) else ""
+        ),
         "upstream_error": _clean(attempt.get("upstream_error") or attempt.get("raw_upstream_error")),
         "upstream_text": _clean(
             attempt.get("upstream_text")
@@ -468,6 +472,7 @@ def build_attempt_summary(value: Mapping[str, Any]) -> dict[str, Any]:
         "show_failure": result_status != "success",
         "show_error_details": bool(
             summary["public_error"]
+            or summary["internal_error"]
             or summary["upstream_error"]
             or summary["upstream_text"]
         ),
@@ -776,12 +781,13 @@ def build_call_summary(item: Mapping[str, Any], *, error_limit: int = _SUMMARY_E
     return summary
 
 
-def _build_internal_error(item: Mapping[str, Any], summary: Mapping[str, Any]) -> str:
+def _internal_error_diagnostic(source: Mapping[str, Any], *, outcome: str) -> dict[str, Any]:
     # 只汇总已采集的诊断，不用对外文案推断原始异常或失败步骤。
     error_keys = (
         "error_code", "failure_code", "raw_error", "upstream_error",
         "raw_upstream_error", "last_task_error", "diagnosis",
         "stream_timeout_followup",
+        "exception_detail",
     )
     diagnostic_keys = (
         *error_keys, "status", "outcome", "status_code", "error_type", "upstream_error_type",
@@ -798,7 +804,30 @@ def _build_internal_error(item: Mapping[str, Any], summary: Mapping[str, Any]) -
         "raw_upstream_message", "upstream_text", "upstream_message",
         "upstream_message_preview", "upstream_preview",
         "last_task_error", "diagnosis", "stream_timeout_followup",
+        "exception_detail",
     )
+    # 在筛选字段前脱敏，以便异常中的凭据匹配同条记录的敏感字段。
+    source = _record(scrub_diagnostic_value(source))
+    monitor = _record(source.get("monitor"))
+    failed = outcome in {"failed", "partial_success", "rate_limited", "text_review"}
+    if not failed and not any(source.get(key) or monitor.get(key) for key in error_keys):
+        return {}
+    diagnostic = {
+        key: source[key] for key in diagnostic_keys
+        if key in source and source[key] not in (None, "", [], {})
+    }
+    monitor_diagnostic = {
+        key: monitor[key] for key in diagnostic_keys
+        if key in monitor and monitor[key] not in (None, "", [], {})
+    }
+    if monitor_diagnostic:
+        diagnostic["monitor"] = monitor_diagnostic
+    if not any(source.get(key) or monitor.get(key) for key in raw_keys):
+        diagnostic["diagnostic_note"] = "该日志未采集原始错误信息，仅能展示已记录的错误码和状态。"
+    return diagnostic
+
+
+def _build_internal_error(item: Mapping[str, Any], summary: Mapping[str, Any]) -> str:
     result: dict[str, Any] = {}
     sources = [
         ("call", {
@@ -810,25 +839,11 @@ def _build_internal_error(item: Mapping[str, Any], summary: Mapping[str, Any]) -
         *(("image_attempts", attempt) for attempt in _attempt_items(item)),
     ]
     for kind, source in sources:
-        # 在筛选字段前脱敏，以便原始异常中的凭据也能匹配同条记录的敏感字段。
-        source = _record(scrub_diagnostic_value(source))
-        monitor = _record(source.get("monitor"))
-        outcome = source.get("outcome") if kind == "call" else call_outcome(source)
-        failed = outcome in {"failed", "partial_success", "rate_limited", "text_review"}
-        if not failed and not any(source.get(key) or monitor.get(key) for key in error_keys):
+        diagnostic = _internal_error_diagnostic(
+            source, outcome=summary["outcome"] if kind == "call" else call_outcome(source),
+        )
+        if not diagnostic:
             continue
-        diagnostic = {
-            key: source[key] for key in diagnostic_keys
-            if key in source and source[key] not in (None, "", [], {})
-        }
-        monitor_diagnostic = {
-            key: monitor[key] for key in diagnostic_keys
-            if key in monitor and monitor[key] not in (None, "", [], {})
-        }
-        if monitor_diagnostic:
-            diagnostic["monitor"] = monitor_diagnostic
-        if not any(source.get(key) or monitor.get(key) for key in raw_keys):
-            diagnostic["diagnostic_note"] = "该日志未采集原始错误信息，仅能展示已记录的错误码和状态。"
         if kind == "image_attempts":
             diagnostic = {"slot": source["slot"], "attempt": source["attempt"], **diagnostic}
             result.setdefault(kind, []).append(diagnostic)

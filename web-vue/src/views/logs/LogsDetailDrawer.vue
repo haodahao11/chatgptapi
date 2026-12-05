@@ -45,6 +45,7 @@
         :succeeded-count="log.imageSucceededCount"
         :failed-count="log.imageFailedCount"
         :switch-count="log.accountSwitchCount"
+        @copy="emit('copy', $event)"
       />
 
       <DetailTextBlock

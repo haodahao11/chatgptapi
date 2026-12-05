@@ -7,6 +7,7 @@ import io
 import json
 import re
 import time
+import traceback
 from concurrent.futures import (
     ThreadPoolExecutor,
     TimeoutError as FuturesTimeoutError,
@@ -61,7 +62,7 @@ from utils.helper import (
 )
 from utils.image_tokens import count_image_content_tokens, image_output_metadata, image_size_from_bytes
 from utils.log import logger
-from utils.diagnostics import diagnostic_excerpt
+from utils.diagnostics import diagnostic_excerpt, scrub_diagnostic_value
 from utils.svg import svg_dimensions
 
 
@@ -3231,6 +3232,8 @@ def _generate_single_image(
                     failure_fields["upstream_error"] = upstream_error
                 if raw_upstream_message:
                     failure_fields["raw_upstream_message"] = raw_upstream_message
+                if error is not None and getattr(error, "exception_detail", ""):
+                    failure_fields["exception_detail"] = error.exception_detail
                 attempt.update(failure_fields)
             image_attempts.append(attempt)
             if failure is not None and request.trace_image_perf:
@@ -3241,6 +3244,7 @@ def _generate_single_image(
                     **failure.diagnostic_fields(),
                     public_error=attempt.get("public_error", ""),
                     raw_error=attempt.get("raw_error", ""),
+                    upstream_error=attempt.get("upstream_error", ""),
                     account_failure=failure.verify_account,
                     account_email=account_email,
                     conversation_id=attempt_conversation_id,
@@ -3636,6 +3640,24 @@ def _generate_single_image(
                 ):
                     if hasattr(exc, attr):
                         setattr(image_error, attr, getattr(exc, attr))
+
+            # 仅在失败时采集原始异常，不包含局部变量；诊断只随内部尝试记录保存。
+            image_error.exception_detail = json.dumps(
+                scrub_diagnostic_value(
+                    {
+                        "exception_type": type(exc).__name__,
+                        "message": diagnostic_excerpt(exc, 4000),
+                        "original_status_code": getattr(exc, "status_code", None),
+                        "upstream_error_type": getattr(exc, "upstream_error_type", ""),
+                        "upstream_request_id": getattr(exc, "upstream_request_id", ""),
+                        "traceback": diagnostic_excerpt(
+                            "".join(traceback.format_exception(exc, limit=12)), 12000,
+                        ),
+                    },
+                    sensitive_values=(attempt_access_token, attempt_refresh_token, token),
+                ),
+                ensure_ascii=False, indent=2,
+            )
 
             # 图片数据已完成下载与格式化后，后置清理/遥测异常不能抹掉可交付结果。
             if any(output.kind == "result" and output.data for output in outputs):

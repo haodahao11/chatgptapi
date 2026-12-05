@@ -111,6 +111,12 @@
                     <span>对外错误</span>
                     <code>{{ attempt.publicError }}</code>
                   </div>
+                  <DetailTextBlock
+                    title="对内错误"
+                    :content="attempt.internalError"
+                    tone="danger"
+                    @copy="emit('copy', $event)"
+                  />
                   <div
                     v-if="attempt.upstreamError"
                     class="attempt-timeline__raw-error"
@@ -157,6 +163,7 @@ import { computed, ref } from 'vue'
 import { Icon } from '@iconify/vue'
 import { type AttemptGroupPresentation, type ImageAttempt } from '@/api/logs'
 import MetaChip from '@/components/ai/MetaChip.vue'
+import DetailTextBlock from '@/components/ai/DetailTextBlock.vue'
 import { buildTimelineView } from '@/views/logs/logDetailView'
 import RequestTimelineBreakdown from '@/views/logs/RequestTimelineBreakdown.vue'
 import RequestTimelineSummary from '@/views/logs/RequestTimelineSummary.vue'
@@ -168,6 +175,10 @@ const props = defineProps<{
   succeededCount?: number
   failedCount?: number
   switchCount?: number
+}>()
+
+const emit = defineEmits<{
+  (event: 'copy', text: string): void
 }>()
 
 const attemptsVisible = ref(true)

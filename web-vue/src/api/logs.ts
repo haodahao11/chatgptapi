@@ -107,6 +107,7 @@ export type AttemptSummary = {
   error_code: string
   error_label: string
   public_error: string
+  internal_error: string
   upstream_error: string
   upstream_text: string
   switched_account: boolean | null
@@ -214,6 +215,7 @@ export type ImageAttempt = {
   attempt: number
   accountEmail: string
   publicError: string
+  internalError: string
   upstreamError: string
   upstreamText: string
   presentation: AttemptPresentation
@@ -477,6 +479,7 @@ function normalizeImageAttempts(value: AttemptSummary[]): ImageAttempt[] {
       attempt: Math.max(1, normalizeNonNegativeNumber(item.attempt)),
       accountEmail: cleanString(item.account_email),
       publicError: cleanString(item.public_error),
+      internalError: cleanString(item.internal_error),
       upstreamError: cleanString(item.upstream_error),
       upstreamText: cleanString(item.upstream_text),
       presentation: item.presentation,

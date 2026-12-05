@@ -174,6 +174,7 @@ class AttemptSummary(BaseModel):
     error_code: str
     error_label: str
     public_error: str
+    internal_error: str
     upstream_error: str
     upstream_text: str
     switched_account: bool | None
