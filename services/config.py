@@ -552,11 +552,12 @@ class ConfigStore:
         )
         return settings
 
-    def reload_if_changed(self) -> None:
+    def reload_if_changed(self, *, force: bool = False) -> None:
         with self._lock:
             now = monotonic()
             if (
-                now - self._last_repository_refresh_at
+                not force
+                and now - self._last_repository_refresh_at
                 < _DATABASE_SETTINGS_REFRESH_INTERVAL_SECONDS
             ):
                 return
@@ -590,6 +591,22 @@ class ConfigStore:
         return normalize_integer_setting(
             "log_retention_hours",
             self.data.get("log_retention_hours"),
+        )
+
+    @property
+    def image_cleanup_interval_minutes(self) -> int:
+        self.reload_if_changed()
+        return normalize_integer_setting(
+            "image_cleanup_interval_minutes",
+            self.data.get("image_cleanup_interval_minutes"),
+        )
+
+    @property
+    def log_cleanup_interval_minutes(self) -> int:
+        self.reload_if_changed()
+        return normalize_integer_setting(
+            "log_cleanup_interval_minutes",
+            self.data.get("log_cleanup_interval_minutes"),
         )
 
     @property
@@ -854,6 +871,8 @@ class ConfigStore:
             data["refresh_account_interval_minute"] = self.refresh_account_interval_minute
             data["image_retention_hours"] = self.image_retention_hours
             data["log_retention_hours"] = self.log_retention_hours
+            data["image_cleanup_interval_minutes"] = self.image_cleanup_interval_minutes
+            data["log_cleanup_interval_minutes"] = self.log_cleanup_interval_minutes
             data["image_min_free_mb"] = self.image_min_free_mb
             data["console_request_timeout_secs"] = self.console_request_timeout_secs
             data["image_poll_timeout_secs"] = self.image_poll_timeout_secs

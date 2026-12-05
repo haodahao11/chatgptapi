@@ -221,7 +221,7 @@ def cleanup_cfbed_image_records(
     *,
     dry_run: bool = False,
 ) -> dict[str, int | bool]:
-    hours = _retention_hours(retention_hours, config.log_retention_hours)
+    hours = _retention_hours(retention_hours, config.image_retention_hours)
     removed_paths = image_storage_service.remove_expired_cfbed_records(hours, dry_run=dry_run)
     if not dry_run:
         for rel in removed_paths:
@@ -306,7 +306,7 @@ def cleanup_expired_images(retention_hours: int | None = None) -> dict[str, int]
 
     result = retention_cleanup_coordinator.run_images(retention_hours)
     return {
-        "removed": int(result["removed"]),
+        "removed": int(result["removed"]) + int(result.get("cfbed_records_removed") or 0),
         "removed_size_bytes": int(result["removed_size_bytes"]),
         "retention_hours": int(result["retention_hours"]),
     }

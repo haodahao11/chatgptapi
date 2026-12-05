@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v3.3.23-111827" alt="Version v3.3.23" />
+  <img src="https://img.shields.io/badge/version-v3.3.24-111827" alt="Version v3.3.24" />
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13" />
   <img src="https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white" alt="Vue 3" />
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 18" />
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.23">v3.3.23 Release</a>
+  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.24">v3.3.24 Release</a>
   · <a href="./CHANGELOG.md">Changelog</a>
   · <a href="./docs/README.md">Documentation</a>
 </p>
@@ -43,10 +43,10 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 The installer lets you choose SQLite, a local PostgreSQL 18 container, or an existing PostgreSQL URL. SQLite requires no additional service. Local PostgreSQL is started and persisted automatically through Compose.
 
-To install the fixed `v3.3.23` release:
+To install the fixed `v3.3.24` release:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.23/deploy/install.sh | sudo bash -s -- --branch v3.3.23
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.24/deploy/install.sh | sudo bash -s -- --branch v3.3.24
 ```
 
 ### Docker Compose
@@ -112,7 +112,7 @@ Shared UI components, themes, and interaction primitives come from [yukkcat/nano
 
 GIF requests whose downloaded content is not GIF use the dedicated `image_output_format_mismatch` error code. Admin diagnostics include the expected format, detected format, and file size in bytes; end users continue to receive the generic error message.
 
-CF-hosted gallery records follow the log retention period in Settings → Basic configuration → Log auto cleanup. Cleanup removes their gallery records, tags, and thumbnail caches while preserving the original files on the image host. Previews count CF records separately without extra image-host requests; local images retain their independent image retention period.
+Settings → Basic configuration provides separate retention periods in hours and cleanup intervals in minutes for images and logs. Both intervals default to 30 minutes, with a minimum of 1 minute. Saving a cleanup policy triggers its cleanup once, then follows that category's interval without restarting. CF-hosted gallery records follow image retention and scheduling; cleanup removes their records, tags, and thumbnail caches while preserving the hosted originals. Previews count CF records separately without extra image-host requests.
 
 ## Architecture
 

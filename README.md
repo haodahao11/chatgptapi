@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v3.3.23-111827" alt="Version v3.3.23" />
+  <img src="https://img.shields.io/badge/version-v3.3.24-111827" alt="Version v3.3.24" />
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13" />
   <img src="https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white" alt="Vue 3" />
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 18" />
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.23">v3.3.23 Release</a>
+  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.24">v3.3.24 Release</a>
   · <a href="./CHANGELOG.md">更新说明</a>
   · <a href="./docs/README.md">维护文档</a>
 </p>
@@ -47,10 +47,10 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 安装时可选择 SQLite、本地 PostgreSQL 18 容器或已有 PostgreSQL URL。SQLite 无需额外配置；本地 PostgreSQL 由 Compose 自动启动并持久化。
 
-固定安装 `v3.3.23`：
+固定安装 `v3.3.24`：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.23/deploy/install.sh | sudo bash -s -- --branch v3.3.23
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.24/deploy/install.sh | sudo bash -s -- --branch v3.3.24
 ```
 
 ### Docker Compose
@@ -114,7 +114,7 @@ DATABASE_URL=postgresql://user:password@host:5432/database
 
 GIF 请求下载到非 GIF 内容时返回独立错误码 `image_output_format_mismatch`；管理员可在对内错误中查看期望格式、实际格式和文件字节数，用户端保持通用报错。
 
-CF 图床的图片管理记录按“系统设置 → 基础配置 → 日志自动清理”的保留时长清理，关联标签和缩略图缓存一并移除，图床原图保留。清理预览单独统计 CF 图床记录，不增加图床请求；本地图片继续使用独立的“图片自动清理”时长。
+“系统设置 → 基础配置”可分别设置图片、日志的保留时长（小时）和清理间隔（分钟）；两项间隔默认 30 分钟，最少 1 分钟。保存清理策略后，对应类型立即按新策略执行一轮，后续按各自间隔调度，无需重启。CF 图床管理记录跟随图片保留时长和清理间隔，关联标签、缩略图缓存一并移除，图床原图保留。清理预览单独统计 CF 图床记录，不增加图床请求。
 
 ## 架构
 

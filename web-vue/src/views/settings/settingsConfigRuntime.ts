@@ -65,8 +65,8 @@ function retentionCleanupMessage(result: RetentionCleanupResult): string {
   return [
     `按当前保留策略检测到 ${result.total_removed} 项可清理数据，预计释放 ${formatBytes(result.total_size_bytes)}。`,
     `日志：${result.logs.removed || 0} 条，保留 ${result.logs.retention_hours} 小时。`,
-    `CF 图床记录：${result.logs.cfbed_records_removed || 0} 条，保留 ${result.logs.retention_hours} 小时；图床原图保留。`,
-    `图片：${result.images.removed || 0} 个，保留 ${result.images.retention_hours} 小时。`,
+    `本地图片：${result.images.removed || 0} 个，保留 ${result.images.retention_hours} 小时。`,
+    `CF 图床记录：${result.images.cfbed_records_removed || 0} 条，保留 ${result.images.retention_hours} 小时；图床原图保留。`,
     '是否立即删除这些过期数据？',
   ].join('\n')
 }

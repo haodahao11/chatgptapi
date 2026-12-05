@@ -74,6 +74,8 @@ export interface Settings {
   refresh_account_interval_minute: number
   image_retention_hours: number
   log_retention_hours: number
+  image_cleanup_interval_minutes: number
+  log_cleanup_interval_minutes: number
   console_request_timeout_secs: number
   image_poll_timeout_secs: number
   image_stream_timeout_secs: number

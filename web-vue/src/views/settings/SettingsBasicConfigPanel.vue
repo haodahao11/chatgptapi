@@ -21,18 +21,32 @@
           />
         </FormField>
 
-        <FormField label="图片自动清理">
+        <FormField label="图片保留时长（小时）">
           <template #label-extra>
-            <HelpTip text="自动删除多少小时前的本地图片。" />
+            <HelpTip text="清理多少小时前的本地图片及 CF 图床管理记录；CF 图床原图保留。" />
           </template>
           <SettingsNumberInput :field="imageRetentionHoursField" />
         </FormField>
 
-        <FormField label="日志自动清理">
+        <FormField label="图片清理间隔（分钟）">
           <template #label-extra>
-            <HelpTip text="自动删除多少小时前的控制台调用日志及 CF 图床图片记录，图床原图保留。" />
+            <HelpTip text="每轮图片清理完成后等待多久再次执行，默认 30 分钟，最少 1 分钟；包含 CF 图床管理记录，保存后生效。" />
+          </template>
+          <SettingsNumberInput :field="imageCleanupIntervalField" />
+        </FormField>
+
+        <FormField label="日志保留时长（小时）">
+          <template #label-extra>
+            <HelpTip text="自动删除多少小时前的控制台调用日志。" />
           </template>
           <SettingsNumberInput :field="logRetentionHoursField" />
+        </FormField>
+
+        <FormField label="日志清理间隔（分钟）">
+          <template #label-extra>
+            <HelpTip text="每轮日志清理完成后等待多久再次执行，默认 30 分钟，最少 1 分钟；保存后生效。" />
+          </template>
+          <SettingsNumberInput :field="logCleanupIntervalField" />
         </FormField>
 
         <FormField label="默认账号并发">
@@ -124,6 +138,8 @@ const props = defineProps<{
   refreshAccountIntervalField: NumberSettingField
   imageRetentionHoursField: NumberSettingField
   logRetentionHoursField: NumberSettingField
+  imageCleanupIntervalField: NumberSettingField
+  logCleanupIntervalField: NumberSettingField
   consoleRequestTimeoutField: NumberSettingField
   imagePollTimeoutField: NumberSettingField
   imageStreamTimeoutField: NumberSettingField

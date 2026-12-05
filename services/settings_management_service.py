@@ -54,6 +54,8 @@ _MANAGED_TOP_LEVEL_FIELDS = (
     "refresh_account_interval_minute",
     "image_retention_hours",
     "log_retention_hours",
+    "image_cleanup_interval_minutes",
+    "log_cleanup_interval_minutes",
     "console_request_timeout_secs",
     "image_poll_timeout_secs",
     "image_stream_timeout_secs",
@@ -251,6 +253,8 @@ _FIELD_SPECS: dict[str, dict[str, Any]] = {
     "refresh_account_interval_minute": _numeric_field_metadata("refresh_account_interval_minute"),
     "image_retention_hours": _numeric_field_metadata("image_retention_hours"),
     "log_retention_hours": _numeric_field_metadata("log_retention_hours"),
+    "image_cleanup_interval_minutes": _numeric_field_metadata("image_cleanup_interval_minutes"),
+    "log_cleanup_interval_minutes": _numeric_field_metadata("log_cleanup_interval_minutes"),
     "console_request_timeout_secs": _numeric_field_metadata("console_request_timeout_secs"),
     "image_poll_timeout_secs": _numeric_field_metadata("image_poll_timeout_secs"),
     "image_stream_timeout_secs": _numeric_field_metadata("image_stream_timeout_secs"),
@@ -526,6 +530,14 @@ class SettingsManagementService:
             log_retention_hours=normalize_integer_setting(
                 "log_retention_hours",
                 effective.get("log_retention_hours"),
+            ),
+            image_cleanup_interval_minutes=normalize_integer_setting(
+                "image_cleanup_interval_minutes",
+                effective.get("image_cleanup_interval_minutes"),
+            ),
+            log_cleanup_interval_minutes=normalize_integer_setting(
+                "log_cleanup_interval_minutes",
+                effective.get("log_cleanup_interval_minutes"),
             ),
             console_request_timeout_secs=normalize_integer_setting(
                 "console_request_timeout_secs",

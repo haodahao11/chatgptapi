@@ -182,9 +182,16 @@ def _retention_cleanup_payload(body: RetentionCleanupRequest | None = None, *, d
 
 
 def _notify_retention_cleanup_if_changed(changed_fields: list[str]) -> None:
-    retention_fields = {"log_retention_hours", "image_retention_hours"}
-    if retention_fields.intersection(changed_fields):
-        retention_cleanup_coordinator.notify_retention_change()
+    changed = set(changed_fields)
+    domains = tuple(
+        domain for domain, fields in (
+            ("logs", {"log_retention_hours", "log_cleanup_interval_minutes"}),
+            ("images", {"image_retention_hours", "image_cleanup_interval_minutes"}),
+        )
+        if changed.intersection(fields)
+    )
+    if domains:
+        retention_cleanup_coordinator.notify_retention_change(domains)
 
 
 def _account_cleanup_payload(body: AccountCleanupRequest | None = None, *, dry_run: bool) -> dict[str, Any]:

@@ -33,6 +33,8 @@
               :refresh-account-interval-field="refreshAccountIntervalField"
               :image-retention-hours-field="imageRetentionHoursField"
               :log-retention-hours-field="logRetentionHoursField"
+              :image-cleanup-interval-field="imageCleanupIntervalField"
+              :log-cleanup-interval-field="logCleanupIntervalField"
               :console-request-timeout-field="consoleRequestTimeoutField"
               :image-poll-timeout-field="imagePollTimeoutField"
               :image-stream-timeout-field="imageStreamTimeoutField"
@@ -586,6 +588,22 @@ const logRetentionHoursField = useNumberSettingField(
   },
   { integer: true, metadata: () => fieldMetadata('log_retention_hours') },
 )
+const imageCleanupIntervalField = useNumberSettingField(
+  () => localSettings.value?.image_cleanup_interval_minutes,
+  (value) => {
+    if (!localSettings.value) return
+    localSettings.value.image_cleanup_interval_minutes = value
+  },
+  { integer: true, metadata: () => fieldMetadata('image_cleanup_interval_minutes') },
+)
+const logCleanupIntervalField = useNumberSettingField(
+  () => localSettings.value?.log_cleanup_interval_minutes,
+  (value) => {
+    if (!localSettings.value) return
+    localSettings.value.log_cleanup_interval_minutes = value
+  },
+  { integer: true, metadata: () => fieldMetadata('log_cleanup_interval_minutes') },
+)
 const refreshAccountIntervalField = useNumberSettingField(
   () => localSettings.value?.refresh_account_interval_minute,
   (value) => {
@@ -712,6 +730,8 @@ const genboxTimeoutSecondsField = useNumberSettingField(
 const numberSettingFields = [
   imageRetentionHoursField,
   logRetentionHoursField,
+  imageCleanupIntervalField,
+  logCleanupIntervalField,
   refreshAccountIntervalField,
   consoleRequestTimeoutField,
   imagePollTimeoutField,

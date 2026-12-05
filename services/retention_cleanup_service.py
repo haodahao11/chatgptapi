@@ -21,7 +21,7 @@ from utils.log import logger
 from utils.timezone import beijing_from_timestamp
 
 
-RETENTION_CLEANUP_INTERVAL_SECS = 1800
+RETENTION_DOMAINS = ("logs", "images")
 RETENTION_STOP_POLL_SECS = 0.25
 RETENTION_STARTUP_DEDUPE_SECS = 60
 RETENTION_ERROR_BACKOFF_INITIAL_SECS = 0.25
@@ -34,18 +34,18 @@ ImageTargetRunner = Callable[[int, bool], dict[str, Any]]
 
 def _run_log_cleanup(retention_hours: int, dry_run: bool) -> CleanupResult:
     if dry_run:
-        result = log_service.preview_cleanup_old(retention_hours)
-    else:
-        dashboard_metrics_service.sync_from_log_service(log_service)
-        result = log_service.cleanup_old(retention_hours, preserve_cursor=True)
-    cfbed_records = cleanup_cfbed_image_records(retention_hours, dry_run=dry_run)
-    return {**result, "cfbed_records_removed": int(cfbed_records["removed"])}
+        return log_service.preview_cleanup_old(retention_hours)
+    dashboard_metrics_service.sync_from_log_service(log_service)
+    return log_service.cleanup_old(retention_hours, preserve_cursor=True)
 
 
 def _run_image_cleanup(retention_hours: int, dry_run: bool) -> CleanupResult:
     if dry_run:
-        return preview_image_retention_cleanup(retention_hours)
-    return cleanup_image_retention(retention_hours)
+        result = preview_image_retention_cleanup(retention_hours)
+    else:
+        result = cleanup_image_retention(retention_hours)
+    cfbed_records = cleanup_cfbed_image_records(retention_hours, dry_run=dry_run)
+    return {**result, "cfbed_records_removed": int(cfbed_records["removed"])}
 
 
 def _enforce_image_free_space() -> dict[str, Any] | None:
@@ -76,7 +76,7 @@ class RetentionCleanupCoordinator:
         image_runner: CleanupRunner = _run_image_cleanup,
         image_space_runner: ImageSpaceRunner = _enforce_image_free_space,
         image_target_runner: ImageTargetRunner = delete_to_target,
-        interval_seconds: int = RETENTION_CLEANUP_INTERVAL_SECS,
+        interval_seconds: int | None = None,
         repository: RetentionCleanupRepository | None = None,
         database_url: str | None = None,
     ) -> None:
@@ -86,12 +86,13 @@ class RetentionCleanupCoordinator:
         self._image_runner = image_runner
         self._image_space_runner = image_space_runner
         self._image_target_runner = image_target_runner
-        self.interval_seconds = max(1, int(interval_seconds))
+        self.interval_seconds = max(1, int(interval_seconds)) if interval_seconds is not None else None
         self._repository = repository or (
             RetentionCleanupRepository(database_url) if database_url is not None else None
         )
         self._run_lock = threading.RLock()
         self._state_lock = threading.RLock()
+        self._schedule_state: dict[str, Any] = {}
         self._scheduler_lock = threading.Lock()
         self._scheduler_stop_event: threading.Event | None = None
         self._scheduler_thread: threading.Thread | None = None
@@ -124,7 +125,8 @@ class RetentionCleanupCoordinator:
     @contextmanager
     def _shared_state(self) -> Iterator[dict[str, Any]]:
         if self._repository is None:
-            yield {}
+            with self._state_lock:
+                yield self._schedule_state
             return
         with self._state_lock:
             with self._repository.edit() as state:
@@ -139,48 +141,55 @@ class RetentionCleanupCoordinator:
             with self._repository.run_lock():
                 yield
 
-    def _shared_schedule_epoch(self, *, initialize: bool) -> float | None:
-        if self._repository is None:
-            return None
-        with self._shared_state() as state:
-            try:
-                next_epoch = float(state.get("next_run_epoch") or 0)
-            except (TypeError, ValueError):
-                next_epoch = 0
-            if initialize and next_epoch <= 0:
-                next_epoch = time.time() + self.interval_seconds
-                state["next_run_epoch"] = next_epoch
-                state["next_run_at"] = self._timestamp(next_epoch)
-            return next_epoch or None
+    def _interval_seconds(self, domain: str) -> int:
+        if self.interval_seconds is not None:
+            return self.interval_seconds
+        minutes = (
+            config.log_cleanup_interval_minutes if domain == "logs"
+            else config.image_cleanup_interval_minutes
+        )
+        return minutes * 60
 
-    def _wake_revision(self) -> int:
-        if self._repository is None:
-            return 0
-        with self._shared_state() as state:
-            try:
-                return int(state.get("wake_revision") or 0)
-            except (TypeError, ValueError):
-                return 0
+    def _store_schedule(self, state: dict[str, Any], epochs: dict[str, float]) -> float:
+        next_epoch = min(epochs.values())
+        state["next_run_epochs"] = epochs
+        state["next_run_epoch"] = next_epoch
+        state["next_run_at"] = self._timestamp(next_epoch)
+        self._next_run_at = state["next_run_at"]
+        return next_epoch
 
-    def _schedule_after_cleanup(self, expected_wake_revision: int) -> float:
-        if self._repository is None:
-            next_epoch = time.time() + self.interval_seconds
-            self._set_next_run(next_epoch)
-            return next_epoch
+    def _shared_schedule_epochs(self, *, initialize: bool) -> dict[str, float]:
+        intervals = {domain: self._interval_seconds(domain) for domain in RETENTION_DOMAINS} if initialize else {}
         with self._shared_state() as state:
-            try:
-                wake_revision = int(state.get("wake_revision") or 0)
-            except (TypeError, ValueError):
-                wake_revision = 0
-            if wake_revision == expected_wake_revision:
-                next_epoch = time.time() + self.interval_seconds
-                state["next_run_epoch"] = next_epoch
-                state["next_run_at"] = self._timestamp(next_epoch)
-                return next_epoch
-            try:
-                return float(state.get("next_run_epoch") or time.time())
-            except (TypeError, ValueError):
-                return time.time()
+            epochs = dict(state.get("next_run_epochs") or {})
+            if initialize:
+                now = time.time()
+                for domain in RETENTION_DOMAINS:
+                    if domain not in epochs:
+                        epochs[domain] = now + intervals[domain]
+                self._store_schedule(state, epochs)
+            return epochs
+
+    def _wake_revisions(self) -> dict[str, int]:
+        with self._shared_state() as state:
+            revisions = state.get("wake_revisions") or {}
+            return {domain: int(revisions.get(domain) or 0) for domain in RETENTION_DOMAINS}
+
+    def _schedule_after_cleanup(
+        self,
+        expected_wake_revisions: dict[str, int],
+        domains: tuple[str, ...] = RETENTION_DOMAINS,
+    ) -> float:
+        intervals = {domain: self._interval_seconds(domain) for domain in domains}
+        with self._shared_state() as state:
+            epochs = dict(state.get("next_run_epochs") or {})
+            revisions = state.get("wake_revisions") or {}
+            now = time.time()
+            for domain in domains:
+                # 清理期间再次修改该类配置时，保留新的即时唤醒，避免覆盖通知。
+                if int(revisions.get(domain) or 0) == expected_wake_revisions[domain]:
+                    epochs[domain] = now + intervals[domain]
+            return self._store_schedule(state, epochs)
 
     def _mark_started(self) -> None:
         with self._status_lock:
@@ -201,7 +210,10 @@ class RetentionCleanupCoordinator:
         with self._status_lock:
             for domain in domains:
                 result = results.get(domain)
-                self._last_removed[domain] = int(result.get("removed") or 0) if isinstance(result, dict) else 0
+                self._last_removed[domain] = (
+                    int(result.get("removed") or 0) + int(result.get("cfbed_records_removed") or 0)
+                    if isinstance(result, dict) else 0
+                )
                 self._last_error[domain] = errors.get(domain)
             self._last_finished_at = self._timestamp()
             self._running = False
@@ -218,14 +230,6 @@ class RetentionCleanupCoordinator:
                         "last_removed": last_removed,
                         "last_error": last_error,
                     })
-
-    def _set_next_run(self, timestamp: float | None) -> None:
-        with self._status_lock:
-            self._next_run_at = self._timestamp(timestamp) if timestamp is not None else None
-            if self._repository is not None:
-                with self._shared_state() as state:
-                    state["next_run_epoch"] = timestamp
-                    state["next_run_at"] = self._next_run_at
 
     def runtime_status(self) -> dict[str, Any]:
         if self._repository is not None:
@@ -248,16 +252,20 @@ class RetentionCleanupCoordinator:
                 "last_error": dict(self._last_error),
             }
 
-    def notify_retention_change(self) -> None:
-        with self._status_lock:
-            if self._scheduler_active:
-                self._next_run_at = self._timestamp()
-        if self._repository is not None:
-            now = time.time()
-            with self._shared_state() as state:
-                state["next_run_epoch"] = now
-                state["next_run_at"] = self._timestamp(now)
-                state["wake_revision"] = int(state.get("wake_revision") or 0) + 1
+    def notify_retention_change(self, domains: tuple[str, ...] = RETENTION_DOMAINS) -> None:
+        if not domains:
+            return
+        if not set(domains).issubset(RETENTION_DOMAINS):
+            raise ValueError("清理类型无效")
+        now = time.time()
+        with self._shared_state() as state:
+            epochs = dict(state.get("next_run_epochs") or {})
+            revisions = dict(state.get("wake_revisions") or {})
+            for domain in domains:
+                epochs[domain] = now
+                revisions[domain] = int(revisions.get(domain) or 0) + 1
+            state["wake_revisions"] = revisions
+            self._store_schedule(state, epochs)
         self._wake_event.set()
 
     def run_retention(
@@ -291,7 +299,7 @@ class RetentionCleanupCoordinator:
                 self._mark_finished(results=results, errors=errors, domains=("logs", "images"))
         total_removed = (
             int(logs.get("removed") or 0)
-            + int(logs.get("cfbed_records_removed") or 0)
+            + int(images.get("cfbed_records_removed") or 0)
             + int(images.get("removed") or 0)
         )
         total_size = int(logs.get("removed_size_bytes") or 0) + int(images.get("removed_size_bytes") or 0)
@@ -349,6 +357,7 @@ class RetentionCleanupCoordinator:
         *,
         enforce_image_free_space: bool,
         stop_event: threading.Event | None = None,
+        domains: tuple[str, ...] = RETENTION_DOMAINS,
     ) -> dict[str, Any]:
         with self._run_owner():
             if stop_event is not None and stop_event.is_set():
@@ -356,6 +365,7 @@ class RetentionCleanupCoordinator:
             return self._run_automatic_owned(
                 enforce_image_free_space=enforce_image_free_space,
                 stop_event=stop_event,
+                domains=domains,
             )
 
     @staticmethod
@@ -367,15 +377,18 @@ class RetentionCleanupCoordinator:
         *,
         enforce_image_free_space: bool,
         stop_event: threading.Event | None = None,
+        domains: tuple[str, ...] = RETENTION_DOMAINS,
     ) -> dict[str, Any]:
+        # 实际清理前读取已保存配置，避免其他进程修改后仍使用旧保留时长和间隔。
+        config.reload_if_changed(force=True)
         result = self._empty_automatic_result()
         self._mark_started()
-        if stop_event is None or not stop_event.is_set():
+        if "logs" in domains and (stop_event is None or not stop_event.is_set()):
             try:
                 result["logs"] = self._log_runner(config.log_retention_hours, False)
             except Exception as exc:
                 result["errors"]["logs"] = str(exc)
-        if stop_event is None or not stop_event.is_set():
+        if "images" in domains and (stop_event is None or not stop_event.is_set()):
             try:
                 result["images"] = self._image_runner(config.image_retention_hours, False)
                 if enforce_image_free_space and (stop_event is None or not stop_event.is_set()):
@@ -393,7 +406,7 @@ class RetentionCleanupCoordinator:
         self._mark_finished(
             results=status_results,
             errors=result["errors"],
-            domains=("logs", "images"),
+            domains=domains,
         )
         return result
 
@@ -408,9 +421,9 @@ class RetentionCleanupCoordinator:
                         last_startup = 0
                     if now - last_startup < RETENTION_STARTUP_DEDUPE_SECS:
                         return {**self._empty_automatic_result(), "skipped": True}
-            wake_revision = self._wake_revision()
+            wake_revisions = self._wake_revisions()
             result = self._run_automatic_owned(enforce_image_free_space=enforce_image_free_space)
-            self._schedule_after_cleanup(wake_revision)
+            self._schedule_after_cleanup(wake_revisions)
             if self._repository is not None:
                 with self._shared_state() as state:
                     state["last_startup_epoch"] = time.time()
@@ -422,7 +435,7 @@ class RetentionCleanupCoordinator:
                 self._wake_event.clear()
                 return not stop_event.is_set()
             remaining = deadline - time.monotonic()
-            shared_epoch = self._shared_schedule_epoch(initialize=False)
+            shared_epoch = min(self._shared_schedule_epochs(initialize=False).values(), default=None)
             if shared_epoch is not None:
                 remaining = min(remaining, shared_epoch - time.time())
             if remaining <= 0:
@@ -432,10 +445,7 @@ class RetentionCleanupCoordinator:
         return False
 
     def _scheduler_leader_loop(self, stop_event: threading.Event) -> None:
-        next_epoch = self._shared_schedule_epoch(initialize=True)
-        if next_epoch is None:
-            next_epoch = time.time() + self.interval_seconds
-            self._set_next_run(next_epoch)
+        next_epoch = min(self._shared_schedule_epochs(initialize=True).values())
         deadline = time.monotonic() + max(0.0, next_epoch - time.time())
         status_owner = object()
         with self._status_lock:
@@ -443,20 +453,30 @@ class RetentionCleanupCoordinator:
             self._scheduler_status_owner = status_owner
         try:
             while self._wait_for_cleanup(stop_event, deadline):
-                # Coalesce a settings notification that races with a periodic wake.
+                # 合并设置变更和定时唤醒，只执行已经到期的清理类型。
                 self._wake_event.clear()
                 if stop_event.is_set():
                     break
-                wake_revision = self._wake_revision()
+                wake_revisions = self._wake_revisions()
+                epochs = self._shared_schedule_epochs(initialize=True)
+                now = time.time()
+                domains = tuple(domain for domain in RETENTION_DOMAINS if epochs[domain] <= now)
+                if not domains:
+                    deadline = time.monotonic() + max(0.0, min(epochs.values()) - time.time())
+                    continue
                 result = self.run_automatic(
                     enforce_image_free_space=True,
                     stop_event=stop_event,
+                    domains=domains,
                 )
                 if stop_event.is_set():
                     break
                 logs = result.get("logs") or {}
-                if int(logs.get("removed") or 0) > 0 or int(logs.get("cfbed_records_removed") or 0) > 0:
+                if int(logs.get("removed") or 0) > 0:
                     logger.info({"event": "log_auto_cleanup_done", **logs})
+                images = result.get("images") or {}
+                if int(images.get("removed") or 0) > 0 or int(images.get("cfbed_records_removed") or 0) > 0:
+                    logger.info({"event": "image_retention_cleanup_done", **images})
                 image_space = result.get("image_space")
                 if image_space:
                     logger.info({
@@ -470,7 +490,7 @@ class RetentionCleanupCoordinator:
                     logger.error({"event": "log_auto_cleanup_failed", "error": errors["logs"]})
                 if errors.get("images"):
                     logger.error({"event": "image_auto_cleanup_failed", "error": errors["images"]})
-                next_epoch = self._schedule_after_cleanup(wake_revision)
+                next_epoch = self._schedule_after_cleanup(wake_revisions, domains)
                 deadline = time.monotonic() + max(0.0, next_epoch - time.time())
         finally:
             with self._status_lock:
@@ -523,10 +543,7 @@ class RetentionCleanupCoordinator:
             )
             self._scheduler_stop_event = stop_event
             self._scheduler_thread = thread
-            if self._repository is None:
-                self._set_next_run(time.time() + self.interval_seconds)
-            else:
-                self._shared_schedule_epoch(initialize=True)
+            self._shared_schedule_epochs(initialize=True)
             thread.start()
             return thread
 
