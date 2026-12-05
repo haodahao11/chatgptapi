@@ -5,6 +5,7 @@ import io
 import time
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from threading import Lock
 from typing import Iterator
@@ -27,7 +28,7 @@ from services.storage.image_storage_target_repository import (
 )
 from utils.helper import image_extension_for_mime, image_format_from_mime, image_mime_from_bytes
 from utils.svg import svg_dimensions
-from utils.timezone import beijing_datetime_from_timestamp, beijing_now, beijing_now_str
+from utils.timezone import beijing_datetime_from_timestamp, beijing_now, beijing_now_str, parse_to_beijing_naive
 
 IMAGE_INDEX_FILE = DATA_DIR / "image_index.json"
 IMAGE_INDEX_LOCK = Lock()
@@ -1105,6 +1106,45 @@ class ImageStorageService:
                 self._save_index(indexed)
         items.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
         return items
+
+    def remove_expired_cfbed_records(self, retention_hours: int, *, dry_run: bool = False) -> set[str]:
+        cutoff = beijing_now().replace(tzinfo=None) - timedelta(hours=max(1, int(retention_hours)))
+
+        def expired(item: dict[str, object] | None) -> bool:
+            if not item or not item.get("cfbed"):
+                return False
+            created_at = parse_to_beijing_naive(item.get("created_at"))
+            return created_at is not None and created_at <= cutoff
+
+        with self._index_guard():
+            targets = {
+                rel: self._item_generation(item)
+                for rel, item in self._load_clean_index().items()
+                if expired(item)
+            }
+        if dry_run:
+            return set(targets)
+
+        removed: set[str] = set()
+        target_rels = list(targets)
+        for offset in range(0, len(target_rels), IMAGE_MUTATION_BATCH_SIZE):
+            batch = target_rels[offset:offset + IMAGE_MUTATION_BATCH_SIZE]
+            with self._item_guards(batch):
+                with self._index_guard():
+                    items = self._load_clean_index()
+                    selected = {
+                        rel for rel in batch
+                        if expired(items.get(rel))
+                        and self._item_generation(items.get(rel)) == targets[rel]
+                    }
+                    if not selected:
+                        continue
+                    # 仅原子移除目录记录，不读取图片，也不调用任何远程删除接口。
+                    for rel in selected:
+                        items.pop(rel)
+                    self._save_index(items)
+                    removed.update(selected)
+        return removed
 
     def delete(self, rel: str) -> bool:
         safe_rel = normalize_image_relative_path(rel)

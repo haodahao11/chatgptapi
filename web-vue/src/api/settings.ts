@@ -72,6 +72,7 @@ export interface RetentionCleanupRequest {
 
 export interface RetentionCleanupSection {
   removed: number
+  cfbed_records_removed?: number
   kept?: number
   removed_size_bytes: number
   retention_hours: number

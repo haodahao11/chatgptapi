@@ -137,6 +137,9 @@ FAILURE_POLICIES: dict[str, FailurePolicy] = {
     "image_download_failed": FailurePolicy(
         "delivery", None, False, 502, "server_error",
     ),
+    "image_output_format_mismatch": FailurePolicy(
+        "delivery", None, False, 502, "server_error",
+    ),
     "task_interrupted": FailurePolicy(
         "request", None, False, 503, "server_error",
     ),

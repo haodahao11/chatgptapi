@@ -30,7 +30,7 @@
 
         <FormField label="日志自动清理">
           <template #label-extra>
-            <HelpTip text="自动删除多少小时前的控制台调用日志。" />
+            <HelpTip text="自动删除多少小时前的控制台调用日志及 CF 图床图片记录，图床原图保留。" />
           </template>
           <SettingsNumberInput :field="logRetentionHoursField" />
         </FormField>

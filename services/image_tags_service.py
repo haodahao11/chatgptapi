@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock
@@ -58,8 +59,18 @@ def set_tags(image_rel: str, tags: list[str]) -> list[str]:
 
 
 def remove_tags(image_rel: str) -> None:
+    remove_tags_many([image_rel])
+
+
+def remove_tags_many(image_rels: Iterable[str]) -> None:
+    targets = set(image_rels)
+    if not targets:
+        return
     with _tags_guard():
         _ensure_file()
         data = read_json_object(TAGS_FILE, name="image_tags.json")
-        if data.pop(image_rel, None) is not None:
+        removed = targets.intersection(data)
+        if removed:
+            for image_rel in removed:
+                data.pop(image_rel)
             write_json_file(TAGS_FILE, data)

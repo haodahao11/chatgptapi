@@ -52,6 +52,7 @@ from utils.helper import (
     IMAGE_MODELS,
     UpstreamHTTPError,
     extract_image_from_message_content,
+    image_format_from_mime,
     image_mime_from_bytes,
     image_output_format_capabilities,
     is_codex_image_model,
@@ -990,7 +991,9 @@ def format_image_result(
     image_urls: list[str] = []
     normalized_format = _image_output_format(output_format)
     candidates: list[tuple[bytes, str, str]] = []
-    for item in items:
+    rejected_images: list[dict[str, Any]] = []
+    rejected_image_count = 0
+    for item_index, item in enumerate(items, start=1):
         # 下载和 SVG 生成路径已有原始字节，避免内部 Base64 编码后立即解码。
         image_bytes = item.get("image_bytes")
         if not isinstance(image_bytes, bytes):
@@ -1007,13 +1010,31 @@ def format_image_result(
         )
         # 同一结果可能同时包含 GIF 和其他图片；先筛选完毕，再开始落盘。
         if normalized_format == "gif" and image_mime != "image/gif":
+            rejected_image_count += 1
+            # 只记录格式和字节数，限制诊断条数，不记录图片内容或下载地址。
+            if len(rejected_images) < 10:
+                rejected_images.append({
+                    "index": item_index,
+                    "actual_format": image_format_from_mime(image_mime) or "unknown",
+                    "actual_mime_type": image_mime or "unknown",
+                    "size_bytes": len(image_bytes),
+                })
             continue
         candidates.append((image_bytes, image_mime, revised_prompt))
 
     if normalized_format == "gif" and not candidates:
         raise ImageGenerationError(
             "上游未返回 GIF 图片",
-            failure=image_failure("upstream_error"),
+            failure=image_failure(
+                "image_output_format_mismatch",
+                raw_detail={
+                    "expected_format": normalized_format,
+                    "expected_mime_type": "image/gif",
+                    "received_image_count": rejected_image_count,
+                    "received_images": rejected_images,
+                    "diagnostic_truncated": rejected_image_count > len(rejected_images),
+                },
+            ),
         )
 
     for image_bytes, image_mime, revised_prompt in candidates:
@@ -3650,6 +3671,10 @@ def _generate_single_image(
                         "original_status_code": getattr(exc, "status_code", None),
                         "upstream_error_type": getattr(exc, "upstream_error_type", ""),
                         "upstream_request_id": getattr(exc, "upstream_request_id", ""),
+                        **(
+                            {"image_output": failure.raw_detail}
+                            if failure.code == "image_output_format_mismatch" else {}
+                        ),
                         "traceback": diagnostic_excerpt(
                             "".join(traceback.format_exception(exc, limit=12)), 12000,
                         ),

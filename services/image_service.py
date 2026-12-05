@@ -20,7 +20,7 @@ from services.image_storage_service import (
     image_storage_service,
     normalize_image_relative_path,
 )
-from services.image_tags_service import load_tags, remove_tags
+from services.image_tags_service import load_tags, remove_tags, remove_tags_many
 from services.storage.file_lock import interprocess_lock
 from utils.helper import image_mime_from_bytes
 
@@ -214,6 +214,31 @@ def _retention_hours(value: int | float | str | None, fallback: int) -> int:
         return max(1, int(float(value or fallback)))
     except (TypeError, ValueError):
         return max(1, int(fallback))
+
+
+def cleanup_cfbed_image_records(
+    retention_hours: int | None = None,
+    *,
+    dry_run: bool = False,
+) -> dict[str, int | bool]:
+    hours = _retention_hours(retention_hours, config.log_retention_hours)
+    removed_paths = image_storage_service.remove_expired_cfbed_records(hours, dry_run=dry_run)
+    if not dry_run:
+        for rel in removed_paths:
+            for thumbnail in (
+                _thumbnail_path(rel),
+                config.image_thumbnails_dir / normalize_image_relative_path(rel),
+            ):
+                if thumbnail.is_file():
+                    thumbnail.unlink()
+        remove_tags_many(removed_paths)
+    return {
+        "removed": len(removed_paths),
+        # 图床原图仍然保留，不能把其文件大小计为释放的本地磁盘空间。
+        "removed_size_bytes": 0,
+        "retention_hours": hours,
+        "dry_run": dry_run,
+    }
 
 
 def _retention_cleanup_targets(retention_hours: int) -> list[tuple[str, int]]:
