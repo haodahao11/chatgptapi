@@ -53,6 +53,7 @@
         @copy="emit('copy', $event)"
       />
       <DetailTextBlock title="对外错误" :content="log.error" tone="danger" @copy="emit('copy', $event)" />
+      <DetailTextBlock title="对内错误" :content="log.internalError" tone="danger" @copy="emit('copy', $event)" />
       <DetailTextBlock title="上游错误" :content="log.rawUpstreamError" tone="danger" @copy="emit('copy', $event)" />
       <DetailTextBlock title="上游文本" :content="log.rawUpstreamMessage" tone="warning" @copy="emit('copy', $event)" />
       <DetailImagePreview

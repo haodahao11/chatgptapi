@@ -44,6 +44,9 @@ class RequestTimelineStepPresentation(StrictRequestDetailModel):
     value_text: str
     tone: RequestTimelineTone
     status_label: str
+    state: Literal["success", "failed", "skipped", "running", "recovered", "unknown"]
+    status_tone: RequestPresentationTone
+    error: str
     time: str
     description: str
 

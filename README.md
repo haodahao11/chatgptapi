@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v3.3.20-111827" alt="Version v3.3.20" />
+  <img src="https://img.shields.io/badge/version-v3.3.21-111827" alt="Version v3.3.21" />
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13" />
   <img src="https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white" alt="Vue 3" />
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 18" />
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.20">v3.3.20 Release</a>
+  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.21">v3.3.21 Release</a>
   · <a href="./CHANGELOG.md">更新说明</a>
   · <a href="./docs/README.md">维护文档</a>
 </p>
@@ -47,10 +47,10 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 安装时可选择 SQLite、本地 PostgreSQL 18 容器或已有 PostgreSQL URL。SQLite 无需额外配置；本地 PostgreSQL 由 Compose 自动启动并持久化。
 
-固定安装 `v3.3.20`：
+固定安装 `v3.3.21`：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.20/deploy/install.sh | sudo bash -s -- --branch v3.3.20
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.21/deploy/install.sh | sudo bash -s -- --branch v3.3.21
 ```
 
 ### Docker Compose
@@ -104,11 +104,13 @@ DATABASE_URL=postgresql://user:password@host:5432/database
 |   🔑   | 凭证与额度 | 独立展示 AT / RT 状态，支持 RT 刷新 AT、套餐与额度同步、用户密钥独立对话/画图额度和并发限制、异常账号处置 |
 |   ⚙️   | 调度与并发 | 多账号选择、账号处理并发、单账号图片并发、多图并行、失败换号、额度与限流状态管理                               |
 |   🌐   | 代理出口   | 账号代理、账号组代理、多出口代理组、节点图片并发、轮换间隔、默认出口、备用出口和连通性检测                     |
-|   📊   | 日志与监控 | 调用日志、活跃请求、最近完成、慢请求、账号切换、出口信息、图片阶段时间线和原始上游诊断                         |
+|   📊   | 日志与监控 | 调用日志、活跃请求、最近完成、慢请求、账号切换、出口信息、图片步骤状态、失败定位、脱敏对内错误和合并刷新                         |
 |   🖼️   | 图片与文件 | 本地 / WebDAV / 多 R2 目标 / CF 图床，支持 GIF / SVG 实际格式、图库、标签、缩略图、下载、ZIP、清理、PPT / PSD 产物和可选图片放大 |
 |   ✨   | 提示词库   | 本地提示词资产、云端来源同步、分类选择和更新状态管理                                                           |
 |   💾   | 数据与备份 | SQLite、PostgreSQL 18、R2 备份、保留策略，以及调用趋势、成功率和模型统计                                       |
 |   🖥️   | 管理控制台 | 概览、账号、代理、日志、实时监控、图片、对话画图、系统设置和版本检查；支持在线更新或复制 Compose 镜像更新命令 |
+
+日志详情分别展示对外错误和管理员对内错误；图片步骤按每次尝试标记状态，保留失败与恢复诊断。实时监控打开运行中详情后，自动刷新将汇总与该详情合并为一次请求，步骤状态随原日志一次保存。
 
 ## 架构
 

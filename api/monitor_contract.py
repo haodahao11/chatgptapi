@@ -192,6 +192,7 @@ class MonitorEventView(StrictMonitorModel):
     poll_request_ms: int | None = None
     resolve_ms: int | None = None
     download_ms: int | None = None
+    delivery_ms: int | None = None
     response_ms: int | None = None
     stream_ms: int | None = None
     total_ms: int | None = None
@@ -328,3 +329,4 @@ class RealtimeMonitorView(StrictMonitorModel):
     entry_queue_text: str
     active_stage_items: list[MonitorStageCountView]
     diagnostic_groups: list[MonitorDiagnosticGroupView]
+    detail: MonitorRecordDetailView | None = None

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any, Iterable, Mapping
 
 from services.image_failure import (
@@ -14,6 +15,7 @@ from services.request_detail_view import (
     request_image_resolutions,
     request_status_presentation,
 )
+from utils.diagnostics import scrub_diagnostic_value
 
 
 _SUMMARY_ERROR_LIMIT = 1000
@@ -473,6 +475,7 @@ def build_attempt_summary(value: Mapping[str, Any]) -> dict[str, Any]:
             timings,
             monitor.get("events"),
             image_count=1,
+            step_states=monitor.get("step_states"),
         ),
     }
     return summary
@@ -773,6 +776,67 @@ def build_call_summary(item: Mapping[str, Any], *, error_limit: int = _SUMMARY_E
     return summary
 
 
+def _build_internal_error(item: Mapping[str, Any], summary: Mapping[str, Any]) -> str:
+    # 只汇总已采集的诊断，不用对外文案推断原始异常或失败步骤。
+    error_keys = (
+        "error_code", "failure_code", "raw_error", "upstream_error",
+        "raw_upstream_error", "last_task_error", "diagnosis",
+        "stream_timeout_followup",
+    )
+    diagnostic_keys = (
+        *error_keys, "status", "outcome", "status_code", "error_type", "upstream_error_type",
+        "upstream_request_id", "failure_scope", "failure_capability",
+        "failure_retryable", "failure_retry_after", "stage", "reason",
+        "raw_upstream_message", "upstream_text", "upstream_message",
+        "upstream_message_preview", "upstream_preview",
+        "raw_upstream_message_truncated", "upstream_message_truncated",
+        "terminal_message", "blocked", "poll_attempts", "step_states",
+        "poll_timeout_secs", "stream_timeout_secs",
+    )
+    raw_keys = (
+        "raw_error", "upstream_error", "raw_upstream_error",
+        "raw_upstream_message", "upstream_text", "upstream_message",
+        "upstream_message_preview", "upstream_preview",
+        "last_task_error", "diagnosis", "stream_timeout_followup",
+    )
+    result: dict[str, Any] = {}
+    sources = [
+        ("call", {
+            **_detail(item),
+            "error_code": summary["error_code"],
+            "status_code": summary["status_code"],
+            "outcome": summary["outcome"],
+        }),
+        *(("image_attempts", attempt) for attempt in _attempt_items(item)),
+    ]
+    for kind, source in sources:
+        # 在筛选字段前脱敏，以便原始异常中的凭据也能匹配同条记录的敏感字段。
+        source = _record(scrub_diagnostic_value(source))
+        monitor = _record(source.get("monitor"))
+        outcome = source.get("outcome") if kind == "call" else call_outcome(source)
+        failed = outcome in {"failed", "partial_success", "rate_limited", "text_review"}
+        if not failed and not any(source.get(key) or monitor.get(key) for key in error_keys):
+            continue
+        diagnostic = {
+            key: source[key] for key in diagnostic_keys
+            if key in source and source[key] not in (None, "", [], {})
+        }
+        monitor_diagnostic = {
+            key: monitor[key] for key in diagnostic_keys
+            if key in monitor and monitor[key] not in (None, "", [], {})
+        }
+        if monitor_diagnostic:
+            diagnostic["monitor"] = monitor_diagnostic
+        if not any(source.get(key) or monitor.get(key) for key in raw_keys):
+            diagnostic["diagnostic_note"] = "该日志未采集原始错误信息，仅能展示已记录的错误码和状态。"
+        if kind == "image_attempts":
+            diagnostic = {"slot": source["slot"], "attempt": source["attempt"], **diagnostic}
+            result.setdefault(kind, []).append(diagnostic)
+        else:
+            result[kind] = diagnostic
+    return json.dumps(result, ensure_ascii=False, indent=2) if result else ""
+
+
 def build_call_detail(item: Mapping[str, Any]) -> dict[str, Any]:
     detail = _detail(item)
     monitor = _record(detail.get("monitor"))
@@ -787,6 +851,7 @@ def build_call_detail(item: Mapping[str, Any]) -> dict[str, Any]:
         "request_text_truncated": _bool(detail.get("request_text_truncated")),
         "request_shape": _record(detail.get("request_shape")),
         "request_meta": _record(detail.get("request_meta")),
+        "internal_error": _build_internal_error(item, summary),
         "upstream_error": _clean(
             detail.get("upstream_error")
             or detail.get("raw_upstream_error")

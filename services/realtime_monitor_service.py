@@ -7,6 +7,7 @@ from threading import Lock
 from typing import Any
 
 from services.call_view import build_call_summary
+from services.request_detail_view import build_request_step_states
 from services.runtime_configuration import DEFAULT_THREAD_TOKENS, env_int
 from utils.timezone import beijing_from_timestamp, beijing_now_str
 
@@ -81,6 +82,15 @@ STAGE_LABELS = {
     "image_cross_account_retry": "切换账号",
     "image_egress_fallback_retry": "切换备用出口",
     "image_stream_resolve_start": "等待图片结果",
+    "image_poll_waiting": "等待结果",
+    "image_poll_querying": "查询结果",
+    "image_poll_query_failed": "结果查询失败",
+    "image_poll_query_done": "结果查询完成",
+    "image_resolving": "解析结果",
+    "image_downloading": "下载图片",
+    "image_codex_response_start": "Codex 响应",
+    "image_delivering": "结果交付",
+    "image_delivery_done": "交付完成",
     "image_resolve_done": "图片地址就绪",
     "image_resolve_failed": "结果获取失败",
     "image_text_reply": "上游文本回复",
@@ -116,6 +126,14 @@ ACTIVE_STAGE_GROUPS = {
     "image_cross_account_retry": "切换账号",
     "image_egress_fallback_retry": "等待出口",
     "image_stream_resolve_start": "等待图片结果",
+    "image_poll_waiting": "等待图片结果",
+    "image_poll_querying": "获取图片地址",
+    "image_poll_query_failed": "获取图片地址",
+    "image_poll_query_done": "获取图片地址",
+    "image_resolving": "获取图片地址",
+    "image_downloading": "下载图片",
+    "image_codex_response_start": "上游生成中",
+    "image_delivering": "结果交付",
     "image_resolve_done": "获取图片地址",
     "image_resolve_failed": "获取图片地址",
     "image_text_reply": "上游文本回复",
@@ -153,6 +171,7 @@ METRIC_LABELS = {
     "resolve_ms": "结果处理",
     "download_ms": "图片下载",
     "response_ms": "Codex 响应",
+    "delivery_ms": "结果交付",
     "stream_ms": "单图生成流",
     "total_ms": "单图总耗时",
 }
@@ -325,6 +344,12 @@ class RealtimeMonitorService:
                 }
             )
             outcome = str(call_summary.get("outcome") or "unknown")
+            # 多图、多账号分别读取各次尝试状态，不把失败图片按总体部分成功标成恢复。
+            attempts = detail.get("image_attempts")
+            record["step_states"] = (
+                {} if isinstance(attempts, list) and len(attempts) > 1
+                else build_request_step_states(all_events, outcome=outcome)
+            )
             successful_outcome = outcome in {"success", "partial_success"}
             stage = (
                 "completed"
@@ -384,11 +409,16 @@ class RealtimeMonitorService:
             self._completed.append(self._copy_record(record))
             self._events.append(self._event(call_id, str(record["stage"]), record))
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self, *, detail_call_id: str = "") -> dict[str, Any]:
         with self._lock:
             active = [self._copy_record(item) for item in self._active.values()]
             completed = [self._copy_record(item) for item in self._completed]
-            events = [dict(item) for item in self._events]
+            event_count = len(self._events)
+            events = [dict(item) for item in list(self._events)[-80:]]
+            detail_events = (
+                [dict(item) for item in self._events if item.get("call_id") == detail_call_id][-60:]
+                if detail_call_id else []
+            )
             threadpool = dict(self._threadpool)
 
         now = time.time()
@@ -407,13 +437,19 @@ class RealtimeMonitorService:
             ),
             reverse=True,
         )
+        detail = next(
+            (item for item in (*active, *completed_latest) if item.get("call_id") == detail_call_id),
+            None,
+        ) if detail_call_id else None
+        if detail is not None:
+            detail = {**self._public_record(detail), "events": detail_events}
         return {
             "updated_at": beijing_now_str(),
             "threadpool": threadpool,
             "window": {
                 "completed": len(completed),
                 "completed_capacity": self._completed.maxlen,
-                "events": len(events),
+                "events": event_count,
                 "event_capacity": self._events.maxlen,
             },
             "summary": self._summary(active, completed),
@@ -421,6 +457,7 @@ class RealtimeMonitorService:
             "recent": [self._public_record(item) for item in completed_latest[:80]],
             "slow": [self._public_record(item) for item in slow[:50]],
             "events": list(reversed(events[-80:])),
+            "detail": detail,
             "metric_labels": METRIC_LABELS,
         }
 
@@ -623,8 +660,8 @@ class RealtimeMonitorService:
             compact_event = {
                 key: value
                 for key, value in event.items()
-                if key in {"time", "event", "label", "status", *CANONICAL_FAILURE_FIELDS}
-                or key in {"public_error", "account_failure", "switched_account"}
+                if key in {"time", "event", "label", "status", *CANONICAL_FAILURE_FIELDS, *RAW_DIAGNOSTIC_FIELDS}
+                or key in {"public_error", "account_failure", "switched_account", "url_count"}
                 or (str(key).endswith("_ms") and _int_ms(value) > 0)
             }
             if compact_event:
@@ -648,6 +685,9 @@ class RealtimeMonitorService:
                 if metrics:
                     monitor["metrics"] = metrics
                 attempt_events = snapshot["events"][-40:]
+                monitor["step_states"] = build_request_step_states(
+                    snapshot["events"], outcome=str(item.get("status") or ""),
+                )
                 if attempt_events:
                     monitor["events"] = attempt_events
                 if monitor:
@@ -783,6 +823,8 @@ class RealtimeMonitorService:
 
     def _detail_diagnostic(self, record: dict[str, Any], events: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         diagnostic: dict[str, Any] = {}
+        if record.get("step_states"):
+            diagnostic["step_states"] = record["step_states"]
         for key in (
             "stage",
             "stage_label",
@@ -929,6 +971,7 @@ class RealtimeMonitorService:
                 "account_switch_count",
                 "max_account_attempts",
                 "status",
+                "url_count",
                 "account_wait_ms",
                 "egress_wait_ms",
                 "upload_ms",
@@ -954,6 +997,7 @@ class RealtimeMonitorService:
                 "resolve_ms",
                 "download_ms",
                 "response_ms",
+                "delivery_ms",
                 "stream_ms",
                 "total_ms",
                 "proxy_source",

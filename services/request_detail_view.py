@@ -4,6 +4,8 @@ import json
 import re
 from typing import Any, Mapping
 
+from utils.diagnostics import scrub_diagnostic_value
+
 
 _TIMELINE_CATEGORIES = (
     ("entry", "入口与账号"),
@@ -40,6 +42,8 @@ _TIMELINE_STEPS = (
     ("resolve_ms", "解析结果", "resolve", "file ID / 下载地址"),
     ("response_ms", "响应整理", "resolve", "Codex 响应"),
     ("download_ms", "下载图片", "download", "图片文件下载"),
+    ("delivery_ms", "结果交付", "download", "图片处理 / 存储 / 返回格式"),
+    ("result_validation_ms", "结果校验", "download", "校验是否有可交付图片"),
 )
 
 _TIMELINE_SEGMENTS = (
@@ -60,9 +64,48 @@ _TIMELINE_SEGMENTS = (
         ("poll_request_ms", "resolve_ms", "response_ms"),
     ),
     ("download", "图片下载", "download", ("download_ms",)),
+    ("delivery", "结果交付", "download", ("delivery_ms",)),
 )
 
 _DEFAULT_TIMELINE_WARNING_THRESHOLD_MS = 60_000
+
+# 阶段事件是执行状态的依据，耗时指标本身不能证明执行成功。
+_STEP_START_EVENTS = {
+    "handler_submitted": "handler_queue_ms",
+    "image_getting_account": "account_wait_ms",
+    "image_egress_waiting": "egress_wait_ms",
+    "image_uploading": "upload_ms",
+    "image_bootstrapping": "bootstrap_ms",
+    "image_getting_token": "requirements_ms",
+    "image_preparing_conversation": "prepare_conversation_ms",
+    "image_starting_generation": "generation_start_ms",
+    "image_generating": "conversation_stream_ms",
+    "image_poll_waiting": "poll_wait_ms",
+    "image_poll_querying": "poll_request_ms",
+    "image_resolving": "resolve_ms",
+    "image_downloading": "download_ms",
+    "image_codex_response_start": "response_ms",
+    "image_delivering": "delivery_ms",
+}
+_STEP_DONE_EVENTS = {
+    "handler_started": ("handler_queue_ms",),
+    "image_account_lookup": ("account_wait_ms",),
+    "image_egress_ready": ("egress_wait_ms",),
+    "image_stream_resolve_start": ("conversation_stream_ms",),
+    "image_resolve_done": ("poll_wait_ms", "poll_request_ms", "resolve_ms"),
+    "image_poll_query_done": ("poll_request_ms",),
+    "image_download_done": ("download_ms",),
+    "image_codex_response_done": ("response_ms",),
+    "image_delivery_done": ("delivery_ms",),
+}
+_STEP_STATE_PRESENTATIONS = {
+    "success": ("成功", "success"),
+    "failed": ("失败", "danger"),
+    "skipped": ("已跳过", "muted"),
+    "running": ("执行中", "info"),
+    "recovered": ("异常后恢复", "warning"),
+    "unknown": ("未采集状态", "muted"),
+}
 _TIMELINE_WARNING_THRESHOLDS_MS = {
     "handler_queue_ms": 1_000,
     "stream_first_queue_ms": 1_000,
@@ -261,8 +304,86 @@ def _timeline_metric_tone(key: str, value_ms: int) -> str:
     return "warning" if value_ms >= threshold else "info"
 
 
-def _timeline_status_label(tone: str) -> str:
-    return "异常" if tone == "danger" else "慢" if tone == "warning" else "记录"
+def build_request_step_states(events: object, *, outcome: str = "") -> dict[str, Any]:
+    """复用内存事件生成步骤状态，按一次图片尝试调用，避免跨账号串联。"""
+    if not isinstance(events, (list, tuple)):
+        return {}
+    steps: dict[str, Any] = {}
+    current = ""
+
+    def complete(key: str) -> None:
+        if key in steps and steps[key]["state"] == "running":
+            steps[key]["state"] = "recovered" if steps[key].get("had_failure") else "success"
+
+    for event in events:
+        if not isinstance(event, Mapping):
+            continue
+        name = _clean(event.get("event"))
+        if key := _STEP_START_EVENTS.get(name):
+            if current != key:
+                complete(current)
+            previous = steps.get(key, {})
+            steps[key] = {**previous, "state": "running", "time": _clean(event.get("time"))}
+            current = key
+        for key in _STEP_DONE_EVENTS.get(name, ()):
+            if key in steps:
+                complete(key)
+            elif key == "handler_queue_ms" or _int(event.get(key)) > 0:
+                steps[key] = {"state": "success", "time": _clean(event.get("time"))}
+            if current == key:
+                current = ""
+
+        failure_key = {
+            "image_stream_failed": "conversation_stream_ms",
+            "image_download_failed": "download_ms",
+            "image_poll_query_failed": "poll_request_ms",
+            "image_resolve_failed": current if current in {"poll_wait_ms", "poll_request_ms", "resolve_ms"} else "resolve_ms",
+            "image_egress_fallback_retry": current,
+        }.get(name, "")
+        if name in {"image_attempt_failed", "image_local_rejected", "failed", "rate_limited"}:
+            failure_key = current if current and steps[current]["state"] == "running" else ""
+            if not failure_key:
+                failure_key = next((key for key in reversed(steps) if steps[key]["state"] == "failed"), "")
+            if not failure_key and steps:
+                failure_key = "result_validation_ms"
+        if failure_key:
+            previous = steps.get(failure_key, {})
+            code = _clean(event.get("failure_code") or event.get("error_code") or previous.get("error_code"))
+            error = _clean(event.get("raw_error") or event.get("upstream_error") or event.get("error") or previous.get("error"))
+            steps[failure_key] = {
+                **previous,
+                "state": "failed",
+                "had_failure": True,
+                "time": _clean(event.get("time")),
+                "error_code": code,
+                "status_code": _int(event.get("status_code") or previous.get("status_code")),
+                "error": error,
+            }
+            if name == "image_poll_query_failed":
+                current = failure_key
+        if name == "image_resolve_done" and _int(event.get("url_count")) > 0:
+            stream_step = steps.get("conversation_stream_ms", {})
+            if stream_step.get("state") == "failed":
+                stream_step["state"] = "recovered"
+
+    if outcome in {"success", "partial_success"}:
+        complete(current)
+        for value in steps.values():
+            if value["state"] == "failed":
+                value["state"] = "recovered"
+    elif outcome in {"failed", "rate_limited", "text_review"}:
+        for value in steps.values():
+            if value["state"] == "running":
+                value["state"] = "unknown"
+        # 只对已确认失败的步骤之后补跳过；旧日志无法定位时不猜测。
+        order = list(dict.fromkeys(_STEP_START_EVENTS.values()))
+        failed_indices = [order.index(key) for key, value in steps.items() if value["state"] == "failed" and key in order]
+        if failed_indices:
+            for key in order[max(failed_indices) + 1:]:
+                if key == "response_ms":
+                    continue
+                steps.setdefault(key, {"state": "skipped", "time": ""})
+    return _record(scrub_diagnostic_value(steps))
 
 
 def _timeline_event_time(events: object, metric_key: str) -> str:
@@ -311,7 +432,9 @@ def build_request_timeline_presentation(
     *,
     image_count: int = 0,
     request_shape: object = None,
+    step_states: object = None,
 ) -> dict[str, Any]:
+    states = _record(step_states)
     segments: list[dict[str, Any]] = []
     for segment_key, label, category, aggregate_keys in _TIMELINE_SEGMENTS:
         value_ms = _timeline_segment_value(timings, segment_key, aggregate_keys)
@@ -336,7 +459,10 @@ def build_request_timeline_presentation(
     steps_by_category: dict[str, list[dict[str, Any]]] = {}
     for key, label, category, description in _TIMELINE_STEPS:
         value_ms = _int(timings.get(key))
-        if value_ms <= 0:
+        step = _record(states.get(key))
+        if key == "stream_error_ms" and value_ms > 0 and not step:
+            step = _record(states.get("conversation_stream_ms"))
+        if value_ms <= 0 and not step:
             continue
         description_parts = [description]
         if key == "upload_ms":
@@ -346,15 +472,31 @@ def build_request_timeline_presentation(
         if key == "download_ms" and image_count > 0:
             description_parts.append(f"下载 {image_count} 张")
         tone = _timeline_metric_tone(key, value_ms)
+        state = _clean(step.get("state"))
+        if state not in _STEP_STATE_PRESENTATIONS:
+            state = "unknown"
+        status_label, status_tone = _STEP_STATE_PRESENTATIONS[state]
+        if state == "failed":
+            tone = "danger"
+        elif state == "recovered":
+            tone = "warning"
+        error_parts = [
+            _clean(step.get("error_code")),
+            f"HTTP {step['status_code']}" if _int(step.get("status_code")) else "",
+            _clean(step.get("error")),
+        ]
         steps_by_category.setdefault(category, []).append({
             "key": key,
             "label": label,
             "category": category,
             "value_ms": value_ms,
-            "value_text": format_request_duration(value_ms),
+            "value_text": format_request_duration(value_ms) if value_ms > 0 else "未执行" if state == "skipped" else "未记录耗时",
             "tone": tone,
-            "status_label": _timeline_status_label(tone),
-            "time": _timeline_event_time(events, key),
+            "state": state,
+            "status_label": status_label,
+            "status_tone": status_tone,
+            "error": " · ".join(filter(None, error_parts)),
+            "time": _clean(step.get("time")) or _timeline_event_time(events, key),
             "description": " · ".join(filter(None, description_parts)),
         })
 
@@ -492,6 +634,7 @@ def build_request_detail_core(
                 events,
                 image_count=image_count,
                 request_shape=request_shape,
+                step_states=monitor.get("step_states"),
             )
         ),
     }

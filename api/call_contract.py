@@ -188,6 +188,7 @@ class CallDetail(CallSummary):
     request_text_truncated: bool
     request_shape: dict[str, Any] = Field(default_factory=dict)
     request_meta: dict[str, Any] = Field(default_factory=dict)
+    internal_error: str
     upstream_error: str
     upstream_text: str
     image_urls: list[str] = Field(default_factory=list)

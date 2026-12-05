@@ -44,7 +44,7 @@
                 <div class="timeline-breakdown__step-head">
                   <div class="timeline-breakdown__step-label">
                     <span>{{ step.label }}</span>
-                    <StateBadge :tone="step.tone" size="xs" shape="rounded">
+                    <StateBadge :tone="step.statusTone" size="xs" shape="rounded">
                       {{ step.statusLabel }}
                     </StateBadge>
                   </div>
@@ -54,6 +54,7 @@
                   <span :style="step.barStyle" />
                 </div>
                 <p v-if="step.note" class="timeline-breakdown__step-note">{{ step.note }}</p>
+                <pre v-if="step.error" class="timeline-breakdown__step-error">{{ step.error }}</pre>
               </div>
               <strong class="timeline-breakdown__step-value">{{ step.value }}</strong>
             </div>
@@ -270,6 +271,14 @@ const emit = defineEmits<{
   font-size: 13px;
   font-weight: 650;
   color: hsl(var(--foreground));
+}
+
+.timeline-breakdown__step-error {
+  margin-top: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: hsl(var(--foreground));
+  font-size: 11px;
 }
 
 @media (max-width: 640px) {

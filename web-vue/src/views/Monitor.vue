@@ -321,31 +321,46 @@ const activeStageItems = computed(() => monitorData.value?.active_stage_items ||
 const entryQueueText = computed(() => monitorData.value?.entry_queue_text || '-')
 const diagnosticGroups = computed(() => monitorData.value?.diagnostic_groups || [])
 
+let monitorRefreshPromise: Promise<void> | null = null
+let monitorRequestController: AbortController | null = null
+
 async function loadMonitor(silent = true, source: 'auto' | 'manual' = silent ? 'auto' : 'manual') {
   const autoRequest = source === 'auto'
   if (autoRequest && (!pageRuntime.canRun.value || !autoRefresh.value)) return
   if (isLoading.value && silent) return
-  await monitorQuery.run(
-    () => monitorApi.realtime(),
-    {
-      apply: (data) => {
-        if (autoRequest && !autoRefresh.value) return
-        monitorData.value = data
-        loadError.value = ''
+  const detailTarget = monitorDetail.getRefreshTarget()
+  const controller = new AbortController()
+  monitorRequestController = controller
+  try {
+    await monitorQuery.run(
+      () => monitorApi.realtime(detailTarget?.callId || '', controller.signal),
+      {
+        apply: (data) => {
+          if (autoRequest && !autoRefresh.value) return
+          monitorData.value = data
+          monitorDetail.applySnapshot(detailTarget, data.detail)
+          loadError.value = ''
+        },
+        silentLoading: silent,
       },
-      silentLoading: silent,
-    },
-  )
+    )
+  } finally {
+    if (monitorRequestController === controller) monitorRequestController = null
+  }
 }
 
 async function refreshMonitor(
   silent = true,
   source: 'auto' | 'manual' = silent ? 'auto' : 'manual',
 ) {
-  await Promise.all([
-    loadMonitor(silent, source),
-    monitorDetail.refreshIfRunning(),
-  ])
+  if (monitorRefreshPromise) return monitorRefreshPromise
+  const pending = loadMonitor(silent, source)
+  monitorRefreshPromise = pending
+  try {
+    await pending
+  } finally {
+    if (monitorRefreshPromise === pending) monitorRefreshPromise = null
+  }
 }
 
 function startPolling() {
@@ -355,6 +370,9 @@ function startPolling() {
 function stopPolling() {
   monitorPolling.stop()
   monitorQuery.invalidate()
+  monitorRequestController?.abort()
+  monitorRequestController = null
+  monitorRefreshPromise = null
 }
 
 function activateMonitor(refresh = false) {

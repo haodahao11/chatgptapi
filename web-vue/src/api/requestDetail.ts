@@ -13,7 +13,10 @@ export type TimelineSegmentPresentation = {
 }
 
 export type TimelineStepPresentation = TimelineSegmentPresentation & {
+  state: 'success' | 'failed' | 'skipped' | 'running' | 'recovered' | 'unknown'
   status_label: string
+  status_tone: PresentationTone
+  error: string
   time: string
   description: string
 }

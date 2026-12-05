@@ -10,6 +10,8 @@ type MonitorDetailRuntimeOptions = {
   loadDetail: (callId: string) => Promise<RealtimeMonitorRecordDetail>
 }
 
+type MonitorDetailTarget = { callId: string; requestId: number }
+
 export function useMonitorDetailRuntime(options: MonitorDetailRuntimeOptions) {
   const detailOpen = ref(false)
   const detailLoading = ref(false)
@@ -17,6 +19,7 @@ export function useMonitorDetailRuntime(options: MonitorDetailRuntimeOptions) {
   const detailRecord = shallowRef<RealtimeMonitorRecordDetail | null>(null)
   const detailTargetCallId = ref('')
   let detailRequestId = 0
+  let unavailableCallId = ''
 
   async function loadDetail(callId: string, initial: boolean) {
     const normalizedCallId = callId.trim()
@@ -53,20 +56,34 @@ export function useMonitorDetailRuntime(options: MonitorDetailRuntimeOptions) {
   function openDetail(row: Pick<RealtimeMonitorRecord, 'call_id'>) {
     const callId = String(row.call_id || '').trim()
     if (!callId) return
+    if (detailOpen.value && detailTargetCallId.value === callId && (detailLoading.value || (detailRecord.value && !detailError.value))) return
+    unavailableCallId = ''
     detailOpen.value = true
     detailTargetCallId.value = callId
     void loadDetail(callId, true)
   }
 
-  async function refreshIfRunning() {
+  function getRefreshTarget(): MonitorDetailTarget | null {
     const callId = detailTargetCallId.value
-    if (!detailOpen.value || !callId || detailLoading.value) return
-    if (detailRecord.value && detailRecord.value.status !== 'running') return
-    await loadDetail(callId, false)
+    if (!detailOpen.value || !callId || detailLoading.value || unavailableCallId === callId) return null
+    if (detailRecord.value && detailRecord.value.status !== 'running') return null
+    return { callId, requestId: detailRequestId }
+  }
+
+  function applySnapshot(target: MonitorDetailTarget | null, detail: RealtimeMonitorRecordDetail | null | undefined) {
+    if (!target || !detailOpen.value || target.requestId !== detailRequestId || detailTargetCallId.value !== target.callId || detailLoading.value) return
+    if (!detail || detail.call_id !== target.callId) {
+      unavailableCallId = target.callId
+      detailError.value = '该请求已离开实时监控窗口'
+      return
+    }
+    detailRecord.value = detail
+    detailError.value = ''
   }
 
   function closeDetail() {
     detailRequestId += 1
+    unavailableCallId = ''
     detailOpen.value = false
     detailLoading.value = false
     detailError.value = ''
@@ -80,7 +97,8 @@ export function useMonitorDetailRuntime(options: MonitorDetailRuntimeOptions) {
     detailError,
     detailRecord,
     openDetail,
-    refreshIfRunning,
+    getRefreshTarget,
+    applySnapshot,
     closeDetail,
   }
 }

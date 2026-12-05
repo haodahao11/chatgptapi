@@ -185,6 +185,11 @@ _IMAGE_PROGRESS_STAGE_EVENTS = {
     "preparing_conversation": "image_preparing_conversation",
     "starting_generation": "image_starting_generation",
     "generating": "image_generating",
+    "waiting_result": "image_poll_waiting",
+    "querying_result": "image_poll_querying",
+    "query_failed": "image_poll_query_failed",
+    "query_completed": "image_poll_query_done",
+    "resolving": "image_resolving",
 }
 
 _IMAGE_PROGRESS_DURATION_KEYS = {
@@ -201,19 +206,22 @@ def _image_progress_callback_with_monitor(
         index: int,
         total: int,
         account_email_getter: Callable[[], str],
-) -> Callable[[str], None]:
+) -> Callable[..., None]:
     original_callback = request.progress_callback
     last_step = ""
     last_step_started = time.perf_counter()
 
-    def report(step: str) -> None:
+    def report(step: str, **diagnostic: Any) -> None:
         nonlocal last_step, last_step_started
         now = time.perf_counter()
         step_name = str(step or "").strip()
+        if step_name == last_step and not diagnostic:
+            return
         data: dict[str, Any] = {
             "index": index,
             "total": total,
         }
+        data.update(diagnostic)
         account_email = account_email_getter()
         if account_email:
             data["account_email"] = account_email
@@ -225,7 +233,8 @@ def _image_progress_callback_with_monitor(
             _monitor_image_stage(request, stage_event, **data)
         last_step = step_name
         last_step_started = now
-        if original_callback:
+        # 查询细分阶段只供诊断使用，避免额外更新用户任务进度和触发无效刷新。
+        if original_callback and step_name not in {"waiting_result", "querying_result", "query_failed", "query_completed", "resolving"}:
             original_callback(step_name)
 
     return report
@@ -314,6 +323,7 @@ def _download_image_bytes_with_monitor(
         path: str = "",
 ) -> list[bytes]:
     download_started = time.perf_counter()
+    _monitor_image_stage(request, "image_downloading", index=index, total=total)
     try:
         downloaded_images = backend.download_image_bytes(image_urls)
     except Exception as exc:
@@ -2224,6 +2234,11 @@ def _recover_after_image_stream_timeout(
     sediment_ids = [str(item) for item in last.get("sediment_ids") or []]
     message = str(last.get("text") or "").strip()
 
+    _monitor_image_stage(
+        request, "image_stream_failed", index=index, total=total,
+        conversation_id=conversation_id, raw_error=raw_error,
+        **image_failure(failure_code).diagnostic_fields(),
+    )
     if not conversation_id and not file_ids:
         conversation_id = _recover_image_conversation_id(
             backend,
@@ -2468,6 +2483,8 @@ def _image_result_output_from_urls(
         {"image_bytes": image_data}
         for image_data in downloaded_images
     ]
+    delivery_started = time.perf_counter()
+    _monitor_image_stage(request, "image_delivering", index=index, total=total)
     formatted = format_image_result(
         image_items,
         request.prompt,
@@ -2479,6 +2496,10 @@ def _image_result_output_from_urls(
         output_format=request.output_format,
     )
     data = formatted["data"]
+    _monitor_image_stage(
+        request, "image_delivery_done", index=index, total=total,
+        delivery_ms=_elapsed_ms(delivery_started),
+    )
     if not data:
         return None
     return ImageOutput(
@@ -2603,6 +2624,13 @@ def stream_image_outputs(
     )
     conversation_stream_ms = int((time.perf_counter() - conversation_stream_started) * 1000)
     http_timing = _backend_http_timing_data(backend)
+    if stream_failure is not None and stream_failure.code != "upstream_text_reply":
+        _monitor_image_stage(
+            request, "image_stream_failed", index=index, total=total,
+            conversation_id=conversation_id,
+            upstream_error=diagnostic_excerpt(_failure_raw_text(stream_failure), 1000),
+            **stream_failure.diagnostic_fields(),
+        )
     _monitor_image_stage(
         request,
         "image_stream_resolve_start",
@@ -2644,6 +2672,12 @@ def stream_image_outputs(
         terminal_failure = image_failure(
             "image_tool_error",
             raw_detail=argument_text,
+        )
+        _monitor_image_stage(
+            request, "image_stream_failed", index=index, total=total,
+            conversation_id=conversation_id,
+            upstream_error=diagnostic_excerpt(argument_text, 1000),
+            **terminal_failure.diagnostic_fields(),
         )
         yield ImageOutput(
             kind="message",
@@ -2820,6 +2854,7 @@ def stream_codex_image_outputs(
         total: int = 1,
 ) -> Iterator[ImageOutput]:
     codex_started = time.perf_counter()
+    _monitor_image_stage(request, "image_codex_response_start", index=index, total=total)
     events = list(backend.iter_codex_image_response_events(
         prompt=request.prompt,
         images=request.images or [],
@@ -2869,6 +2904,8 @@ def stream_codex_image_outputs(
             "No image result found in response",
             failure=image_failure("no_image_generated"),
         )
+    delivery_started = time.perf_counter()
+    _monitor_image_stage(request, "image_delivering", index=index, total=total)
     formatted = format_image_result(
         [
             {"b64_json": data, "mime_type": mime, "revised_prompt": request.prompt}
@@ -2883,6 +2920,10 @@ def stream_codex_image_outputs(
         output_format=request.output_format,
     )
     data = formatted["data"]
+    _monitor_image_stage(
+        request, "image_delivery_done", index=index, total=total,
+        delivery_ms=_elapsed_ms(delivery_started),
+    )
     if data:
         yield ImageOutput(
             kind="result",
@@ -3596,6 +3637,7 @@ def _generate_single_image(
                     if hasattr(exc, attr):
                         setattr(image_error, attr, getattr(exc, attr))
 
+            # 图片数据已完成下载与格式化后，后置清理/遥测异常不能抹掉可交付结果。
             if any(output.kind == "result" and output.data for output in outputs):
                 finalize_image_slot(True)
                 attach_attempts(image_error)

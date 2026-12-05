@@ -1,5 +1,6 @@
 import type {
   CallDetailField,
+  PresentationTone,
   TimelineCategory,
   TimelinePresentation,
   TimelineTone,
@@ -17,6 +18,8 @@ export type DetailTimelineStep = {
   value: string
   tone: DetailTone
   statusLabel: string
+  statusTone: PresentationTone
+  error: string
   barStyle: Record<string, string>
   time: string
   note: string
@@ -91,8 +94,10 @@ export function buildTimelineView(timeline: TimelinePresentation | null | undefi
       value: step.value_text,
       tone: step.tone,
       statusLabel: step.status_label,
+      statusTone: step.status_tone,
+      error: step.error,
       barStyle: {
-        width: `${Math.max(3, Math.round((step.value_ms / Math.max(maxStepMs, 1)) * 100))}%`,
+        width: step.value_ms > 0 ? `${Math.max(3, Math.round((step.value_ms / Math.max(maxStepMs, 1)) * 100))}%` : '0%',
       },
       time: step.time,
       note: step.description,

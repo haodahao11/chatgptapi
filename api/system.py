@@ -83,11 +83,11 @@ from services.proxy_management_service import (
 from services.proxy_service import proxy_settings, test_clearance, test_proxy
 from services.realtime_monitor_service import realtime_monitor_service
 from services.retention_cleanup_service import retention_cleanup_coordinator
-from services.threadpool_capacity_service import apply_threadpool_capacity
 from services.settings_management_service import (
     SettingsRevisionConflictError,
     settings_management_service,
 )
+from services.threadpool_capacity_service import apply_threadpool_capacity
 from services.update_status_service import update_status_service
 from services.update_service import UpdateInstallError, update_service
 
@@ -421,9 +421,12 @@ def create_router(app_version: str) -> APIRouter:
         response_model=RealtimeMonitorView,
         response_model_exclude_none=True,
     )
-    async def get_realtime_monitor(authorization: str | None = Header(default=None)):
+    async def get_realtime_monitor(
+        authorization: str | None = Header(default=None),
+        detail_call_id: str = Query(default="", max_length=128),
+    ):
         require_admin(authorization)
-        return build_monitor_view(realtime_monitor_service.snapshot())
+        return build_monitor_view(realtime_monitor_service.snapshot(detail_call_id=detail_call_id.strip()))
 
     @router.get(
         "/api/monitor/realtime/{call_id}",

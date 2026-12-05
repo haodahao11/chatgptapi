@@ -31,6 +31,7 @@ DIGEST_METRIC_PAIRS = (
     ("查询结果", "poll_request_ms"),
     ("结果处理", "resolve_ms"),
     ("下载", "download_ms"),
+    ("交付", "delivery_ms"),
 )
 
 SLOW_METRIC_PAIRS = (
@@ -58,6 +59,7 @@ SLOW_METRIC_PAIRS = (
     ("poll_request_ms", "查询结果"),
     ("resolve_ms", "结果处理"),
     ("download_ms", "下载"),
+    ("delivery_ms", "交付"),
     ("response_ms", "响应整理"),
 )
 
@@ -81,6 +83,7 @@ EVENT_METRIC_PAIRS = (
     ("查询结果", "poll_request_ms"),
     ("结果处理", "resolve_ms"),
     ("下载", "download_ms"),
+    ("交付", "delivery_ms"),
     ("响应整理", "response_ms"),
 )
 
@@ -98,6 +101,7 @@ LINEAR_STAGE_KEYS = (
     "poll_request_ms",
     "resolve_ms",
     "download_ms",
+    "delivery_ms",
     "response_ms",
 )
 
@@ -825,6 +829,10 @@ def build_monitor_view(snapshot: Mapping[str, Any]) -> dict[str, Any]:
             if _int(count) > 0
         ],
         "diagnostic_groups": _build_diagnostic_groups(summary, threadpool["tokens"], completed_window_text),
+        "detail": (
+            build_monitor_record_view(snapshot["detail"])
+            if isinstance(snapshot.get("detail"), Mapping) else None
+        ),
     }
 
 

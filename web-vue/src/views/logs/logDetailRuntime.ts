@@ -62,6 +62,7 @@ export function useLogDetailRuntime(options: LogDetailRuntimeOptions) {
   async function loadDetail(id: string) {
     const targetId = id.trim()
     if (!targetId) return
+    if (detailTargetId.value === targetId && (detailLoading.value || selectedLog.value?.id === targetId)) return
     const requestSequence = ++detailRequestSequence
     detailTargetId.value = targetId
     selectedDetailPreview.value = null

@@ -153,6 +153,7 @@ export type CallDetail = CallSummary & {
   request_text_truncated: boolean
   request_shape: Record<string, unknown>
   request_meta: Record<string, unknown>
+  internal_error: string
   upstream_error: string
   upstream_text: string
   image_urls: string[]
@@ -242,6 +243,7 @@ export type SystemLogRow = {
   requestTextFull: string
   requestTextTruncated: boolean
   error: string
+  internalError: string
   rawUpstreamMessage: string
   rawUpstreamError: string
   urls: string[]
@@ -349,6 +351,7 @@ export function normalizeSystemLogRow(item: CallSummary, index: number, options:
     requestTextFull: '',
     requestTextTruncated: false,
     error,
+    internalError: '',
     rawUpstreamMessage: '',
     rawUpstreamError: '',
     urls: previewImageUrl ? [previewImageUrl] : [],
@@ -414,6 +417,7 @@ export function normalizeSystemLogDetail(item: CallDetail, options: NormalizeSys
     requestText: cleanString(item.request_text),
     requestTextFull: cleanString(item.request_text_full) || cleanString(item.request_text),
     requestTextTruncated: item.request_text_truncated === true,
+    internalError: cleanString(item.internal_error),
     rawUpstreamMessage: cleanString(item.upstream_text),
     rawUpstreamError: cleanString(item.upstream_error),
     urls: sourceUrls,

@@ -92,11 +92,15 @@ export interface RealtimeMonitorResponse {
   entry_queue_text: string
   active_stage_items: MonitorStageCount[]
   diagnostic_groups: MonitorDiagnosticGroup[]
+  detail?: RealtimeMonitorRecordDetail | null
 }
 
 export const monitorApi = {
-  realtime() {
-    return apiClient.get<never, RealtimeMonitorResponse>('/api/monitor/realtime')
+  realtime(detailCallId = '', signal?: AbortSignal) {
+    return apiClient.get<never, RealtimeMonitorResponse>('/api/monitor/realtime', {
+      params: detailCallId ? { detail_call_id: detailCallId } : undefined,
+      signal,
+    })
   },
   detail(callId: string) {
     return apiClient.get<never, RealtimeMonitorRecordDetail>(

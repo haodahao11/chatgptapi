@@ -399,7 +399,7 @@ class OpenAIBackendAPI:
         self.session_id = self.fp["oai-session-id"]
         self.pow_script_sources: list[str] = []
         self.pow_data_build = ""
-        self.progress_callback: Callable[[str], None] | None = None
+        self.progress_callback: Callable[..., None] | None = None
         self._http_timings: dict[str, dict[str, Any]] = {}
         self._image_result_timing: dict[str, int] = {}
         self._closed = False
@@ -705,6 +705,7 @@ class OpenAIBackendAPI:
         sleep_for = max(0.0, float(seconds or 0))
         if sleep_for <= 0:
             return
+        self._report_progress("waiting_result")
         self._add_image_result_timing("poll_wait_ms", sleep_for * 1000)
         time.sleep(sleep_for)
 
@@ -3510,6 +3511,10 @@ class OpenAIBackendAPI:
             if source_error is not None:
                 exc = source_error
                 setattr(exc, "failure", resolved)
+                self._report_progress(
+                    "query_failed", raw_error=diagnostic_excerpt(exc, 1000),
+                    **resolved.diagnostic_fields(),
+                )
             else:
                 error_class = (
                     ImagePollTimeoutError
@@ -3538,6 +3543,7 @@ class OpenAIBackendAPI:
             task_count = 0
             task_check_ok = False
             task_query_started = time.perf_counter()
+            self._report_progress("querying_result")
             try:
                 # 任务诊断最多占剩余预算的一半，给实际结果查询保留时间。
                 tasks = self._query_backend_tasks(
@@ -3577,6 +3583,10 @@ class OpenAIBackendAPI:
                     })
             except (UpstreamHTTPError, requests.exceptions.RequestException) as exc:
                 task_probe_failure = classify_image_exception(exc)
+                self._report_progress(
+                    "query_failed", raw_error=diagnostic_excerpt(exc, 1000),
+                    **task_probe_failure.diagnostic_fields(),
+                )
                 task_probe_error = exc
                 logger.warning({
                     "event": "image_poll_task_check_failed",
@@ -3607,6 +3617,10 @@ class OpenAIBackendAPI:
                     )
             except Exception as exc:
                 # tasks 查询失败不影响正常轮询流程
+                self._report_progress(
+                    "query_failed", raw_error=diagnostic_excerpt(exc, 1000),
+                    **classify_image_exception(exc).diagnostic_fields(),
+                )
                 logger.debug({
                     "event": "image_poll_task_check_failed",
                     "conversation_id": conversation_id,
@@ -3623,6 +3637,7 @@ class OpenAIBackendAPI:
             if remaining < IMAGE_POLL_MIN_REQUEST_TIMEOUT_SECS:
                 break
             conversation_query_started = time.perf_counter()
+            self._report_progress("querying_result")
             try:
                 try:
                     conversation = self._get_conversation(
@@ -3637,6 +3652,10 @@ class OpenAIBackendAPI:
             except UpstreamHTTPError as exc:
                 failure = classify_image_exception(exc)
                 setattr(exc, "failure", failure)
+                self._report_progress(
+                    "query_failed", raw_error=diagnostic_excerpt(exc, 1000),
+                    **failure.diagnostic_fields(),
+                )
                 if failure.retryable:
                     conversation_transport_failure = failure
                     conversation_transport_error = exc
@@ -3654,6 +3673,10 @@ class OpenAIBackendAPI:
             except requests.exceptions.RequestException as exc:
                 failure = classify_image_exception(exc)
                 setattr(exc, "failure", failure)
+                self._report_progress(
+                    "query_failed", raw_error=diagnostic_excerpt(exc, 1000),
+                    **failure.diagnostic_fields(),
+                )
                 if failure.retryable:
                     conversation_transport_failure = failure
                     conversation_transport_error = exc
@@ -3670,6 +3693,7 @@ class OpenAIBackendAPI:
                 )
             conversation_transport_failure = None
             conversation_transport_error = None
+            self._report_progress("query_completed")
             last_conversation_snapshot, last_assistant_text = self._conversation_poll_snapshot(conversation)
 
             for record in self._extract_image_tool_records(conversation):
@@ -4019,6 +4043,7 @@ class OpenAIBackendAPI:
             file_ids: list[str],
             sediment_ids: list[str],
     ) -> list[str]:
+        self._report_progress("resolving")
         started = time.perf_counter()
         try:
             return self._resolve_image_urls(conversation_id, file_ids, sediment_ids)
@@ -4183,11 +4208,11 @@ class OpenAIBackendAPI:
         finally:
             response.close()
 
-    def _report_progress(self, step: str) -> None:
+    def _report_progress(self, step: str, **diagnostic: Any) -> None:
         """Report progress step to the callback if set."""
         if self.progress_callback:
             try:
-                self.progress_callback(step)
+                self.progress_callback(step, **diagnostic)
             except Exception:
                 pass
 
