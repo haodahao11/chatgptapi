@@ -193,6 +193,34 @@ class ImageStorageTargetRepository:
         finally:
             session.close()
 
+    def configuration_in_session(self, session: Any) -> list[dict[str, object]]:
+        fields = (
+            "id", "name", "enabled", "account_id", "bucket", "access_key_id",
+            "secret_access_key", "prefix", "public_base_url",
+            "signed_url_expiry_minutes", "upload_timeout_secs",
+        )
+        rows = session.scalars(select(ImageStorageTargetModel).with_for_update()).all()
+        return [{key: getattr(row, key) for key in fields} for row in rows]
+
+    def restore_in_session(self, session: Any, items: list[dict[str, object]]) -> None:
+        for payload in items:
+            row = session.get(ImageStorageTargetModel, str(payload["id"]), with_for_update=True)
+            current = self._from_model(row) if row is not None else None
+            item = self._normalize(payload, existing=current)
+            if current is not None and any(
+                getattr(current, key) != getattr(item, key)
+                for key in ("account_id", "bucket", "prefix")
+            ):
+                raise ValueError("现有 R2 目标的账户、桶或路径与备份不一致，不能覆盖以免影响历史图片")
+            now = datetime.now(timezone.utc)
+            if row is None:
+                session.add(ImageStorageTargetModel(**payload, created_at=now, updated_at=now))
+            else:
+                # 配置恢复不得覆盖用量、预留容量和健康检查结果。
+                for key, value in payload.items():
+                    setattr(row, key, value)
+                row.updated_at = now
+
     def save(self, payload: Mapping[str, object]) -> ImageStorageTarget:
         target_id = _clean(payload.get("id"))
         existing = self.get(target_id) if target_id else None

@@ -48,8 +48,6 @@ NUMERIC_SETTING_SPECS = MappingProxyType({
     "account_processing_concurrency": NumericSettingSpec(30, 1, 100),
     "image_max_account_attempts": NumericSettingSpec(4, 2),
     "image_settle_secs": NumericSettingSpec(5.0, 0.5, unit="seconds", kind="float"),
-    "backup.interval_minutes": NumericSettingSpec(360, 1, unit="minutes"),
-    "backup.rotation_keep": NumericSettingSpec(10, 0),
     "session_json_auto_import.limit": NumericSettingSpec(10, 1, 100),
     "session_json_auto_import.interval_seconds": NumericSettingSpec(300, 30, 86400, unit="seconds"),
 })

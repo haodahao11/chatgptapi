@@ -1,260 +1,107 @@
 <template>
-  <div class="space-y-4">
-    <FormSection title="R2 备份管理">
-      <div class="backup-switch-grid">
-        <div class="backup-switch-item">
-          <div class="backup-switch-control">
-            <Checkbox
-              v-model="backup.enabled"
-              :disabled="fieldReadOnly('backup.enabled')"
-            >启用定时备份</Checkbox>
-          </div>
-        </div>
-        <div class="backup-switch-item">
-          <div class="backup-switch-control">
-            <Checkbox
-              v-model="backup.encrypt"
-              :disabled="fieldReadOnly('backup.encrypt')"
-            >启用备份加密</Checkbox>
-          </div>
-        </div>
-      </div>
-
-      <div class="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-        <FormField label="Cloudflare Account ID">
-          <Input
-            v-model.trim="backup.account_id"
-            block
-            :disabled="fieldReadOnly('backup.account_id')"
-          />
-        </FormField>
-
-        <FormField label="Bucket 名称">
-          <Input
-            v-model.trim="backup.bucket"
-            block
-            :disabled="fieldReadOnly('backup.bucket')"
-          />
-        </FormField>
-      </div>
-
-      <div class="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-        <FormField label="Access Key ID">
-          <Input
-            v-model.trim="backup.access_key_id"
-            block
-            :disabled="fieldReadOnly('backup.access_key_id')"
-          />
-        </FormField>
-
-        <FormField label="Secret Access Key">
-          <Input
-            v-model="backup.secret_access_key"
-            type="password"
-            block
-            :disabled="fieldReadOnly('backup.secret_access_key')"
-            :placeholder="backup.has_secret_access_key ? '已配置，留空不修改' : '请输入 Secret Access Key'"
-          />
-        </FormField>
-      </div>
-
-      <div class="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-        <FormField label="备份前缀">
-          <Input
-            v-model.trim="backup.prefix"
-            block
-            :disabled="fieldReadOnly('backup.prefix')"
-            placeholder="backups"
-          />
-        </FormField>
-
-        <FormField label="保留份数">
-          <SettingsNumberInput :field="backupRotationKeepField" />
-        </FormField>
-      </div>
-
-      <FormField label="备份间隔（分钟）">
-        <SettingsNumberInput :field="backupIntervalMinutesField" />
-      </FormField>
-
-      <FormField label="加密口令">
-        <Input
-          v-model="backup.passphrase"
-          type="password"
-          block
-          :disabled="fieldReadOnly('backup.passphrase')"
-          :placeholder="backup.has_passphrase ? '已配置，留空不修改' : '留空'"
-        />
-      </FormField>
-
-      <div class="space-y-2">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <p class="text-xs font-medium text-foreground">备份内容</p>
-          <span class="text-xs text-muted-foreground">Application Database 始终包含</span>
-        </div>
-        <div class="settings-check-grid">
-          <div
-            v-for="item in backupIncludeOptions"
-            :key="item.value"
-            class="settings-check-item"
-          >
-            <Checkbox
-              v-model="backup.include[item.value]"
-              :disabled="fieldReadOnly(`backup.include.${item.value}`)"
-            >{{ item.label }}</Checkbox>
-          </div>
-        </div>
-      </div>
-
-      <div class="flex flex-wrap items-center gap-2">
-        <Button size="xs" variant="outline" :disabled="backupBusy === 'test'" @click="$emit('testConnection')">
-          {{ backupBusy === 'test' ? '测试中...' : '测试连接' }}
+  <FormSection title="系统设置备份" description="手动导出 JSON 文件，需要时导入恢复。">
+    <div class="space-y-4">
+      <p class="text-sm leading-6 text-muted-foreground">
+        包含系统设置的开关、参数、API 地址和密码，以及图片存储目标、CPA / Sub2API 连接、提示词源开关和分组配置。
+        账号和用户秘钥请分别在对应管理页面导入导出。
+      </p>
+      <p class="text-xs leading-5 text-amber-700 dark:text-amber-400">
+        文件包含明文 API 密码和访问凭据，请妥善保管。部署环境变量和管理员登录密钥不在此备份中。
+      </p>
+      <p class="text-xs leading-5 text-muted-foreground">
+        不包含账号、用户 Key、图片、附件、任务和日志，不执行定时打包或云端上传。
+        导入时按配置 ID 合并：相同 ID 更新，未包含的连接保留。恢复后的自动清理将按文件中的策略执行。
+      </p>
+      <p v-if="hasUnsavedSettings" class="text-xs text-amber-700 dark:text-amber-400">
+        请先保存当前修改，再导出或导入系统设置。
+      </p>
+      <p v-if="savedRefreshWarning" class="text-sm text-amber-700 dark:text-amber-400" role="alert">
+        {{ savedRefreshWarning }}
+      </p>
+      <div class="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" :disabled="disabled" @click="exportSettings">
+          {{ action === 'export' ? '导出中...' : '导出系统设置' }}
         </Button>
-        <Button size="xs" variant="outline" :disabled="backupBusy === 'run' || backupState?.running" @click="$emit('runNow')">
-          {{ backupBusy === 'run' || backupState?.running ? '备份中...' : '立即备份' }}
+        <Button size="sm" variant="outline" :disabled="disabled" @click="fileInput?.click()">
+          {{ action === 'import' ? '导入中...' : '导入系统设置' }}
         </Button>
-        <Button size="xs" variant="outline" :disabled="backupLoading" @click="$emit('loadBackups')">
-          {{ backupLoading ? '加载中...' : '刷新历史' }}
-        </Button>
+        <input ref="fileInput" type="file" accept=".json,application/json" class="hidden" @change="importSettings" />
       </div>
-
-      <div v-if="backupTestResult" class="rounded-xl border border-border bg-background px-3 py-2 text-xs">
-        <p :class="backupTestResult.ok ? 'text-emerald-600' : 'text-rose-600'">
-          {{ backupTestResult.ok ? '备份连接可用' : '备份连接不可用' }}
-          <span v-if="backupTestResult.status"> · HTTP {{ backupTestResult.status }}</span>
-        </p>
-        <p v-if="backupTestResult.error" class="mt-1 break-all text-rose-600">{{ backupTestResult.error }}</p>
-      </div>
-
-      <div class="rounded-xl border border-border bg-background px-3 py-3 text-xs">
-        <div class="grid grid-cols-2 gap-2 text-muted-foreground">
-          <span>最近状态</span>
-          <span class="text-right text-foreground">{{ backupStatusText }}</span>
-          <span>最近开始</span>
-          <span class="text-right text-foreground">{{ formatDateTime(backupState?.last_started_at) }}</span>
-          <span>最近完成</span>
-          <span class="text-right text-foreground">{{ formatDateTime(backupState?.last_finished_at) }}</span>
-          <span>最近对象</span>
-          <span class="break-all text-right font-mono text-foreground">{{ backupState?.last_object_key || '-' }}</span>
-          <span>最近错误</span>
-          <span class="break-all text-right text-rose-600">{{ backupState?.last_error || '-' }}</span>
-        </div>
-      </div>
-
-      <div v-if="backupItems.length > 0" class="space-y-2">
-        <div
-          v-for="item in visibleBackupItems"
-          :key="item.key"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2 text-xs"
-        >
-          <div class="min-w-0">
-            <p class="truncate font-medium text-foreground">{{ item.name || item.key }}</p>
-            <p class="mt-1 text-muted-foreground">{{ formatBytes(item.size_bytes ?? item.size ?? 0) }} · {{ item.last_modified || '-' }}</p>
-          </div>
-          <Button
-            size="xs"
-            variant="outline"
-            root-class="text-rose-600"
-            :disabled="backupBusy === item.key"
-            @click="$emit('deleteItem', item)"
-          >
-            删除
-          </Button>
-        </div>
-      </div>
-    </FormSection>
-  </div>
+    </div>
+  </FormSection>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
-import { Button, Checkbox, FormField, FormSection, Input } from 'nanocat-ui'
-import type { BackupItem, BackupState, BackupTestResult } from '@/api/settings'
-import type { Settings } from '@/types/api'
-import SettingsNumberInput from '@/views/settings/SettingsNumberInput.vue'
-import {
-  formatBytes,
-  formatDateTime,
-  settingsBooleanFieldOptions,
-  settingsFieldReadOnly,
-  type SettingsFields,
-} from '@/views/settings/settingsView'
-import type { NumberSettingField } from '@/views/settings/useNumberSettingField'
+import { computed, ref } from 'vue'
+import { Button, FormSection } from 'nanocat-ui'
+import { isConfigurationSavedRefreshError, settingsApi } from '@/api/settings'
+import { useConfirmDialog } from '@/composables/useConfirmDialog'
+import { useToast } from '@/composables/useToast'
+import { saveBlob } from '@/lib/downloads'
+import { errorMessage } from '@/lib/errorMessage'
+import { useSettingsStore } from '@/stores/settings'
 
-const props = defineProps<{
-  settings: Settings
-  fields: SettingsFields
-  backupIntervalMinutesField: NumberSettingField
-  backupRotationKeepField: NumberSettingField
-  backupBusy: string
-  backupLoading: boolean
-  backupState: BackupState | null
-  backupItems: BackupItem[]
-  backupTestResult: BackupTestResult | null
-  backupStatusText: string
-}>()
+const props = defineProps<{ busy: boolean; hasUnsavedSettings: boolean }>()
+const emit = defineEmits<{ restored: []; busyChange: [busy: boolean] }>()
+const fileInput = ref<HTMLInputElement | null>(null)
+const action = ref<'' | 'export' | 'import'>('')
+const settingsStore = useSettingsStore()
+const savedRefreshWarning = computed(() => settingsStore.configurationRestoreWarning)
+const disabled = computed(() => props.busy || props.hasUnsavedSettings || Boolean(action.value) || Boolean(savedRefreshWarning.value))
+const confirmDialog = useConfirmDialog()
+const toast = useToast()
 
-defineEmits<{
-  testConnection: []
-  runNow: []
-  loadBackups: []
-  deleteItem: [item: BackupItem]
-}>()
-
-const visibleBackupItems = computed(() => props.backupItems.slice(0, 5))
-const backup = computed(() => props.settings.backup as NonNullable<Settings['backup']>)
-const fieldReadOnly = (path: string) => settingsFieldReadOnly(props.fields, path)
-const backupIncludeOptions = computed(() => (
-  settingsBooleanFieldOptions(props.fields, 'backup.include.', backup.value.include)
-))
-</script>
-
-<style scoped>
-.settings-check-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr));
-  gap: 8px;
+function setAction(value: typeof action.value) {
+  action.value = value
+  emit('busyChange', Boolean(value))
 }
 
-.backup-switch-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-}
-
-@media (min-width: 768px) {
-  .backup-switch-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+async function exportSettings() {
+  if (disabled.value) return
+  setAction('export')
+  try {
+    const backup = await settingsApi.exportConfiguration()
+    const content = JSON.stringify(backup, null, 2)
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
+    saveBlob(new Blob([content], { type: 'application/json;charset=utf-8' }), 'system-settings-' + timestamp + '.json')
+    toast.success('系统设置已导出')
+  } catch (error) {
+    toast.error(errorMessage(error, '导出系统设置失败'))
+  } finally {
+    setAction('')
   }
 }
 
-.backup-switch-item,
-.settings-check-item {
-  min-height: 38px;
-  border: 1px solid hsl(var(--border));
-  border-radius: 14px;
-  background: hsl(var(--background) / 0.72);
-  transition:
-    border-color 0.16s ease,
-    background-color 0.16s ease;
+async function importSettings(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || disabled.value) return
+  if (!file.size || file.size > 2 * 1024 * 1024) {
+    toast.error('请选择非空且不超过 2 MB 的系统设置 JSON 文件')
+    return
+  }
+  setAction('import')
+  try {
+    const confirmed = await confirmDialog.ask({
+      title: '恢复系统设置',
+      message: '将合并并应用文件中的配置和密码，相同 ID 的配置会更新；不会导入或删除账号、用户 Key、图片和日志。是否继续？',
+      confirmText: '导入并恢复',
+      cancelText: '取消',
+    })
+    if (!confirmed) return
+    const result = await settingsStore.restoreConfiguration(await file.text())
+    emit('restored')
+    toast.success(result.restart_required ? '系统设置已恢复，部分配置需重启后生效' : '系统设置已恢复')
+  } catch (error) {
+    if (isConfigurationSavedRefreshError(error)) {
+      emit('restored')
+      toast.warning(savedRefreshWarning.value, '配置已保存', 10000)
+      return
+    }
+    toast.error(errorMessage(error, '导入系统设置失败'))
+  } finally {
+    setAction('')
+  }
 }
-
-.backup-switch-item:hover,
-.settings-check-item:hover {
-  border-color: hsl(var(--foreground) / 0.18);
-  background: hsl(var(--muted) / 0.24);
-}
-
-.backup-switch-control {
-  display: flex;
-  min-height: 36px;
-  align-items: center;
-  padding: 0 10px;
-}
-
-.settings-check-item {
-  display: flex;
-  align-items: center;
-  padding: 0 10px;
-}
-</style>
+</script>

@@ -270,6 +270,10 @@ class ImageTaskService:
         )
         self._lock = threading.RLock()
         self._tasks: dict[str, dict[str, Any]] = {}
+        self._tasks_dirty = False
+        self._durable_tasks_dirty = False
+        self._next_cleanup_ts = 0.0
+        self._cleanup_retention_hours = 0
         self._pending_submissions: dict[str, threading.Event] = {}
         self._executing_task_keys: set[str] = set()
         self._shutdown_lock = threading.Lock()
@@ -285,7 +289,8 @@ class ImageTaskService:
         try:
             with self._lock:
                 self._tasks = self._load_locked()
-                changed = self._loaded_private_task_details or self._recover_unfinished_locked()
+                recovered = self._recover_unfinished_locked()
+                changed = self._loaded_private_task_details or recovered
                 changed = self._cleanup_locked() or changed
                 if changed:
                     self._save_locked()
@@ -525,6 +530,7 @@ class ImageTaskService:
                 "image",
                 _image_count(payload.get("n")),
                 reservation_id=quota_reservation_id,
+                queued=True,
             )
             queued_payload = self._prepare_queued_payload(mode, payload)
             task = {
@@ -562,6 +568,7 @@ class ImageTaskService:
                 submitted_wall,
                 submitted_perf,
                 quota_reservation_id,
+                identity=identity,
             )
             with self._lock:
                 return image_task_row(self._tasks.get(key, task))
@@ -636,34 +643,53 @@ class ImageTaskService:
         previous_task: dict[str, Any] | None,
         callback: Callable[..., None],
         *args: Any,
+        identity: dict[str, object],
     ) -> None:
+        from services.auth_service import auth_service
+
+        concurrency_token = auth_service.acquire_concurrency(identity)
+        if concurrency_token is None:
+            raise auth_service.AccessDenied("concurrency_exceeded", "并发限制，请等待~")
+
         def run_when_ready() -> None:
-            self._run_callback_safely(key, queued_payload, callback, *args)
+            try:
+                self._run_callback_safely(key, queued_payload, callback, *args)
+            finally:
+                auth_service.release_concurrency(concurrency_token)
 
         def cancel_before_start(_: BaseException) -> None:
-            self._mark_task_interrupted_safely(key)
-            self._cleanup_queued_payload(queued_payload)
-
-        with self._lock:
-            self._tasks[key] = task
             try:
-                self._save_locked()
-            except Exception:
+                self._mark_task_interrupted_safely(key)
+                self._cleanup_queued_payload(queued_payload)
+            finally:
+                auth_service.release_concurrency(concurrency_token)
+
+        committed = False
+        try:
+            with self._lock:
+                self._tasks[key] = task
+                try:
+                    self._save_locked()
+                except Exception:
+                    if previous_task is None:
+                        self._tasks.pop(key, None)
+                    else:
+                        self._tasks[key] = previous_task
+                    raise
+
+                if reservation.commit(run_when_ready, on_cancel=cancel_before_start):
+                    committed = True
+                    return
+
                 if previous_task is None:
                     self._tasks.pop(key, None)
                 else:
                     self._tasks[key] = previous_task
-                raise
-
-            if reservation.commit(run_when_ready, on_cancel=cancel_before_start):
-                return
-
-            if previous_task is None:
-                self._tasks.pop(key, None)
-            else:
-                self._tasks[key] = previous_task
-            self._save_locked()
-            raise ImageTaskQueueFullError()
+                self._save_locked()
+                raise ImageTaskQueueFullError()
+        finally:
+            if not committed:
+                auth_service.release_concurrency(concurrency_token)
 
     def _run_callback_safely(
         self,
@@ -829,7 +855,7 @@ class ImageTaskService:
             updates: dict[str, Any] = {"progress": step}
             if step == "image_stream_resolve_start":
                 updates["started_ts"] = time.time()
-            self._update_task(key, persist=False, **updates)
+            self._update_task(key, **updates)
 
         def image_result_callback(data: list[dict[str, Any]]) -> None:
             partial_data = [dict(item) for item in data if isinstance(item, dict)]
@@ -1030,17 +1056,32 @@ class ImageTaskService:
             task = self._tasks.get(key)
             if task is None:
                 return
+            changed = False
+            durable_changed = False
             for field, value in updates.items():
-                if field == "quota_reservation_id" and not value:
-                    task.pop(field, None)
+                if (
+                    (field == "quota_reservation_id" and not value)
+                    or (field in TASK_DETAIL_KEYS and value in (None, ""))
+                ):
+                    if field in task:
+                        task.pop(field)
+                        changed = True
+                        durable_changed = True
                     continue
-                if field in TASK_DETAIL_KEYS and value in (None, ""):
-                    task.pop(field, None)
-                    continue
-                task[field] = value
-            task["updated_at"] = _now_iso()
-            task["updated_ts"] = time.time()
-            if persist:
+                if field not in task or task[field] != value:
+                    task[field] = value
+                    changed = True
+                    # 进度文案及其展示时间只在内存合并；其余状态都是恢复证据。
+                    durable_changed = durable_changed or field not in {"progress", "started_ts"}
+            if changed:
+                task["updated_at"] = _now_iso()
+                task["updated_ts"] = time.time()
+                self._tasks_dirty = True
+                if task.get("status") in TERMINAL_STATUSES:
+                    self._next_cleanup_ts = 0.0
+            # 相同图片结果回调不重复写整份文件；未落盘的进度仍随下次保存合并。
+            self._durable_tasks_dirty = self._durable_tasks_dirty or durable_changed
+            if persist and self._durable_tasks_dirty:
                 self._save_locked()
 
     def _load_locked(self) -> dict[str, dict[str, Any]]:
@@ -1117,8 +1158,13 @@ class ImageTaskService:
         return tasks
 
     def _save_locked(self) -> None:
+        self._tasks_dirty = True
+        self._durable_tasks_dirty = True
+        self._next_cleanup_ts = 0.0
         items = sorted(self._tasks.values(), key=lambda item: str(item.get("updated_at") or ""), reverse=True)
         write_json_file(self.path, {"tasks": items})
+        self._tasks_dirty = False
+        self._durable_tasks_dirty = False
 
     def _recover_unfinished_locked(self) -> bool:
         changed = False
@@ -1126,17 +1172,16 @@ class ImageTaskService:
             quota_reservation_id = _clean(task.get("quota_reservation_id"))
             if quota_reservation_id:
                 try:
-                    if task.get("status") == TASK_STATUS_SUCCESS:
-                        data = task.get("data")
-                        resolved = auth_service.settle_quota_reservation(
-                            _clean(task.get("owner_id")),
-                            quota_reservation_id,
-                            len(data) if isinstance(data, list) else 0,
-                        )
-                    else:
-                        resolved = auth_service.release_quota_reservation(
-                            _clean(task.get("owner_id")), quota_reservation_id
-                        )
+                    data = task.get("data")
+                    success = task.get("status") == TASK_STATUS_SUCCESS
+                    known_units = (
+                        len(data) if success and isinstance(data, list)
+                        else 0 if task.get("status") == TASK_STATUS_QUEUED else None
+                    )
+                    resolved = auth_service.quota_recovery.recover_task(
+                        _clean(task.get("owner_id")), quota_reservation_id, known_units,
+                        confirmed_result=success,
+                    )
                 except Exception as exc:
                     logger.warning({
                         "event": "image_task_quota_recovery_failed",
@@ -1173,14 +1218,27 @@ class ImageTaskService:
             retention_hours = max(1, int(self.retention_hours_getter()))
         except Exception:
             retention_hours = 24
-        cutoff = time.time() - retention_hours * 3600
-        removed_keys = [
-            key
-            for key, task in self._tasks.items()
-            if task.get("status") in TERMINAL_STATUSES and _timestamp(task.get("updated_at")) < cutoff
-        ]
+        now = time.time()
+        if retention_hours == self._cleanup_retention_hours and now <= self._next_cleanup_ts:
+            return False
+        self._cleanup_retention_hours = retention_hours
+        self._next_cleanup_ts = float("inf")
+        removed_keys = []
+        for key, task in self._tasks.items():
+            if task.get("status") not in TERMINAL_STATUSES:
+                continue
+            # 待结算任务是恢复证据，不能仅因保留时间已到而删除。
+            if task.get("quota_reservation_id"):
+                continue
+            expires_at = _timestamp(task.get("updated_at")) + retention_hours * 3600
+            if expires_at < now:
+                removed_keys.append(key)
+            else:
+                self._next_cleanup_ts = min(self._next_cleanup_ts, expires_at)
         for key in removed_keys:
             self._tasks.pop(key, None)
+        if removed_keys:
+            self._tasks_dirty = True
         return bool(removed_keys)
 
     def resume_poll(
@@ -1229,6 +1287,7 @@ class ImageTaskService:
                         "image",
                         _image_count(task.get("n")),
                         reservation_id=quota_reservation_id,
+                        queued=True,
                     )
             except Exception:
                 reservation.rollback()
@@ -1263,6 +1322,7 @@ class ImageTaskService:
                     submitted_wall,
                     submitted_perf,
                     quota_reservation_id,
+                    identity=identity,
                 )
             except Exception:
                 if quota_reservation is not None:
@@ -1457,7 +1517,7 @@ class ImageTaskService:
                 for key in tuple(self._tasks):
                     if self._mark_task_interrupted_locked(key):
                         self._batched_task_cancellations_dirty = True
-                if self._batched_task_cancellations_dirty:
+                if self._batched_task_cancellations_dirty or self._tasks_dirty:
                     try:
                         self._save_locked()
                     except Exception as exc:

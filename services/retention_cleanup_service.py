@@ -23,6 +23,7 @@ from utils.timezone import beijing_from_timestamp
 
 RETENTION_DOMAINS = ("logs", "images")
 RETENTION_STOP_POLL_SECS = 0.25
+RETENTION_SCHEDULE_POLL_SECS = 5.0
 RETENTION_STARTUP_DEDUPE_SECS = 60
 RETENTION_ERROR_BACKOFF_INITIAL_SECS = 0.25
 RETENTION_ERROR_BACKOFF_MAX_SECS = 5.0
@@ -123,14 +124,17 @@ class RetentionCleanupCoordinator:
         }
 
     @contextmanager
-    def _shared_state(self) -> Iterator[dict[str, Any]]:
+    def _shared_state(self, *, readonly: bool = False) -> Iterator[dict[str, Any]]:
         if self._repository is None:
             with self._state_lock:
                 yield self._schedule_state
             return
         with self._state_lock:
-            with self._repository.edit() as state:
-                yield state
+            if readonly:
+                yield self._repository.load()
+            else:
+                with self._repository.edit() as state:
+                    yield state
 
     @contextmanager
     def _run_owner(self) -> Iterator[None]:
@@ -160,7 +164,7 @@ class RetentionCleanupCoordinator:
 
     def _shared_schedule_epochs(self, *, initialize: bool) -> dict[str, float]:
         intervals = {domain: self._interval_seconds(domain) for domain in RETENTION_DOMAINS} if initialize else {}
-        with self._shared_state() as state:
+        with self._shared_state(readonly=not initialize) as state:
             epochs = dict(state.get("next_run_epochs") or {})
             if initialize:
                 now = time.time()
@@ -171,7 +175,7 @@ class RetentionCleanupCoordinator:
             return epochs
 
     def _wake_revisions(self) -> dict[str, int]:
-        with self._shared_state() as state:
+        with self._shared_state(readonly=True) as state:
             revisions = state.get("wake_revisions") or {}
             return {domain: int(revisions.get(domain) or 0) for domain in RETENTION_DOMAINS}
 
@@ -233,7 +237,7 @@ class RetentionCleanupCoordinator:
 
     def runtime_status(self) -> dict[str, Any]:
         if self._repository is not None:
-            with self._shared_state() as state:
+            with self._shared_state(readonly=True) as state:
                 status = self._empty_status()
                 for field in ("running", "last_started_at", "last_finished_at", "next_run_at"):
                     if field in state:
@@ -414,7 +418,7 @@ class RetentionCleanupCoordinator:
         with self._run_owner():
             now = time.time()
             if self._repository is not None:
-                with self._shared_state() as state:
+                with self._shared_state(readonly=True) as state:
                     try:
                         last_startup = float(state.get("last_startup_epoch") or 0)
                     except (TypeError, ValueError):
@@ -430,17 +434,25 @@ class RetentionCleanupCoordinator:
             return result
 
     def _wait_for_cleanup(self, stop_event: threading.Event, deadline: float) -> bool:
+        next_schedule_check = 0.0
+        shared_epoch = None
         while not stop_event.is_set():
             if self._wake_event.is_set():
                 self._wake_event.clear()
                 return not stop_event.is_set()
+            # 停止检测保持灵敏，跨进程计划读取单独限频，避免空闲时反复访问数据库。
+            if time.monotonic() >= next_schedule_check:
+                shared_epoch = min(self._shared_schedule_epochs(initialize=False).values(), default=None)
+                next_schedule_check = time.monotonic() + RETENTION_SCHEDULE_POLL_SECS
             remaining = deadline - time.monotonic()
-            shared_epoch = min(self._shared_schedule_epochs(initialize=False).values(), default=None)
             if shared_epoch is not None:
                 remaining = min(remaining, shared_epoch - time.time())
             if remaining <= 0:
                 return True
-            if stop_event.wait(min(remaining, RETENTION_STOP_POLL_SECS)):
+            if stop_event.wait(min(
+                remaining, RETENTION_STOP_POLL_SECS,
+                max(0.0, next_schedule_check - time.monotonic()),
+            )):
                 return False
         return False
 

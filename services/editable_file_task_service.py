@@ -15,6 +15,8 @@ from services.account_service import (
     account_service,
 )
 from services.config import DATA_DIR
+from services.auth_service import auth_service
+from services.bounded_task_runner import BoundedTaskRunner, env_int
 from services.content_filter import request_text
 from services.log_service import LOG_TYPE_CALL, log_service
 from services.openai_backend_api import EDITABLE_FILE_MODEL, OpenAIBackendAPI
@@ -125,24 +127,22 @@ def _file_url(path: Path, base_url: str) -> str:
 
 
 def _editable_access_token() -> str:
-    attempted_tokens: set[str] = set()
-    while True:
-        accounts = [
-            item for item in account_service.list_accounts()
-            if (token := _clean(item.get("access_token")))
-               and token not in attempted_tokens
-               and account_service._is_account_selectable(item, allow_limited=True)
-               and account_service._account_matches_any_plan_type(item, EDITABLE_FILE_PLAN_TYPES)
-        ]
-        if not accounts:
-            raise RuntimeError("no available plus/team/pro account")
-        accounts.sort(key=lambda item: _clean(item.get("last_used_at")))
-        token = _clean(accounts[0].get("access_token"))
-        attempted_tokens.add(token)
+    # 同一次选择只读取、筛选和排序一次；满槽账号直接尝试后续候选。
+    accounts = [
+        item for item in account_service.list_accounts()
+        if _clean(item.get("access_token"))
+        and account_service._is_account_selectable(item, allow_limited=True)
+        and account_service._account_matches_any_plan_type(item, EDITABLE_FILE_PLAN_TYPES)
+    ]
+    accounts.sort(key=lambda item: _clean(item.get("last_used_at")))
+    for account in accounts:
         try:
-            return account_service.ensure_access_token(token, event="editable_file_task")
+            active_token = account_service.try_acquire_account(_clean(account.get("access_token")))
+            if active_token:
+                return active_token
         except (TerminalRefreshTokenError, RefreshCredentialsChangedError):
             continue
+    raise RuntimeError("没有可用且有空闲并发槽的 Plus/Team/Pro 账号")
 
 
 def _public_task(task: dict[str, Any]) -> dict[str, Any]:
@@ -190,17 +190,27 @@ class EditableFileTaskCleanupError(RuntimeError):
     pass
 
 
+class EditableFileTaskQueueFullError(RuntimeError):
+    pass
+
+
 class EditableFileTaskService:
     def __init__(
         self,
         *,
         repository: EditableFileTaskRepository | None = None,
         database_url: str | None = None,
+        task_runner: BoundedTaskRunner | None = None,
     ) -> None:
         if repository is not None and database_url is not None:
             raise ValueError("provide repository or database_url, not both")
         self._lock = threading.RLock()
         self._repository = repository or EditableFileTaskRepository(database_url)
+        self.task_runner = task_runner or BoundedTaskRunner(
+            name="editable-file-task",
+            max_workers=env_int("CHATGPT2API_EDITABLE_FILE_TASK_WORKERS", 2),
+            queue_size=env_int("CHATGPT2API_EDITABLE_FILE_TASK_QUEUE_SIZE", 8),
+        )
         with self._lock:
             self._recover_pending_deletions_locked()
             self._recover_unfinished_locked()
@@ -265,23 +275,80 @@ class EditableFileTaskService:
         key = _task_key(owner, task_id)
         now = _now_iso()
         with self._lock:
-            ts = time.time()
-            task, created = self._repository.create({
-                "id": task_id,
-                "storage_id": f"{EDITABLE_FILE_STORAGE_PREFIX}{new_uuid()}",
-                "owner_id": owner,
-                "status": TASK_STATUS_QUEUED,
-                "kind": kind,
-                "model": EDITABLE_FILE_MODEL,
-                "created_at": now,
-                "updated_at": now,
-                "created_ts": ts,
-                "updated_ts": ts,
-            })
-            if not created:
-                return _public_task(task)
-        threading.Thread(target=self._run_task, args=(key, kind, prompt, base64_images, dict(identity), base_url), name=f"{kind}-file-task-{task_id[:16]}", daemon=True).start()
-        return _public_task(task)
+            existing = self._repository.get(owner, task_id)
+            if existing is not None:
+                return _public_task(existing)
+        auth_service.check_access(identity, "chat")
+        reservation = self.task_runner.reserve()
+        if reservation is None:
+            with self._lock:
+                existing = self._repository.get(owner, task_id)
+                if existing is not None:
+                    return _public_task(existing)
+            raise EditableFileTaskQueueFullError("文件任务队列已满，请稍后重试")
+        concurrency_token = ""
+        committed = False
+        created = False
+
+        def execute() -> None:
+            try:
+                self._run_task(key, kind, prompt, base64_images, dict(identity), base_url)
+            finally:
+                auth_service.release_concurrency(concurrency_token)
+
+        def cancel_before_start(_: BaseException) -> None:
+            try:
+                self._update_task(
+                    key, status=TASK_STATUS_ERROR, error="服务停止，排队文件任务已取消",
+                    ended_ts=time.time(),
+                )
+            finally:
+                auth_service.release_concurrency(concurrency_token)
+
+        try:
+            acquired = auth_service.acquire_concurrency(identity)
+            if acquired is None:
+                with self._lock:
+                    existing = self._repository.get(owner, task_id)
+                    if existing is not None:
+                        return _public_task(existing)
+                raise auth_service.AccessDenied("concurrency_exceeded", "并发限制，请等待~")
+            concurrency_token = acquired
+            with self._lock:
+                ts = time.time()
+                task, created = self._repository.create({
+                    "id": task_id,
+                    "storage_id": f"{EDITABLE_FILE_STORAGE_PREFIX}{new_uuid()}",
+                    "owner_id": owner,
+                    "status": TASK_STATUS_QUEUED,
+                    "kind": kind,
+                    "model": EDITABLE_FILE_MODEL,
+                    "created_at": now,
+                    "updated_at": now,
+                    "created_ts": ts,
+                    "updated_ts": ts,
+                })
+                if not created:
+                    return _public_task(task)
+                if not reservation.commit(execute, on_cancel=cancel_before_start):
+                    raise EditableFileTaskQueueFullError("服务停止接收文件任务，请稍后重试")
+                committed = True
+            return _public_task(task)
+        finally:
+            reservation.rollback()
+            if not committed:
+                try:
+                    if created:
+                        with self._lock:
+                            self._repository.delete(owner, task_id)
+                finally:
+                    auth_service.release_concurrency(concurrency_token)
+
+    def start(self) -> None:
+        self.task_runner.start()
+
+    def shutdown_cancel_pending_and_wait(self) -> None:
+        self.task_runner.shutdown_cancel_pending_and_wait()
 
     def _run_task(self, key: str, kind: str, prompt: str, base64_images: list[str], identity: dict[str, object], base_url: str) -> None:
         started = time.time()
@@ -290,8 +357,11 @@ class EditableFileTaskService:
         staging_dir: Path | None = None
         published_dir: Path | None = None
         success_recorded = False
-        self._update_task(key, status=TASK_STATUS_RUNNING, error="", started_ts=started)
         try:
+            self._update_task(key, status=TASK_STATUS_RUNNING, error="", started_ts=started)
+            auth_service.check_access(identity, "chat")
+            if not auth_service._identity_is_admin(identity):
+                auth_service.quota_recovery.assert_active()
             if kind == "psd" and not base64_images:
                 raise ValueError("base64_images is empty")
             token = _editable_access_token()
@@ -334,6 +404,8 @@ class EditableFileTaskService:
                 error = f"{error}; generated files could not be removed"
             self._update_task(key, status=TASK_STATUS_ERROR, error=error, account_email=account_email, ended_ts=time.time())
             self._log_call(identity, kind, started, request_text(prompt), status="failed", error=error, account_email=account_email)
+        finally:
+            account_service.release_text_account(token)
 
     def public_file_path(self, relative_path: str) -> Path:
         value = str(relative_path or "")

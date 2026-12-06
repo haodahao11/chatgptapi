@@ -5,9 +5,11 @@ from typing import Any, AsyncIterator, BinaryIO
 from anyio import CancelScope
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from fastapi.responses import Response, StreamingResponse
+from pydantic import BaseModel, Field, ValidationError
 from starlette.types import Receive, Scope, Send
+from sqlalchemy.exc import SQLAlchemyError
+from utils.log import logger
 
 from api.call_contract import CallDetail, CallLogStatus, CallSummaryPage
 from api.dashboard_contract import DashboardResponseView
@@ -50,8 +52,10 @@ from contracts.updates import UpdateStatusView, UpdateTaskView
 from api.support import require_admin, require_identity, resolve_image_base_url
 from services.account_service import account_service
 from services.auth_view import build_auth_view
-from services.backup_service import BackupError, backup_service
 from services.config import config
+from services.configuration_backup_service import (
+    MAX_CONFIGURATION_BACKUP_BYTES, ConfigurationRestoreRefreshError, configuration_backup_service,
+)
 from services.gallery_view import (
     gallery_cleanup_result,
     gallery_cleanup_target_result,
@@ -144,10 +148,6 @@ class ImageTagsRequest(BaseModel):
 
 class LogDeleteRequest(BaseModel):
     ids: list[str] = []
-class BackupDeleteRequest(BaseModel):
-    key: str = ""
-
-
 class RetentionCleanupRequest(BaseModel):
     log_retention_hours: int | None = None
     image_retention_hours: int | None = None
@@ -257,6 +257,61 @@ def create_router(app_version: str) -> APIRouter:
     async def get_settings(authorization: str | None = Header(default=None)):
         require_admin(authorization)
         return await run_in_threadpool(settings_management_service.view)
+
+    @router.get("/api/settings/backup/export")
+    async def export_configuration(authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        try:
+            payload = await run_in_threadpool(configuration_backup_service.export)
+        except SQLAlchemyError:
+            raise HTTPException(status_code=503, detail={"error": "无法读取配置备份，请检查数据库连接"}) from None
+        except (ValueError, ValidationError):
+            raise HTTPException(status_code=400, detail={"error": "配置格式无效或备份超过 2 MB，请检查配置后重试"}) from None
+        return Response(payload, media_type="application/json", headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": 'attachment; filename="system-settings.json"',
+        })
+
+    @router.post("/api/settings/backup/import", response_model=SettingsMutationResult)
+    async def import_configuration(request: Request, response: Response, authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        response.headers["Cache-Control"] = "no-store"
+        payload = bytearray()
+        async for chunk in request.stream():
+            if len(payload) + len(chunk) > MAX_CONFIGURATION_BACKUP_BYTES:
+                raise HTTPException(status_code=413, detail={"error": "系统设置备份不能超过 2 MB"})
+            payload.extend(chunk)
+        try:
+            # 写入与运行参数应用组成同一操作；客户端断开后也完成通知。
+            with CancelScope(shield=True):
+                result = await run_in_threadpool(configuration_backup_service.restore, bytes(payload))
+                try:
+                    apply_threadpool_capacity(result.settings.thread_tokens)
+                    _notify_retention_cleanup_if_changed(result.changed_fields)
+                except Exception as exc:
+                    raise ConfigurationRestoreRefreshError("runtime_apply") from exc
+            return result
+        except ConfigurationRestoreRefreshError as exc:
+            # 不记录原异常文本或数据库参数，避免备份内的密码进入日志。
+            logger.error({
+                "event": "configuration_saved_runtime_refresh_failed", "stage": exc.stage,
+                "error_type": type(exc.__cause__).__name__,
+            })
+            raise HTTPException(status_code=503, detail={
+                "code": "configuration_saved_runtime_refresh_failed",
+                "saved": True, "runtime_applied": False, "stage": exc.stage, "error": str(exc),
+            }) from None
+        except SQLAlchemyError:
+            raise HTTPException(status_code=503, detail={
+                "code": "configuration_restore_storage_failed",
+                "error": "配置恢复写入未获确认，请检查数据库连接及权限，并刷新设置核对保存状态",
+            }) from None
+        except ValidationError as exc:
+            errors = exc.errors(include_input=False, include_context=False, include_url=False)
+            location = ".".join(str(part) for part in errors[0]["loc"]) if errors else "configuration"
+            raise HTTPException(status_code=400, detail={"error": f"备份格式或字段无效：{location}"}) from None
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail={"error": "配置恢复校验失败：请检查存储目标、代理引用及是否存在进行中的账号导入任务；未写入配置"}) from None
 
     @router.get("/api/third-party-apps", response_model=PublicThirdPartyAppsView)
     async def get_third_party_apps(authorization: str | None = Header(default=None)):
@@ -581,14 +636,6 @@ def create_router(app_version: str) -> APIRouter:
             app_version=app_version,
         )
 
-    @router.post("/api/backup/test")
-    async def test_backup_connection(authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        try:
-            return {"result": await run_in_threadpool(backup_service.test_connection)}
-        except BackupError as exc:
-            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
-
     @router.post("/api/image-storage/test")
     async def test_image_storage_endpoint(authorization: str | None = Header(default=None)):
         require_admin(authorization)
@@ -678,34 +725,6 @@ def create_router(app_version: str) -> APIRouter:
         except ImageStorageError as exc:
             raise HTTPException(status_code=404, detail={"error": str(exc)}) from exc
         return {"result": {**result, "target_id": target_id}}
-
-    @router.get("/api/backups")
-    async def get_backups(authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        try:
-            return {
-                "items": await run_in_threadpool(backup_service.list_backups),
-                "state": backup_service.get_status(),
-            }
-        except BackupError as exc:
-            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
-
-    @router.post("/api/backups/run")
-    async def run_backup_endpoint(authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        try:
-            return {"result": await run_in_threadpool(backup_service.run_backup)}
-        except BackupError as exc:
-            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
-
-    @router.post("/api/backups/delete")
-    async def delete_backup_endpoint(body: BackupDeleteRequest, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        try:
-            await run_in_threadpool(backup_service.delete_backup, body.key)
-            return {"ok": True}
-        except BackupError as exc:
-            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
 
     @router.post("/api/images/tags")
     async def update_image_tags(body: ImageTagsRequest, authorization: str | None = Header(default=None)):

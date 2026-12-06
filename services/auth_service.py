@@ -5,12 +5,14 @@ import hmac
 import logging
 import secrets
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from threading import Lock
 from time import monotonic
 from typing import Literal
 
 from services.config import config
+from services.key_quota_recovery import UserKeyRecovery, recovery_metadata
+from services.quota_settlement_retry import quota_settlement_retry
 from services.key_cipher import decrypt_key, encrypt_key
 from services.storage.base import (
     StorageBackend,
@@ -23,7 +25,6 @@ AuthRole = Literal["admin", "user"]
 _CAS_ATTEMPTS = 4
 _AUTH_SNAPSHOT_REFRESH_INTERVAL_SECONDS = 5.0
 _AUTH_SNAPSHOT_MAX_STALE_SECONDS = 30.0
-_QUOTA_RESERVATION_TTL = timedelta(hours=24)
 _MAX_QUOTA_RESOLUTION_RECEIPTS = 2048
 logger = logging.getLogger(__name__)
 
@@ -54,9 +55,9 @@ class QuotaReservation:
         self._key_id = key_id
         self._kind = kind
         self.reservation_id = reservation_id
-        self._units = units
         self._lock = Lock()
         self._resolved = bypass or completed
+        self._actual_units: int | None = None
         self._last_renewed_at = monotonic()
 
     def settle(self, actual_units: int) -> bool:
@@ -64,12 +65,15 @@ class QuotaReservation:
         with self._lock:
             if self._resolved:
                 return True
+            # 一旦开始结算，后续清理只能补偿同一结果，不能误退成功用量。
+            if self._actual_units is None:
+                self._actual_units = actual
             try:
                 resolved = self._service._resolve_quota_reservation(
-                    self._key_id, self.reservation_id, self._kind, actual
+                    self._key_id, self.reservation_id, self._kind, self._actual_units
                 )
             except Exception:
-                logger.exception("用户密钥额度预占结算失败")
+                logger.error("用户密钥额度预占结算失败，已尝试安排补偿")
                 return False
             self._resolved = resolved
             return resolved
@@ -78,14 +82,9 @@ class QuotaReservation:
         with self._lock:
             if self._resolved or monotonic() - self._last_renewed_at < 60:
                 return
-            try:
-                self._service._renew_quota_reservation(
-                    self._key_id, self.reservation_id, self._kind, self._units
-                )
-            except Exception:
-                logger.exception("用户密钥额度预占续期失败")
-                return
+            # 实例心跳统一维护租约，进度事件不再逐请求写入数据库。
             self._last_renewed_at = monotonic()
+            self._service.quota_recovery.assert_active()
 
     def release(self) -> bool:
         return self.settle(0)
@@ -97,8 +96,14 @@ class AuthService:
         self._lock = Lock()
         self._snapshot_refresh_lock = Lock()
         self._items: list[dict[str, object]] = []
+        self._id_index: dict[str, int] = {}
+        self._hash_index: dict[str, int] = {}
         self._revision: str | None = None
         self._concurrency_repository = UserKeyConcurrencyRepository(getattr(self.storage, "database_url", None))
+        self.quota_recovery = UserKeyRecovery(
+            self.storage, self._concurrency_repository, "_quota_reservations",
+            self._resolve_quota_reservation,
+        )
         self._last_snapshot_refresh_attempt_at = 0.0
         self._last_snapshot_refresh_success_at = 0.0
         self._reload_locked(suppress_errors=True)
@@ -139,6 +144,7 @@ class AuthService:
                 "kind": kind,
                 "units": units,
                 "created_at": created_at,
+                **recovery_metadata(raw_reservation),
             }
         return reservations
 
@@ -228,7 +234,7 @@ class AuthService:
             if suppress_errors:
                 return False
             raise
-        self._items = items
+        self._replace_cached_items_locked(items)
         self._revision = revision
         refreshed_at = monotonic()
         self._last_snapshot_refresh_attempt_at = refreshed_at
@@ -269,29 +275,30 @@ class AuthService:
             with self._lock:
                 if self._revision != expected_local_revision:
                     return self._snapshot_is_usable()
-                self._items = items
+                self._replace_cached_items_locked(items)
                 self._revision = revision
                 self._last_snapshot_refresh_success_at = monotonic()
                 return True
         finally:
             self._snapshot_refresh_lock.release()
 
-    def _set_cached_item_locked(self, item: dict[str, object], revision: str) -> None:
-        item_id = self._clean(item.get("id"))
-        self._items = [
-            current
-            for current in self._items
-            if self._clean(current.get("id")) != item_id
-        ]
-        self._items.append(item)
-        self._revision = revision
+    def _replace_cached_items_locked(self, items: list[dict[str, object]]) -> None:
+        self._items = items
+        self._id_index = {self._clean(item.get("id")): index for index, item in enumerate(items)}
+        self._hash_index = {self._clean(item.get("key_hash")): index for index, item in enumerate(items)}
 
-    def _delete_cached_item_locked(self, item_id: str, revision: str) -> None:
-        self._items = [
-            item
-            for item in self._items
-            if self._clean(item.get("id")) != item_id
-        ]
+    def _set_cached_item_locked(self, item: dict[str, object], revision: str | None) -> None:
+        item_id = self._clean(item.get("id"))
+        index = self._id_index.get(item_id)
+        if index is None:
+            index = len(self._items)
+            self._items.append(item)
+            self._id_index[item_id] = index
+        else:
+            old_hash = self._clean(self._items[index].get("key_hash"))
+            self._hash_index.pop(old_hash, None)
+            self._items[index] = item
+        self._hash_index[self._clean(item.get("key_hash"))] = index
         self._revision = revision
 
     def _find_item_index_locked(
@@ -300,22 +307,26 @@ class AuthService:
         *,
         role: AuthRole | None = None,
     ) -> int | None:
-        for index, item in enumerate(self._items):
-            if self._clean(item.get("id")) != item_id:
-                continue
-            if role is not None and item.get("role") != role:
-                return None
-            return index
-        return None
+        index = self._id_index.get(item_id)
+        if index is None or (role is not None and self._items[index].get("role") != role):
+            return None
+        return index
 
     def _find_hash_index_locked(self, candidate_hash: str) -> int | None:
-        for index, item in enumerate(self._items):
-            if not bool(item.get("enabled", True)):
-                continue
-            stored_hash = self._clean(item.get("key_hash"))
-            if stored_hash and hmac.compare_digest(stored_hash, candidate_hash):
+        index = self._hash_index.get(candidate_hash)
+        if index is not None:
+            item = self._items[index]
+            if bool(item.get("enabled", True)) and hmac.compare_digest(self._clean(item.get("key_hash")), candidate_hash):
                 return index
         return None
+
+    @staticmethod
+    def _key_is_invalid(item: dict[str, object]) -> bool:
+        return not bool(item.get("enabled", True)) or all(
+            AuthService._nonnegative_int(item.get(f"{kind}_limit")) > 0
+            and AuthService._nonnegative_int(item.get(f"{kind}_used")) >= AuthService._nonnegative_int(item.get(f"{kind}_limit"))
+            for kind in ("chat", "image")
+        )
 
     @staticmethod
     def _public_item(item: dict[str, object], *, reveal_key: bool = False) -> dict[str, object]:
@@ -323,10 +334,7 @@ class AuthService:
         image_limit = AuthService._nonnegative_int(item.get("image_limit", 0))
         chat_used = AuthService._nonnegative_int(item.get("chat_used", 0))
         image_used = AuthService._nonnegative_int(item.get("image_used", 0))
-        invalid = (
-            not bool(item.get("enabled", True))
-            or (chat_limit > 0 and chat_used >= chat_limit and image_limit > 0 and image_used >= image_limit)
-        )
+        invalid = AuthService._key_is_invalid(item)
         result: dict[str, object] = {
             "id": item.get("id"),
             "name": item.get("name"),
@@ -374,15 +382,65 @@ class AuthService:
                 items = matched
             return [self._public_item(item, reveal_key=reveal_key) for item in items]
 
-    def _has_key_hash_locked(self, key_hash: str, *, exclude_id: str = "") -> bool:
+    def _filtered_user_items_locked(
+        self, *, keyword: str = "", status: str = "all", created_date: date | None = None,
+        timezone_offset_minutes: int = 0,
+    ) -> list[dict[str, object]]:
+        query = self._clean(keyword).lower()
+        local_timezone = timezone(timedelta(minutes=-timezone_offset_minutes))
+        matched = []
         for item in self._items:
-            item_id = self._clean(item.get("id"))
-            if exclude_id and item_id == exclude_id:
+            if item.get("role") != "user":
                 continue
-            stored_hash = self._clean(item.get("key_hash"))
-            if stored_hash and hmac.compare_digest(stored_hash, key_hash):
-                return True
-        return False
+            invalid = self._key_is_invalid(item)
+            if status != "all" and (status == "invalid") != invalid:
+                continue
+            if created_date is not None:
+                try:
+                    timestamp = datetime.fromisoformat(self._clean(item.get("created_at")).replace("Z", "+00:00"))
+                    if timestamp.tzinfo is None:
+                        timestamp = timestamp.replace(tzinfo=local_timezone)
+                    if timestamp.astimezone(local_timezone).date() != created_date:
+                        continue
+                except ValueError:
+                    continue
+            if query and not any(query in self._clean(item.get(field)).lower() for field in ("name", "id", "key_hash")):
+                encrypted = self._clean(item.get("key_encrypted"))
+                try:
+                    if not encrypted or query not in decrypt_key(encrypted).lower():
+                        continue
+                except Exception:
+                    continue
+            matched.append(item)
+        return matched
+
+    def list_key_page(
+        self, *, page: int, page_size: int, keyword: str = "", status: str = "all",
+        created_date: date | None = None, timezone_offset_minutes: int = 0,
+    ) -> dict[str, object]:
+        with self._lock:
+            # 列表读取失败时明确报错，不把旧快照误当作最新管理状态。
+            self._reload_locked()
+            items = self._filtered_user_items_locked(
+                keyword=keyword, status=status, created_date=created_date,
+                timezone_offset_minutes=timezone_offset_minutes,
+            )
+            total = len(items)
+            page = min(max(1, page), max(1, (total + page_size - 1) // page_size))
+            start = (page - 1) * page_size
+            selected = [dict(item) for item in items[start:start + page_size]]
+            chat_remaining = sum(max(0, int(item["chat_limit"]) - int(item["chat_used"])) for item in items if int(item["chat_limit"]) > 0)
+            image_remaining = sum(max(0, int(item["image_limit"]) - int(item["image_used"])) for item in items if int(item["image_limit"]) > 0)
+        # 当前页取稳定快照后释放鉴权锁，解密和响应投影不阻塞其他 Key 查找。
+        return {
+            "items": [self._public_item(item, reveal_key=True) for item in selected],
+            "total": total, "page": page, "page_size": page_size,
+            "total_chat_remaining": chat_remaining, "total_image_remaining": image_remaining,
+        }
+
+    def _has_key_hash_locked(self, key_hash: str, *, exclude_id: str = "") -> bool:
+        index = self._hash_index.get(key_hash)
+        return index is not None and self._clean(self._items[index].get("id")) != exclude_id
 
     def _build_key_hash_locked(self, raw_key: str, *, exclude_id: str = "") -> str:
         candidate = self._clean(raw_key)
@@ -709,15 +767,20 @@ class AuthService:
         ids: list[str],
         all_users: bool,
         updates: dict[str, object],
+        filters: dict[str, object] | None = None,
+        excluded_ids: list[str] | None = None,
     ) -> list[dict[str, object]]:
-        normalized_ids = [self._clean(value) for value in ids if self._clean(value)]
+        normalized_ids = {self._clean(value) for value in ids if self._clean(value)}
+        excluded = set(excluded_ids or ())
         with self._lock:
             for attempt in range(_CAS_ATTEMPTS):
                 self._reload_locked()
+                matching_ids = {self._clean(item.get("id")) for item in self._filtered_user_items_locked(**(filters or {}))} if all_users else normalized_ids
                 targets = [
                     index for index, item in enumerate(self._items)
                     if item.get("role") == "user"
-                    and (all_users or self._clean(item.get("id")) in normalized_ids)
+                    and self._clean(item.get("id")) in matching_ids
+                    and self._clean(item.get("id")) not in excluded
                 ]
                 if not targets:
                     return []
@@ -744,16 +807,21 @@ class AuthService:
         ids: list[str],
         all_users: bool,
         role: AuthRole | None = None,
+        filters: dict[str, object] | None = None,
+        excluded_ids: list[str] | None = None,
     ) -> list[str]:
-        normalized_ids = [self._clean(value) for value in ids if self._clean(value)]
+        normalized_ids = {self._clean(value) for value in ids if self._clean(value)}
+        excluded = set(excluded_ids or ())
         with self._lock:
             for attempt in range(_CAS_ATTEMPTS):
                 self._reload_locked()
+                matching_ids = {self._clean(item.get("id")) for item in self._filtered_user_items_locked(**(filters or {}))} if all_users else normalized_ids
                 targets = [
                     self._clean(item.get("id")) for item in self._items
                     if (role is None or item.get("role") == role)
                     and item.get("role") == "user"
-                    and (all_users or self._clean(item.get("id")) in normalized_ids)
+                    and self._clean(item.get("id")) in matching_ids
+                    and self._clean(item.get("id")) not in excluded
                 ]
                 targets = [value for value in targets if value]
                 if not targets:
@@ -766,8 +834,9 @@ class AuthService:
                     if attempt + 1 >= _CAS_ATTEMPTS:
                         raise
                     continue
-                for item_id in targets:
-                    self._delete_cached_item_locked(item_id, result.revision)
+                removed = set(targets)
+                self._replace_cached_items_locked([item for item in self._items if self._clean(item.get("id")) not in removed])
+                self._revision = result.revision
                 return targets
         return []
 
@@ -789,7 +858,7 @@ class AuthService:
                     return self._public_item(next_item)
                 next_item["first_used_at"] = now.isoformat()
                 if self._revision is None:
-                    self._items[index] = next_item
+                    self._set_cached_item_locked(next_item, self._revision)
                     return self._public_item(next_item)
                 try:
                     result = self.storage.mutate_auth_keys(
@@ -808,11 +877,11 @@ class AuthService:
                         return None
                     if attempt + 1 >= _CAS_ATTEMPTS:
                         validated_item = dict(self._items[refreshed_index])
-                        self._items[refreshed_index] = validated_item
+                        self._set_cached_item_locked(validated_item, self._revision)
                         return self._public_item(validated_item)
                     continue
                 except Exception:
-                    self._items[index] = next_item
+                    self._set_cached_item_locked(next_item, self._revision)
                     return self._public_item(next_item)
                 self._set_cached_item_locked(next_item, result.revision)
                 return self._public_item(next_item)
@@ -844,7 +913,7 @@ class AuthService:
             index = self._find_identity_index_locked(identity)
             if index is None:
                 raise self.AccessDenied("key_invalid", "密钥无效或已失效，请重新登录")
-            item = self._expire_quota_reservations_locked(self._items[index])
+            item = self._items[index]
             item = self._disable_if_dual_quota_exhausted_locked(item)
             self._ensure_access_locked(item, kind, 1)
             return self._public_item(item)
@@ -927,80 +996,6 @@ class AuthService:
             return disabled_item
         raise self.AccessDenied("auth_unavailable", "密钥状态暂不可用，请稍后重试")
 
-    def _expire_quota_reservations_locked(
-        self, item: dict[str, object]
-    ) -> dict[str, object]:
-        candidate = item
-        now = datetime.now(timezone.utc)
-        for attempt in range(_CAS_ATTEMPTS):
-            reservations = candidate.get("_quota_reservations")
-            if not isinstance(reservations, dict) or not reservations:
-                return candidate
-            next_reservations = dict(reservations)
-            expired: list[str] = []
-            for reservation_id, reservation in reservations.items():
-                if not isinstance(reservation, dict):
-                    continue
-                created_at = self._clean(reservation.get("created_at"))
-                try:
-                    created = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-                    if created.tzinfo is None:
-                        created = created.replace(tzinfo=timezone.utc)
-                except ValueError:
-                    created = now - _QUOTA_RESERVATION_TTL - timedelta(seconds=1)
-                if now - created <= _QUOTA_RESERVATION_TTL:
-                    continue
-                expired.append(reservation_id)
-                next_reservations.pop(reservation_id, None)
-            if not expired:
-                return candidate
-            next_item = dict(candidate)
-            next_item["_quota_reservations"] = next_reservations
-            resolutions = self._normalize_quota_resolutions(
-                next_item.get("_quota_resolutions")
-            )
-            for reservation_id in expired:
-                reservation = reservations.get(reservation_id)
-                if not isinstance(reservation, dict):
-                    continue
-                resolutions[reservation_id] = {
-                    "kind": self._clean(reservation.get("kind")),
-                    "state": "expired",
-                    "actual_units": 0,
-                    "resolved_at": _now_iso(),
-                }
-            next_item["_quota_resolutions"] = dict(
-                list(resolutions.items())[-_MAX_QUOTA_RESOLUTION_RECEIPTS:]
-            )
-            chat_limit = self._nonnegative_int(next_item.get("chat_limit", 0))
-            image_limit = self._nonnegative_int(next_item.get("image_limit", 0))
-            if (
-                chat_limit > 0
-                and image_limit > 0
-                and self._nonnegative_int(next_item.get("chat_used", 0)) >= chat_limit
-                and self._nonnegative_int(next_item.get("image_used", 0)) >= image_limit
-            ):
-                next_item["enabled"] = False
-            try:
-                result = self.storage.mutate_auth_keys(
-                    StorageMutation(upserts=(next_item,), expected_revision=self._revision)
-                )
-            except StorageRevisionConflictError:
-                if attempt + 1 >= _CAS_ATTEMPTS or not self._reload_locked(
-                    suppress_errors=True
-                ):
-                    break
-                index = self._find_item_index_locked(self._clean(candidate.get("id")))
-                if index is None:
-                    raise self.AccessDenied("key_invalid", "密钥无效或已失效，请重新登录")
-                candidate = self._items[index]
-                continue
-            except Exception as exc:
-                raise self.AccessDenied("auth_unavailable", "额度状态暂不可用，请稍后重试") from exc
-            self._set_cached_item_locked(next_item, result.revision)
-            return next_item
-        raise self.AccessDenied("auth_unavailable", "额度状态暂不可用，请稍后重试")
-
     def reserve_quota(
         self,
         identity: dict[str, object],
@@ -1008,6 +1003,7 @@ class AuthService:
         units: int = 1,
         *,
         reservation_id: str | None = None,
+        queued: bool = False,
     ) -> QuotaReservation:
         """在调用上游前以 CAS 预占额度，避免多进程争用最后额度。"""
         if self._identity_is_admin(identity):
@@ -1015,6 +1011,10 @@ class AuthService:
         if kind not in {"chat", "image"}:
             raise ValueError("kind must be chat or image")
         amount = max(1, int(units or 1))
+        try:
+            metadata = self.quota_recovery.reservation_metadata(queued=queued)
+        except RuntimeError as exc:
+            raise self.AccessDenied("auth_unavailable", "实例租约不可用，请稍后重试") from exc
         token = self._clean(reservation_id) or uuid.uuid4().hex
         with self._lock:
             for attempt in range(_CAS_ATTEMPTS):
@@ -1023,7 +1023,7 @@ class AuthService:
                 index = self._find_identity_index_locked(identity)
                 if index is None:
                     raise self.AccessDenied("key_invalid", "密钥无效或已失效，请重新登录")
-                item = self._expire_quota_reservations_locked(self._items[index])
+                item = self._items[index]
                 item = self._disable_if_dual_quota_exhausted_locked(item)
                 reservations = item.get("_quota_reservations")
                 reservations = dict(reservations) if isinstance(reservations, dict) else {}
@@ -1032,6 +1032,12 @@ class AuthService:
                 )
                 existing = reservations.get(token)
                 if isinstance(existing, dict):
+                    if existing.get("instance_id") != metadata["instance_id"]:
+                        raise self.AccessDenied(
+                            "auth_unavailable", "旧请求预占尚未核对，不能重复执行",
+                        )
+                    if "settlement_units" in existing:
+                        raise RuntimeError("该额度预占已进入结算，不能重复执行")
                     if (
                         existing.get("kind") != kind
                         or self._nonnegative_int(existing.get("units")) != amount
@@ -1040,6 +1046,8 @@ class AuthService:
                     self._ensure_access_locked(
                         item, kind, amount, exclude_reservation_id=token
                     )
+                    if existing.get("execution_state") == "queued" and not queued:
+                        self.quota_recovery.begin_execution(self._clean(item.get("id")), token)
                     return QuotaReservation(
                         self, self._clean(item.get("id")), kind, token, units=amount
                     )
@@ -1057,7 +1065,9 @@ class AuthService:
                 next_item = dict(item)
                 resolutions.pop(token, None)
                 next_item["_quota_resolutions"] = resolutions
-                reservations[token] = {"kind": kind, "units": amount, "created_at": _now_iso()}
+                reservations[token] = {
+                    "kind": kind, "units": amount, "created_at": _now_iso(), **metadata,
+                }
                 next_item["_quota_reservations"] = reservations
                 try:
                     result = self.storage.mutate_auth_keys(
@@ -1072,12 +1082,34 @@ class AuthService:
                 except Exception as exc:
                     raise self.AccessDenied("auth_unavailable", "额度预占失败，请稍后重试") from exc
                 self._set_cached_item_locked(next_item, result.revision)
-                return QuotaReservation(
+                reservation = QuotaReservation(
                     self, self._clean(next_item.get("id")), kind, token, units=amount
                 )
-        raise self.AccessDenied("auth_unavailable", "额度预占失败，请稍后重试")
+                break
+            else:
+                raise self.AccessDenied("auth_unavailable", "额度预占失败，请稍后重试")
+        try:
+            self.quota_recovery.assert_active()
+        except RuntimeError as exc:
+            reservation.release()
+            raise self.AccessDenied("auth_unavailable", "实例租约已失效，请稍后重试") from exc
+        return reservation
 
     def _resolve_quota_reservation(
+        self, key_id: str, reservation_id: str, kind: str, actual_units: int
+    ) -> bool:
+        actual = max(0, int(actual_units or 0))
+
+        def settle() -> bool:
+            recorded = self.quota_recovery.record_intent(key_id, reservation_id, actual)
+            return self._resolve_quota_reservation_once(key_id, reservation_id, kind, recorded)
+
+        return quota_settlement_retry.execute(
+            (key_id, reservation_id),
+            settle,
+        )
+
+    def _resolve_quota_reservation_once(
         self, key_id: str, reservation_id: str, kind: str, actual_units: int
     ) -> bool:
         with self._lock:
@@ -1087,7 +1119,7 @@ class AuthService:
                 index = self._find_item_index_locked(key_id)
                 if index is None:
                     return False
-                item = self._expire_quota_reservations_locked(self._items[index])
+                item = self._items[index]
                 reservations = item.get("_quota_reservations")
                 reservations = dict(reservations) if isinstance(reservations, dict) else {}
                 resolutions = self._normalize_quota_resolutions(
@@ -1143,55 +1175,6 @@ class AuthService:
                 self._set_cached_item_locked(next_item, result.revision)
                 return True
             raise RuntimeError("额度结算失败")
-
-    def _renew_quota_reservation(
-        self, key_id: str, reservation_id: str, kind: str, units: int
-    ) -> None:
-        with self._lock:
-            for attempt in range(_CAS_ATTEMPTS):
-                if not self._reload_locked(suppress_errors=True):
-                    raise RuntimeError("额度预占续期时无法读取密钥状态")
-                index = self._find_item_index_locked(key_id)
-                if index is None:
-                    return
-                item = self._expire_quota_reservations_locked(self._items[index])
-                reservations = item.get("_quota_reservations")
-                if not isinstance(reservations, dict):
-                    return
-                existing = reservations.get(reservation_id)
-                if existing is not None and (
-                    not isinstance(existing, dict) or existing.get("kind") != kind
-                ):
-                    return
-                resolutions = self._normalize_quota_resolutions(
-                    item.get("_quota_resolutions")
-                )
-                receipt = resolutions.get(reservation_id)
-                if existing is None:
-                    if isinstance(receipt, dict) and receipt.get("kind") != kind:
-                        raise RuntimeError("额度预占状态不一致")
-                    return
-                if not isinstance(existing, dict) or self._nonnegative_int(
-                    existing.get("units")
-                ) != units:
-                    raise RuntimeError("额度预占状态不一致")
-                next_item = dict(item)
-                next_reservations = dict(reservations)
-                next_reservations[reservation_id] = {
-                    **existing,
-                    "created_at": _now_iso(),
-                }
-                next_item["_quota_reservations"] = next_reservations
-                try:
-                    result = self.storage.mutate_auth_keys(
-                        StorageMutation(upserts=(next_item,), expected_revision=self._revision)
-                    )
-                except StorageRevisionConflictError:
-                    if attempt + 1 >= _CAS_ATTEMPTS:
-                        raise RuntimeError("额度预占续期冲突")
-                    continue
-                self._set_cached_item_locked(next_item, result.revision)
-                return
 
     def release_quota_reservation(self, key_id: str, reservation_id: str) -> bool:
         token = self._clean(reservation_id)
@@ -1311,9 +1294,11 @@ class AuthService:
             key_id = self._clean(item.get("id"))
         if limit <= 0 or not key_id:
             return ""
-        if not self._concurrency_repository.acquire(key_id, limit):
-            return None
-        return key_id
+        try:
+            owner = self.quota_recovery.assert_active()
+            return self._concurrency_repository.acquire(key_id, limit, owner)
+        except RuntimeError as exc:
+            raise self.AccessDenied("auth_unavailable", "实例租约不可用，请稍后重试") from exc
 
     def release_concurrency(self, token: str) -> None:
         if not token or token == "":

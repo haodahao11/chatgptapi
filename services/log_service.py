@@ -539,6 +539,11 @@ class LoggedCall:
                     "queue_ms": queue_ms,
                 })
             try:
+                if self.on_failure is not None:
+                    from services.auth_service import auth_service
+
+                    if not auth_service._identity_is_admin(self.identity):
+                        auth_service.quota_recovery.assert_active()
                 return handler(*args)
             finally:
                 if trace_perf:

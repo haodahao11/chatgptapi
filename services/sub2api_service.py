@@ -309,8 +309,8 @@ class Sub2APIConfig:
         return None
 
 
-# Per-server cached access token: {server_id: (jwt, expires_at_epoch)}
-_token_cache: dict[str, tuple[str, float]] = {}
+# 按服务器缓存登录令牌；配置指纹保证地址或凭据变更后不复用旧令牌。
+_token_cache: dict[str, tuple[str, float, str]] = {}
 _token_cache_lock = Lock()
 
 
@@ -385,14 +385,17 @@ def _auth_headers(server: dict) -> dict[str, str]:
     server_id = _clean(server.get("id"))
     base_url = _clean(server.get("base_url"))
 
+    fingerprint = hashlib.sha256(json.dumps(
+        [base_url, email, password], ensure_ascii=False,
+    ).encode("utf-8")).hexdigest()
     with _token_cache_lock:
         cached = _token_cache.get(server_id)
-        if cached and cached[1] > time.time():
+        if cached and cached[1] > time.time() and cached[2] == fingerprint:
             return {"Authorization": f"Bearer {cached[0]}", "Accept": "application/json"}
 
     token, expires_at = _login(base_url, email, password)
     with _token_cache_lock:
-        _token_cache[server_id] = (token, expires_at)
+        _token_cache[server_id] = (token, expires_at, fingerprint)
     return {"Authorization": f"Bearer {token}", "Accept": "application/json"}
 
 

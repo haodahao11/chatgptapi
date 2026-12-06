@@ -58,6 +58,44 @@ class PromptLibraryRepository:
                 {"key": "prompt_library_state"},
             )
 
+    def configuration_in_session(self, session: Any) -> list[dict[str, Any]]:
+        row = session.get(PromptLibraryStateModel, 1, with_for_update=True)
+        settings = self._payload(row.settings) if row is not None else {}
+        return [
+            {key: item[key] for key in ("id", "enabled", "sort_order") if key in item}
+            for item in settings.get("sources", []) if isinstance(item, dict)
+        ]
+
+    def restore_in_session(self, session: Any, sources: list[dict[str, Any]]) -> None:
+        row = session.get(PromptLibraryStateModel, 1, with_for_update=True)
+        settings = self._payload(row.settings) if row is not None else {}
+        current = {str(item["id"]): dict(item) for item in settings.get("sources", [])}
+        now = datetime.now(timezone.utc)
+        for item in sources:
+            source_id = str(item["id"])
+            current[source_id] = {**current.get(source_id, {}), **item, "updated_at": now.isoformat()}
+        updated = {**settings, "schema_version": 1, "sources": list(current.values())}
+        if row is None:
+            session.add(PromptLibraryStateModel(
+                id=1, settings=updated, snapshot={}, settings_revision=1,
+                snapshot_revision=0, updated_at=now,
+            ))
+        elif row.settings != updated:
+            row.settings = updated
+            row.settings_revision = max(0, int(row.settings_revision or 0)) + 1
+            row.updated_at = now
+
+    def load_configuration(self) -> tuple[dict[str, Any], int]:
+        """仅读取配置和版本，不加载提示词内容快照。"""
+        session = self.Session()
+        try:
+            row = session.query(PromptLibraryStateModel.settings, PromptLibraryStateModel.settings_revision).filter(
+                PromptLibraryStateModel.id == 1,
+            ).one_or_none()
+            return (self._payload(row[0]), int(row[1])) if row else ({}, 0)
+        finally:
+            session.close()
+
     def load(self) -> PromptLibraryState:
         session = self.Session()
         try:
@@ -73,7 +111,10 @@ class PromptLibraryRepository:
         finally:
             session.close()
 
-    def _replace(self, field: str, value: dict[str, Any]) -> PromptLibraryState:
+    def _replace(
+        self, field: str, value: dict[str, Any],
+        *, source_patch: tuple[str, dict[str, Any]] | None = None,
+    ) -> PromptLibraryState:
         payload = self._payload(value)
         session = self.Session()
         try:
@@ -84,6 +125,12 @@ class PromptLibraryRepository:
                 .with_for_update()
                 .one_or_none()
             )
+            if source_patch is not None:
+                source_id, patch = source_patch
+                settings = self._payload(row.settings) if row is not None else {}
+                sources = {str(item["id"]): dict(item) for item in settings.get("sources", [])}
+                sources[source_id] = {**payload, **sources.get(source_id, {}), **patch, "id": source_id}
+                payload = {**settings, "schema_version": 1, "sources": list(sources.values())}
             now = datetime.now(timezone.utc)
             if row is None:
                 row = PromptLibraryStateModel(
@@ -112,6 +159,12 @@ class PromptLibraryRepository:
             raise
         finally:
             session.close()
+
+    def update_source_setting(
+        self, source_id: str, patch: dict[str, Any], defaults: dict[str, Any],
+    ) -> PromptLibraryState:
+        # 只合并目标词源，其他设置使用事务内的最新值。
+        return self._replace("settings", self._payload(defaults), source_patch=(source_id, self._payload(patch)))
 
     def replace_settings(self, settings: dict[str, Any]) -> PromptLibraryState:
         return self._replace("settings", settings)

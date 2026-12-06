@@ -125,22 +125,6 @@ export interface Settings {
     }>
   }
   genbox_push: SettingsGenBoxPush
-  backup: {
-    enabled: boolean
-    provider: string
-    account_id: string
-    access_key_id: string
-    secret_access_key: string
-    has_secret_access_key: boolean
-    bucket: string
-    prefix: string
-    interval_minutes: number
-    rotation_keep: number
-    encrypt: boolean
-    passphrase: string
-    has_passphrase: boolean
-    include: Record<string, boolean>
-  }
   third_party_apps: {
     infinite_canvas: {
       enabled: boolean

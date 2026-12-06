@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v3.3.24-111827" alt="Version v3.3.24" />
+  <img src="https://img.shields.io/badge/version-v3.3.25-111827" alt="Version v3.3.25" />
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13" />
   <img src="https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white" alt="Vue 3" />
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 18" />
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.24">v3.3.24 Release</a>
+  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.25">v3.3.25 Release</a>
   · <a href="./CHANGELOG.md">Changelog</a>
   · <a href="./docs/README.md">Documentation</a>
 </p>
@@ -43,11 +43,13 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 The installer lets you choose SQLite, a local PostgreSQL 18 container, or an existing PostgreSQL URL. SQLite requires no additional service. Local PostgreSQL is started and persisted automatically through Compose.
 
-To install the fixed `v3.3.24` release:
+To install the fixed `v3.3.25` release:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.24/deploy/install.sh | sudo bash -s -- --branch v3.3.24
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.25/deploy/install.sh | sudo bash -s -- --branch v3.3.25
 ```
+
+To pin an existing Compose deployment, set `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.25` in `.env`, then run `docker compose pull app` followed by `docker compose up -d app`. Wait until this image has finished building and publishing. Private source repositories and images require appropriate read permissions.
 
 ### Docker Compose
 
@@ -107,12 +109,22 @@ Shared UI components, themes, and interaction primitives come from [yukkcat/nano
 | 📊 | Logs and monitoring | Persisted call records, active requests, recent and slow requests, account switches, egress details, image step states, failure locations, copyable redacted diagnostics for each failed attempt, bounded exception traces, and combined refreshes |
 | 🖼️ | Images and files | Local, WebDAV, multiple R2 targets, and CF image hosting; actual GIF/SVG formats, gallery, tags, thumbnails, downloads, ZIP archives, cleanup, PPT/PSD artifacts, and optional image upscaling |
 | ✨ | Prompt library | Local prompt assets, cloud-source synchronization, categorized selection, and source health |
-| 💾 | Data and backups | SQLite, PostgreSQL 18, R2 backups, retention policies, request trends, success rates, and model metrics |
+| 💾 | Data and backups | SQLite, PostgreSQL 18, manual settings JSON backups, retention policies, request trends, success rates, and model metrics |
 | 🖥️ | Admin console | Dashboard, accounts, proxies, logs, monitoring, gallery, chat/image studio, settings, and version checks; supports online updates or copyable Compose image-update commands |
 
 GIF requests whose downloaded content is not GIF use the dedicated `image_output_format_mismatch` error code. Admin diagnostics include the expected format, detected format, and file size in bytes; end users continue to receive the generic error message.
 
 Settings → Basic configuration provides separate retention periods in hours and cleanup intervals in minutes for images and logs. Both intervals default to 30 minutes, with a minimum of 1 minute. Saving a cleanup policy triggers its cleanup once, then follows that category's interval without restarting. CF-hosted gallery records follow image retention and scheduling; cleanup removes their records, tags, and thumbnail caches while preserving the hosted originals. Previews count CF records separately without extra image-host requests.
+
+## Changes in v3.3.25
+
+- User keys have a dedicated navigation entry below accounts, with server-side pagination, filtering, quota summaries, cross-page bulk actions, TXT import/export, and in-memory ID/hash lookup indexes.
+- Image scheduling reserves quota budgets before upstream calls. Key settlement uses bounded retries and instance-lease recovery; known results settle actual usage while uncertain outcomes remain reserved for review.
+- Image task display updates share persistence writes while critical states remain durable. Dashboard charts load on demand, logs are cleaned in batches, attachments upload in chunks, and editable-file tasks use a bounded queue.
+
+Settings → Settings backup supports manual configuration JSON export/import, including saved parameters, API addresses and passwords, storage targets, CPA/Sub2API connections, prompt-source switches, and group configuration. Accounts, user keys, images, attachments, tasks, logs, deployment environment variables, and the administrator login key are excluded. Export accounts and keys from their own management pages. Legacy full R2 backups and scheduled backup jobs have been removed; existing cloud archives are preserved.
+
+**Configuration backups contain plaintext credentials; store them securely.** Import merges by ID and retains connections absent from the backup. If settings were saved but runtime refresh failed, inspect server logs and restart the service rather than importing again.
 
 ## Architecture
 
@@ -128,7 +140,7 @@ flowchart LR
   Services --> AppDB["Application Database<br/>SQLite / PostgreSQL 18"]
   Services --> Assets["Images and generated files<br/>Local / WebDAV / multiple R2 targets / CF image hosting"]
   Services --> Monitor["In-process real-time monitor"]
-  Services --> Backup["R2 backup"]
+  Services --> Backup["Settings JSON import/export"]
 ```
 
 The Application Database stores accounts, user keys, settings, call records, and metrics. Images and generated files remain in dedicated file storage. See the [storage architecture](./docs/storage-architecture.md) for ownership boundaries.

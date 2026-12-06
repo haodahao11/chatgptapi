@@ -97,12 +97,12 @@ SQLite 文件。图片文件及其相关索引仍按图片存储边界管理。�
 
 ## 升级
 
-升级前先在系统设置中执行一次 R2 备份，并确认状态为成功。备份归档始终包含
-Application Database：SQLite 使用 `data/application-database.sqlite3`，PostgreSQL
-使用 `data/application-database.pgdump`。图片任务记录、PPT / PSD 文件和图片目录
-按备份设置选择；外部 WebDAV 仍需独立备份。
+升级前可在“系统设置 → 设置备份”手动导出配置 JSON；需要恢复时在同处导入，
+相同配置 ID 更新，未出现在文件中的连接保留。文件包含 API 地址和明文密码，请妥善保管。
+账号 JSON、用户 Key TXT 请分别在对应管理页面导出；配置备份不包含账号、Key、
+图片、附件、任务或日志。旧 R2 自动全量备份已移除，历史云端归档不会被删除。
 
-未配置 R2 时，应先停止服务再备份。SQLite 可以在停服后复制 `data/chatgpt2api.db`；
+如需运维级完整数据备份，应先停止服务再备份。SQLite 可以在停服后复制 `data/chatgpt2api.db`；
 PostgreSQL 必须使用 `pg_dump --format=custom`，不能用 `tar data/` 代替数据库备份。
 `config.json` 只保留 `auth-key` 等启动配置，也应单独保存：
 

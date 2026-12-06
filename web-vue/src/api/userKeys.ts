@@ -22,6 +22,21 @@ export interface UserKeysResponse {
   items: UserKey[]
 }
 
+export interface UserKeyFilter {
+  keyword: string
+  status: 'all' | 'normal' | 'invalid'
+  created_date: string | null
+  timezone_offset_minutes: number
+}
+
+export interface UserKeyPageResponse extends UserKeysResponse {
+  total: number
+  page: number
+  page_size: number
+  total_chat_remaining: number
+  total_image_remaining: number
+}
+
 export interface UserKeyImportResponse {
   items: UserKey[]
 }
@@ -63,12 +78,16 @@ export interface UserKeyDeleteResponse {
 export interface UserKeyBatchUpdatePayload {
   ids: string[]
   all: boolean
+  filter?: UserKeyFilter
+  excluded_ids?: string[]
   updates: UserKeyUpdatePayload
 }
 
 export interface UserKeyBatchDeletePayload {
   ids: string[]
   all: boolean
+  filter?: UserKeyFilter
+  excluded_ids?: string[]
 }
 
 export interface UserKeyBatchResult {
@@ -77,6 +96,8 @@ export interface UserKeyBatchResult {
 }
 
 export const userKeysApi = {
+  page: (params: UserKeyFilter & { page: number; page_size: number }, signal?: AbortSignal) =>
+    apiClient.get<never, UserKeyPageResponse>('/api/auth/users', { params, signal }),
   list: (keyword: string = '') =>
     apiClient.get<never, UserKeysResponse>('/api/auth/users', { params: { keyword } }),
 

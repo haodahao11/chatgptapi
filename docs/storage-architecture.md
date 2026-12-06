@@ -43,10 +43,9 @@
 
 备份需要同时覆盖 Application Database 与图片/文件资产位置。只备份数据库不能
 恢复本地、WebDAV 或 R2 图片和生成文件；只备份 `data/` 也不能恢复外部 PostgreSQL。
-内置 R2 备份始终生成一致的数据库快照：SQLite 归档为
-`data/application-database.sqlite3`，PostgreSQL 归档为
-`data/application-database.pgdump`。PostgreSQL 部署镜像包含 `pg_dump`；WebDAV
-资产不属于 Application Database，仍由部署方独立备份。图片 R2 目标与备份 R2
-目标彼此独立；备份服务继续只使用一套 `backup` R2 配置，不会把图片目标列表当作
-备份目标。备份归档不会主动拉取 R2 图片对象；`images` 选项包含本地图片和标签，图库
-索引随 `image_tasks` 选项归档。
+内置备份只提供系统设置 JSON 的手动导出与导入，包含配置参数、API 地址和密码、
+图片存储目标、CPA/Sub2API 连接、提示词源设置及分组配置。配置恢复由
+ConfigurationBackupService 通过各配置 Repository 的同一数据库事务执行；按 ID
+合并并保留当前环境未包含在文件中的连接，不覆盖任务、容量、健康状态或提示词内容快照。
+账号和用户 Key 分别使用原有 JSON / TXT 导出与导入。旧 R2 全量归档和后台调度已移除。
+配置文件包含明文敏感凭据；部署环境变量、管理员登录密钥及用户 Key 根密钥不在备份中。

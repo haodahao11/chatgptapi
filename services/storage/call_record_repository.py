@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import JSON, Column, DateTime, Index, Integer, String, Text, delete, func, select, text
+from sqlalchemy import JSON, Column, DateTime, Index, Integer, String, Text, case, delete, func, select, text
 from sqlalchemy.orm import sessionmaker
 
 from services.application_database import (
@@ -17,6 +17,9 @@ from services.application_database import (
     initialize_application_database,
     resolve_database_url,
 )
+
+
+CALL_RECORD_CLEANUP_BATCH_SIZE = 500
 
 
 class CallRecordModel(DatabaseBase):
@@ -190,9 +193,16 @@ class CallRecordRepository:
         filters = self._filters(query)
         session = self.Session()
         try:
-            total = int(session.scalar(
-                select(func.count(CallRecordModel.sequence)).where(*filters)
-            ) or 0)
+            total, image_count = session.execute(
+                select(
+                    func.count(CallRecordModel.sequence),
+                    func.coalesce(func.sum(case((
+                        CallRecordModel.business_kind.in_((
+                            "image_generation", "image_edit", "image_chat",
+                        )), 1,
+                    ), else_=0)), 0),
+                ).where(*filters)
+            ).one()
             rows = session.scalars(
                 select(CallRecordModel)
                 .where(*filters)
@@ -200,27 +210,18 @@ class CallRecordRepository:
                 .offset(max(0, int(offset)))
                 .limit(max(1, int(limit)))
             ).all()
-            image_count = int(session.scalar(
-                select(func.count(CallRecordModel.sequence)).where(
-                    *filters,
-                    CallRecordModel.business_kind.in_((
-                        "image_generation",
-                        "image_edit",
-                        "image_chat",
-                    )),
-                )
-            ) or 0)
+            outcome_counts = self._counts(session, CallRecordModel.outcome, filters)
             return CallRecordPage(
                 items=[self._row_payload(row) for row in rows],
-                total=total,
+                total=int(total or 0),
                 facets={
-                    "statuses": self._counts(session, CallRecordModel.outcome, filters),
+                    "statuses": outcome_counts,
                     "endpoints": self._counts(session, CallRecordModel.endpoint, filters),
                     "models": self._counts(session, CallRecordModel.model, filters),
                     "accounts": self._counts(session, CallRecordModel.account_email, filters),
                 },
-                outcomes=self._counts(session, CallRecordModel.outcome, filters),
-                image_count=image_count,
+                outcomes=outcome_counts,
+                image_count=int(image_count or 0),
             )
         finally:
             session.close()
@@ -347,20 +348,51 @@ class CallRecordRepository:
         session = self.Session()
         try:
             filters = (CallRecordModel.event_time < cutoff_time,)
-            rows = session.scalars(select(CallRecordModel).where(*filters)).all()
-            removed = len(rows)
-            removed_size_bytes = sum(
-                len(json.dumps(self._row_payload(row), ensure_ascii=False).encode("utf-8"))
-                for row in rows
-            )
+            # 固定本轮上界，避免清理期间的新写入让循环持续延长。
+            end_sequence = int(session.scalar(
+                select(func.max(CallRecordModel.sequence)).where(*filters)
+            ) or 0)
             kept = int(session.scalar(
                 select(func.count(CallRecordModel.sequence)).where(CallRecordModel.event_time >= cutoff_time)
             ) or 0)
-            if removed and not dry_run:
-                session.execute(delete(CallRecordModel).where(*filters))
-                if not preserve_cursor:
-                    self._rotate_generation(session)
             session.commit()
+            removed = 0
+            removed_size_bytes = 0
+            last_sequence = 0
+            while last_sequence < end_sequence:
+                # 每批独立事务；SQLite 先取得写锁，保证统计与删除同一批记录。
+                if not dry_run and self.engine.dialect.name == "sqlite":
+                    session.execute(text("BEGIN IMMEDIATE"))
+                statement = (
+                    select(CallRecordModel.sequence, CallRecordModel.payload)
+                    .where(
+                        *filters,
+                        CallRecordModel.sequence > last_sequence,
+                        CallRecordModel.sequence <= end_sequence,
+                    )
+                    .order_by(CallRecordModel.sequence.asc())
+                    .limit(CALL_RECORD_CLEANUP_BATCH_SIZE)
+                )
+                if not dry_run:
+                    statement = statement.with_for_update()
+                rows = session.execute(statement).all()
+                if not rows:
+                    session.commit()
+                    break
+                batch_size_bytes = sum(
+                    len(json.dumps(payload if isinstance(payload, dict) else {}, ensure_ascii=False).encode("utf-8"))
+                    for _, payload in rows
+                )
+                if not dry_run:
+                    session.execute(delete(CallRecordModel).where(
+                        CallRecordModel.sequence.in_([sequence for sequence, _ in rows])
+                    ))
+                    if not removed and not preserve_cursor:
+                        self._rotate_generation(session)
+                session.commit()
+                removed += len(rows)
+                removed_size_bytes += batch_size_bytes
+                last_sequence = int(rows[-1][0])
             return {
                 "removed": removed,
                 "kept": kept,

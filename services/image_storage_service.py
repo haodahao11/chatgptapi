@@ -4,6 +4,7 @@ import hashlib
 import io
 import time
 from contextlib import ExitStack, contextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -39,6 +40,8 @@ CFBED_NEXT_ENDPOINT_INDEX = 0
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
 IMAGE_SYNC_MERGE_BATCH_SIZE = 64
 IMAGE_MUTATION_BATCH_SIZE = 16
+IMAGE_INDEX_CACHE_MAX_BYTES = 8 * 1024 * 1024
+IMAGE_INDEX_CACHE_MAX_ITEMS = 10000
 
 
 class ImageStorageError(RuntimeError):
@@ -259,6 +262,9 @@ class ImageStorageService:
         self._item_lock_dir = index_file.with_suffix(index_file.suffix + ".item-locks")
         self._sync_file_lock = index_file.with_suffix(index_file.suffix + ".sync.lock")
         self._remote_delete_file = index_file.with_suffix(index_file.suffix + ".remote-deletes.json")
+        # 仅保留一份有界快照，调用方始终取得副本，不能改写缓存。
+        self._index_cache_version: tuple | None = None
+        self._index_cache: dict[str, dict[str, object]] | None = None
 
     @contextmanager
     def _index_guard(self) -> Iterator[None]:
@@ -399,7 +405,25 @@ class ImageStorageService:
             return {}
         return {str(key): value for key, value in items.items() if isinstance(value, dict)}
 
+    def _index_version(self) -> tuple:
+        versions = []
+        # JSON 读取允许从备份恢复，因此备份变化也必须使快照失效。
+        for path in (self.index_file, self.index_file.with_suffix(self.index_file.suffix + ".bak")):
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
+                versions.append(None)
+            else:
+                versions.append((stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+        return tuple(versions)
+
     def _load_clean_index(self) -> dict[str, dict[str, object]]:
+        # 所有读取仍在索引锁内检查版本，不引入跨进程的缓存有效期窗口。
+        version = self._index_version()
+        if self._index_cache is not None and version == self._index_cache_version:
+            return deepcopy(self._index_cache)
+        self._index_cache = None
+        self._index_cache_version = None
         items = self._load_index()
         clean: dict[str, dict[str, object]] = {}
         for rel, item in items.items():
@@ -416,9 +440,19 @@ class ImageStorageService:
             if storage == "cfbed" and _clean(item.get("remote_url")):
                 item["cfbed"] = True
             clean[rel] = item
+        if (
+            len(clean) <= IMAGE_INDEX_CACHE_MAX_ITEMS
+            and sum(part[2] for part in version if part is not None) <= IMAGE_INDEX_CACHE_MAX_BYTES
+            and version == self._index_version()
+        ):
+            self._index_cache = deepcopy(clean)
+            self._index_cache_version = version
         return clean
 
     def _save_index(self, items: dict[str, dict[str, object]]) -> None:
+        # 写入失败也不能继续使用旧快照。
+        self._index_cache = None
+        self._index_cache_version = None
         _write_json_object(self.index_file, {"items": items})
 
     @staticmethod

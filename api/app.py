@@ -12,15 +12,17 @@ from api import accounts, ai, attachments, image_tasks, prompts, system
 from api.errors import install_exception_handlers
 from api.support import resolve_web_asset, start_account_lifecycle_watcher
 from services.account_service import account_service
-from services.backup_service import backup_service
 from services.config import config
+from services.auth_service import auth_service
 from services.dashboard_metrics_service import dashboard_metrics_service
 from services.genbox_push_service import (
     shutdown_genbox_push_service,
     start_genbox_push_service,
 )
 from services.image_task_service import image_task_service
+from services.editable_file_task_service import editable_file_task_service
 from services.log_service import log_service
+from services.quota_settlement_retry import quota_settlement_retry
 from services.retention_cleanup_service import retention_cleanup_coordinator, start_retention_cleanup_scheduler
 from services.session_json_auto_import_service import session_json_auto_import_service
 from services.threadpool_capacity_service import apply_threadpool_capacity
@@ -40,8 +42,11 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         _configure_threadpool()
+        quota_settlement_retry.start()
+        await run_in_threadpool(auth_service.quota_recovery.start)
         start_genbox_push_service()
         image_task_service.start()
+        editable_file_task_service.start()
         try:
             projection_reset = await run_in_threadpool(
                 dashboard_metrics_service.reset_projection_schema_if_needed
@@ -83,7 +88,6 @@ def create_app() -> FastAPI:
             log_service,
             stop_event,
         )
-        backup_service.start()
         try:
             yield
         finally:
@@ -93,6 +97,9 @@ def create_app() -> FastAPI:
             dashboard_metrics_thread.join(timeout=1)
             await run_in_threadpool(cleanup_thread.join, RETENTION_SHUTDOWN_TIMEOUT_SECS)
             await run_in_threadpool(image_task_service.shutdown_cancel_pending_and_wait)
+            await run_in_threadpool(editable_file_task_service.shutdown_cancel_pending_and_wait)
+            await run_in_threadpool(auth_service.quota_recovery.shutdown)
+            await run_in_threadpool(quota_settlement_retry.shutdown)
             await run_in_threadpool(shutdown_genbox_push_service)
             try:
                 await run_in_threadpool(
@@ -101,7 +108,6 @@ def create_app() -> FastAPI:
                 )
             except Exception as exc:
                 logger.error({"event": "dashboard_metrics_shutdown_sync_failed", "error": str(exc)})
-            backup_service.stop()
     app = FastAPI(title="chatgpt2api", version=app_version, lifespan=lifespan)
     install_exception_handlers(app)
     app.add_middleware(

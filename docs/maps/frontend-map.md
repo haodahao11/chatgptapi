@@ -15,7 +15,8 @@ The route source is
 | `/login` | `Login.vue` | Auth adapter and redirect validation |
 | `/` | `Dashboard.vue` | `dashboard/useDashboardPage.ts`, `statsApi` |
 | `/accounts` | `Accounts.vue` | `accounts/useAccountsPage.ts`, account CRUD, selection, import, bulk-operation, and test runtimes |
-| `/settings` | `Settings.vue` | Settings configuration, WebDAV/R2 image storage targets, integrations, Prompt Sources, User Keys, backup, and external-source runtimes |
+| `/user-keys` | `UserKeys.vue` | User Key list, quota, batch actions, copy, TXT import/export; reuses the existing Key panel and runtime |
+| `/settings` | `Settings.vue` | Settings configuration, image storage targets, integrations, Prompt Sources, manual configuration JSON import/export, and external-source runtimes |
 | `/proxy` | `Proxy.vue` | Default-proxy, group, and node-import runtimes; `proxyApi` |
 | `/logs` | `Logs.vue` | Query, selection, export, and detail runtimes; `logsApi` |
 | `/monitor` | `Monitor.vue` | Realtime list and detail runtimes; `monitorApi` |

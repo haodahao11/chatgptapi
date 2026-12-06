@@ -34,12 +34,6 @@ _REMOVED_TOP_LEVEL_SETTINGS = (
     "image_preflight_token_refresh_enabled",
 )
 
-DEFAULT_BACKUP_INCLUDE = {
-    "image_tasks": True,
-    "editable_files": True,
-    "images": False,
-}
-
 _DATABASE_SETTINGS_REFRESH_INTERVAL_SECONDS = 1.0
 
 DEFAULT_IMAGE_STORAGE = {
@@ -139,43 +133,6 @@ def _normalize_positive_int(value: object, default: int, minimum: int = 0) -> in
     except (OverflowError, TypeError, ValueError):
         normalized = default
     return max(minimum, normalized)
-
-
-def _normalize_backup_include(value: object) -> dict[str, object]:
-    source = value if isinstance(value, dict) else {}
-    normalized = copy.deepcopy(source)
-    normalized.pop("register", None)
-    for key, default in DEFAULT_BACKUP_INCLUDE.items():
-        normalized[key] = _normalize_bool(source.get(key), default)
-    return normalized
-
-
-def _normalize_backup_settings(value: object) -> dict[str, object]:
-    source = value if isinstance(value, dict) else {}
-    normalized = copy.deepcopy(source)
-    normalized.pop("has_secret_access_key", None)
-    normalized.pop("has_passphrase", None)
-    normalized.update({
-        "enabled": _normalize_bool(source.get("enabled"), False),
-        "provider": "cloudflare_r2",
-        "account_id": str(source.get("account_id") or "").strip(),
-        "access_key_id": str(source.get("access_key_id") or "").strip(),
-        "secret_access_key": str(source.get("secret_access_key") or "").strip(),
-        "bucket": str(source.get("bucket") or "").strip(),
-        "prefix": str(source.get("prefix") or "backups").strip().strip("/") or "backups",
-        "interval_minutes": normalize_integer_setting(
-            "backup.interval_minutes",
-            source.get("interval_minutes"),
-        ),
-        "rotation_keep": normalize_integer_setting(
-            "backup.rotation_keep",
-            source.get("rotation_keep"),
-        ),
-        "encrypt": _normalize_bool(source.get("encrypt"), False),
-        "passphrase": str(source.get("passphrase") or "").strip(),
-        "include": _normalize_backup_include(source.get("include")),
-    })
-    return normalized
 
 
 def _normalize_image_storage_settings(value: object) -> dict[str, object]:
@@ -898,7 +855,7 @@ class ConfigStore:
             data["sensitive_words"] = self.sensitive_words
             data["ai_review"] = self.ai_review
             data["global_system_prompt"] = self.global_system_prompt
-            data["backup"] = self.get_backup_settings()
+            data.pop("backup", None)
             data["image_storage"] = self.get_image_storage_settings()
             data["genbox_push"] = self.get_genbox_push_settings()
             data["chat_completion_cache"] = self.get_chat_completion_cache_settings()
@@ -986,8 +943,7 @@ class ConfigStore:
                 from utils.helper import normalize_gif_models
 
                 updates["gif_models"] = normalize_gif_models(updates["gif_models"])
-            if "backup" in updates:
-                updates["backup"] = _normalize_backup_settings(updates.get("backup"))
+            updates.pop("backup", None)
             if "image_storage" in updates:
                 updates["image_storage"] = _normalize_image_storage_settings(updates.get("image_storage"))
                 _validate_image_storage_settings(updates["image_storage"])
@@ -1019,9 +975,6 @@ class ConfigStore:
             self.data = self._load()
             self._last_repository_refresh_at = monotonic()
         return self.get()
-
-    def get_backup_settings(self) -> dict[str, object]:
-        return _normalize_backup_settings(self.data.get("backup"))
 
     def get_image_storage_settings(self) -> dict[str, object]:
         return _normalize_image_storage_settings(self.data.get("image_storage"))

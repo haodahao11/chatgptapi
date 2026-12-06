@@ -736,7 +736,7 @@ const themeMode = ref<ThemeMode>(getStoredThemeMode())
 type RouteProgressPhase = 'idle' | 'running' | 'finishing'
 const pendingNavigationPath = ref('')
 const routeProgressPhase = ref<RouteProgressPhase>('idle')
-const cachedRouteNames = ['Dashboard', 'Studio', 'Accounts', 'Logs', 'Monitor', 'Gallery', 'Proxy', 'Settings']
+const cachedRouteNames = ['Dashboard', 'Studio', 'Accounts', 'Logs', 'Monitor', 'Gallery', 'Proxy', 'Settings', 'UserKeys']
 const cachedRouteMax = cachedRouteNames.length
 const themeOptions: { label: string; value: ThemeMode }[] = [
   { label: '浅色', value: 'light' },
@@ -787,6 +787,12 @@ const menuItems: NavigationItem[] = [
     capability: 'admin_console',
   },
   {
+    path: '/user-keys',
+    label: '用户秘钥',
+    icon: 'M7 3a5 5 0 1 0 4.58 7H14v3h3v3h4V8h-9.42A5 5 0 0 0 7 3zm0 3a2 2 0 1 1 0 4 2 2 0 0 1 0-4z',
+    capability: 'admin_console',
+  },
+  {
     path: '/logs',
     label: '日志管理',
     icon: 'M4 6h16v2H4V6zm0 5h16v2H4v-2zm0 5h10v2H4v-2z',
@@ -815,6 +821,7 @@ const menuItems: NavigationItem[] = [
 const routeTitleMap: Record<string, string> = {
   dashboard: '概览中心',
   accounts: '账号管理',
+  'user-keys': '用户秘钥',
   logs: '日志管理',
   gallery: '图片管理',
   proxy: '系统代理',
@@ -992,6 +999,7 @@ let updateReloadScheduled = false
 const routeViewLoaders: Record<string, () => Promise<unknown>> = {
   '/': () => import('@/views/Dashboard.vue'),
   '/accounts': () => import('@/views/Accounts.vue'),
+  '/user-keys': () => import('@/views/UserKeys.vue'),
   '/logs': () => import('@/views/Logs.vue'),
   '/gallery': () => import('@/views/Gallery.vue'),
   '/monitor': () => import('@/views/Monitor.vue'),

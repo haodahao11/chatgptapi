@@ -1,6 +1,6 @@
-import { computed, onDeactivated, onScopeDispose, ref } from 'vue'
+import { computed, onDeactivated, onScopeDispose, ref, watch } from 'vue'
 
-import { userKeysApi, type UserKey, type UserKeyBatchUpdatePayload, type UserKeyUpdatePayload } from '@/api/userKeys'
+import { userKeysApi, type UserKey, type UserKeyFilter, type UserKeyBatchUpdatePayload, type UserKeyUpdatePayload } from '@/api/userKeys'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import type { usePageRuntime } from '@/composables/usePageRuntime'
 import { usePageQuery } from '@/composables/usePageQuery'
@@ -41,9 +41,26 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
   const userKeys = ref<UserKey[]>([])
   const userKeyKeyword = ref('')
   const selectedIds = ref<string[]>([])
-  const selectAll = ref(false)
+  const allMatchingSelected = ref(false)
+  const excludedIds = ref<string[]>([])
+  const createdDate = ref('')
+  const statusFilter = ref<UserKeyFilter['status']>('all')
+  const currentPage = ref(1)
+  const pageSize = ref(20)
+  const total = ref(0)
+  const totalChatRemaining = ref(0)
+  const totalImageRemaining = ref(0)
+  const loadedFilter = ref<UserKeyFilter | null>(null)
+  const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
+  const selectedCount = computed(() => allMatchingSelected.value
+    ? Math.max(0, total.value - excludedIds.value.length) : selectedIds.value.length)
+  const selectAll = computed(() => total.value > 0 && selectedCount.value === total.value)
+  const visibleSelectedIds = computed(() => allMatchingSelected.value
+    ? userKeys.value.filter(item => !excludedIds.value.includes(item.id)).map(item => item.id)
+    : selectedIds.value)
   const userKeysLoaded = ref(false)
   const userKeysLoading = ref(false)
+  const userKeysError = ref('')
   const userKeyBusy = ref('')
   const userKeyModal = ref<'create' | 'edit' | 'batch-edit' | ''>('')
   const editingUserKey = ref<UserKey | null>(null)
@@ -53,13 +70,30 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
   const confirmDialog = useConfirmDialog()
   let rawKeyClearTimer: ReturnType<typeof window.setTimeout> | null = null
 
-  const selectedKeys = computed(() => userKeys.value.filter(item => selectedIds.value.includes(item.id)))
-  const totalChatRemaining = computed(() =>
-    userKeys.value.reduce((sum, item) => sum + (item.chat_limit > 0 ? Math.max(0, item.chat_limit - item.chat_used) : 0), 0),
-  )
-  const totalImageRemaining = computed(() =>
-    userKeys.value.reduce((sum, item) => sum + (item.image_limit > 0 ? Math.max(0, item.image_limit - item.image_used) : 0), 0),
-  )
+  const selectedKeys = computed(() => userKeys.value.filter(item => visibleSelectedIds.value.includes(item.id)))
+  let listController: AbortController | null = null
+
+  function currentFilter(): UserKeyFilter {
+    const date = createdDate.value ? new Date(createdDate.value + 'T00:00:00') : new Date()
+    return {
+      keyword: userKeyKeyword.value, status: statusFilter.value,
+      created_date: createdDate.value || null, timezone_offset_minutes: date.getTimezoneOffset(),
+    }
+  }
+
+  function selectionPayload() {
+    return {
+      ids: allMatchingSelected.value ? [] : [...selectedIds.value],
+      all: allMatchingSelected.value,
+      filter: loadedFilter.value ?? currentFilter(), excluded_ids: [...excludedIds.value],
+    }
+  }
+
+  function resetSelection() {
+    selectedIds.value = []
+    excludedIds.value = []
+    allMatchingSelected.value = false
+  }
 
   function clearNewUserKeys() {
     if (rawKeyClearTimer !== null) {
@@ -76,25 +110,6 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
     rawKeyClearTimer = window.setTimeout(clearNewUserKeys, 120000)
   }
 
-  function upsertUserKey(item: UserKey) {
-    const index = userKeys.value.findIndex(candidate => candidate.id === item.id)
-    if (index < 0) {
-      userKeys.value = [...userKeys.value, item]
-      return
-    }
-    userKeys.value = userKeys.value.map(candidate => candidate.id === item.id ? item : candidate)
-  }
-
-  function upsertUserKeys(items: UserKey[]) {
-    for (const item of items) upsertUserKey(item)
-  }
-
-  function syncSelection() {
-    const valid = new Set(userKeys.value.map(item => item.id))
-    selectedIds.value = selectedIds.value.filter(id => valid.has(id))
-    selectAll.value = userKeys.value.length > 0 && selectedIds.value.length === userKeys.value.length
-  }
-
   onDeactivated(clearNewUserKeys)
   onScopeDispose(clearNewUserKeys)
 
@@ -102,6 +117,7 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
     runtime: options.runtime,
     key: options.requestKey,
     loading: userKeysLoading,
+    error: userKeysError,
     errorMessage: '加载用户密钥失败',
   })
 
@@ -146,7 +162,7 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
   }
 
   function openBatchEditModal() {
-    if (!selectedIds.value.length) {
+    if (!selectedCount.value) {
       toast.error('请先选择要修改的用户密钥')
       return
     }
@@ -166,21 +182,49 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
   }
 
   async function loadUserKeys() {
+    if (!options.runtime.canRun.value) {
+      userKeysLoaded.value = false
+      return
+    }
+    listController?.abort()
+    const controller = new AbortController()
+    listController = controller
+    const filter = currentFilter()
     await userKeysQuery.run(
-      () => userKeysApi.list(userKeyKeyword.value),
+      () => userKeysApi.page({ ...filter, page: currentPage.value, page_size: pageSize.value }, controller.signal),
       {
         apply: (response) => {
           userKeys.value = Array.isArray(response.items) ? response.items : []
           userKeysLoaded.value = true
-          syncSelection()
+          total.value = response.total
+          loadedFilter.value = filter
+          currentPage.value = response.page
+          totalChatRemaining.value = response.total_chat_remaining
+          totalImageRemaining.value = response.total_image_remaining
         },
         onError: (message) => {
-          userKeys.value = []
           toast.error(message)
         },
       },
     )
+    if (listController === controller) listController = null
   }
+
+  function setPage(page: number) {
+    if (page < 1 || page > pageCount.value || page === currentPage.value) return
+    currentPage.value = page
+    void loadUserKeys()
+  }
+
+  watch([createdDate, statusFilter, pageSize], () => {
+    currentPage.value = 1
+    resetSelection()
+    if (options.runtime.canRun.value) void loadUserKeys()
+  })
+  watch(userKeyKeyword, () => {
+    currentPage.value = 1
+    resetSelection()
+  })
 
   function buildUpdates(form: UserKeyForm): UserKeyUpdatePayload {
     return {
@@ -204,11 +248,11 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
         image_limit: userKeyForm.value.image_limit,
         concurrency_limit: userKeyForm.value.concurrency_limit,
       })
-      upsertUserKeys(response.items)
       revealNewUserKeys(response.raw_keys)
       toast.success(`已创建 ${response.items.length} 条用户密钥`)
       userKeyModal.value = ''
       resetUserKeyForm()
+      await loadUserKeys()
     } catch (error) {
       toast.error(errorMessage(error, '创建用户密钥失败'))
     } finally {
@@ -225,11 +269,11 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
     if (nextKey) updates.key = nextKey
     userKeyBusy.value = item.id
     try {
-      const response = await userKeysApi.update(item.id, updates)
-      upsertUserKey(response.item)
+      await userKeysApi.update(item.id, updates)
       toast.success('用户密钥已更新')
       userKeyModal.value = ''
       resetUserKeyForm()
+      await loadUserKeys()
     } catch (error) {
       toast.error(errorMessage(error, '更新用户密钥失败'))
     } finally {
@@ -240,16 +284,16 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
   async function batchUpdateUserKeys() {
     userKeyBusy.value = 'batch'
     const payload: UserKeyBatchUpdatePayload = {
-      ids: selectedIds.value,
-      all: false,
+      ...selectionPayload(),
       updates: buildUpdates(userKeyForm.value),
     }
     try {
       const response = await userKeysApi.batchUpdate(payload)
-      upsertUserKeys(response.items)
       toast.success(`已修改 ${response.items.length} 条用户密钥`)
       userKeyModal.value = ''
       resetUserKeyForm()
+      resetSelection()
+      await loadUserKeys()
     } catch (error) {
       toast.error(errorMessage(error, '批量修改失败'))
     } finally {
@@ -260,9 +304,9 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
   async function toggleUserKey(item: UserKey) {
     userKeyBusy.value = item.id
     try {
-      const response = await userKeysApi.update(item.id, { enabled: !item.enabled })
-      upsertUserKey(response.item)
+      await userKeysApi.update(item.id, { enabled: !item.enabled })
       toast.success(item.enabled ? '用户密钥已禁用' : '用户密钥已启用')
+      await loadUserKeys()
     } catch (error) {
       toast.error(errorMessage(error, '更新用户密钥失败'))
     } finally {
@@ -271,18 +315,18 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
   }
 
   async function setSelectedEnabled(enabled: boolean) {
-    if (!selectedIds.value.length) {
+    if (!selectedCount.value) {
       toast.error('请先选择要修改的用户密钥')
       return
     }
     userKeyBusy.value = 'batch'
     try {
       const response = await userKeysApi.batchUpdate({
-        ids: selectedIds.value,
-        all: false,
+        ...selectionPayload(),
         updates: { enabled },
       })
-      upsertUserKeys(response.items)
+      resetSelection()
+      await loadUserKeys()
       toast.success(enabled ? `已启用 ${response.items.length} 条` : `已禁用 ${response.items.length} 条`)
     } catch (error) {
       toast.error(errorMessage(error, '批量修改失败'))
@@ -303,8 +347,10 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
     try {
       const response = await userKeysApi.delete(item.id)
       userKeys.value = userKeys.value.filter(candidate => !response.deleted_ids.includes(candidate.id))
-      syncSelection()
+      selectedIds.value = selectedIds.value.filter(id => !response.deleted_ids.includes(id))
+      excludedIds.value = excludedIds.value.filter(id => !response.deleted_ids.includes(id))
       toast.success('用户密钥已删除')
+      await loadUserKeys()
     } catch (error) {
       toast.error(errorMessage(error, '删除用户密钥失败'))
     } finally {
@@ -313,23 +359,22 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
   }
 
   async function deleteSelectedUserKeys() {
-    if (!selectedIds.value.length) {
+    if (!selectedCount.value) {
       toast.error('请先选择要删除的用户密钥')
       return
     }
     const confirmed = await confirmDialog.ask({
       title: '批量删除用户密钥',
-      message: `确定删除选中的 ${selectedIds.value.length} 条用户密钥吗？`,
+      message: `确定删除选中的 ${selectedCount.value} 条用户密钥吗？`,
       confirmText: '删除',
       cancelText: '取消',
     })
     if (!confirmed) return
     userKeyBusy.value = 'batch'
     try {
-      const response = await userKeysApi.batchDelete({ ids: selectedIds.value, all: false })
-      const ids = new Set(response.deleted_ids)
-      userKeys.value = userKeys.value.filter(candidate => !ids.has(candidate.id))
-      syncSelection()
+      const response = await userKeysApi.batchDelete(selectionPayload())
+      resetSelection()
+      await loadUserKeys()
       toast.success(`已删除 ${response.deleted_ids.length} 条用户密钥`)
     } catch (error) {
       toast.error(errorMessage(error, '批量删除失败'))
@@ -393,33 +438,45 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
   }
 
   function toggleSelectAll() {
-    selectAll.value = !selectAll.value
-    selectedIds.value = selectAll.value ? userKeys.value.map(item => item.id) : []
+    if (userKeysLoading.value || userKeyBusy.value) return
+    const select = !selectAll.value
+    resetSelection()
+    allMatchingSelected.value = select
   }
 
   function toggleSelectItem(id: string) {
+    if (userKeysLoading.value || userKeyBusy.value) return
+    if (allMatchingSelected.value) {
+      excludedIds.value = excludedIds.value.includes(id)
+        ? excludedIds.value.filter(value => value !== id) : [...excludedIds.value, id]
+      return
+    }
     selectedIds.value = selectedIds.value.includes(id)
       ? selectedIds.value.filter(value => value !== id)
       : [...selectedIds.value, id]
-    selectAll.value = userKeys.value.length > 0 && selectedIds.value.length === userKeys.value.length
   }
 
   function invalidate() {
     clearNewUserKeys()
     userKeysQuery.invalidate()
+    listController?.abort()
+    listController = null
     userKeysLoaded.value = false
   }
 
   return {
     userKeys,
     userKeyKeyword,
-    selectedIds,
+    selectedIds: visibleSelectedIds,
+    selectedCount,
+    createdDate, statusFilter, currentPage, pageSize, total, pageCount, setPage,
     selectAll,
     selectedKeys,
     totalChatRemaining,
     totalImageRemaining,
     userKeysLoaded,
     userKeysLoading,
+    userKeysError,
     userKeyBusy,
     userKeyModal,
     editingUserKey,

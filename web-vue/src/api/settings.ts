@@ -5,12 +5,6 @@ import type {
   SettingsView,
 } from '@/types/api'
 
-export interface BackupTestResult {
-  ok: boolean
-  status?: number
-  error?: string | null
-}
-
 export interface ImageStorageTestResult {
   ok: boolean
   status?: number
@@ -101,32 +95,22 @@ export interface AccountCleanupResult {
   auto_remove_rate_limited_accounts: boolean
 }
 
-export interface BackupState {
-  running?: boolean
-  last_status?: string
-  last_started_at?: string
-  last_finished_at?: string
-  last_object_key?: string
-  last_error?: string
-}
-
-export interface BackupItem {
-  key: string
-  name?: string
-  size?: number
-  size_bytes?: number
-  last_modified?: string
-  encrypted?: boolean
-}
-
-export interface BackupRunResult {
-  key: string
-  size: number
-  encrypted: boolean
+export interface ConfigurationBackup {
+  format: 'chatgpt2api-system-settings'
+  version: 1
+  generated_at: string
+  app_version: string
+  configuration: Record<string, unknown>
 }
 
 export type ThirdPartyAppsSettings = Settings['third_party_apps']
 export const PUBLIC_SETTINGS_CHANGED_EVENT = 'chatgpt2api:public-settings-changed'
+
+export function isConfigurationSavedRefreshError(error: unknown): boolean {
+  if (!isRecord(error) || !isRecord(error.data) || !isRecord(error.data.detail)) return false
+  return error.data.detail.code === 'configuration_saved_runtime_refresh_failed'
+    && error.data.detail.saved === true
+}
 
 export interface PublicThirdPartyAppsSettings {
   infinite_canvas: {
@@ -220,17 +204,15 @@ export const settingsApi = {
     return response
   },
 
-  testBackup: () =>
-    apiClient.post<Record<string, never>, { result: BackupTestResult }>('/api/backup/test', {}),
+  exportConfiguration: () =>
+    apiClient.get<never, ConfigurationBackup>('/api/settings/backup/export', {
+      headers: { 'Cache-Control': 'no-store' },
+    }),
 
-  listBackups: () =>
-    apiClient.get<never, { items: BackupItem[]; state: BackupState }>('/api/backups'),
-
-  runBackup: () =>
-    apiClient.post<Record<string, never>, { result: BackupRunResult }>('/api/backups/run', {}),
-
-  deleteBackup: (key: string) =>
-    apiClient.post<{ key: string }, { ok: boolean }>('/api/backups/delete', { key }),
+  importConfiguration: (payload: string) =>
+    apiClient.post<string, SettingsMutationResult>('/api/settings/backup/import', payload, {
+      headers: { 'Content-Type': 'application/json' },
+    }),
 
   testImageStorage: () =>
     apiClient.post<Record<string, never>, { result: ImageStorageTestResult }>('/api/image-storage/test', {}),

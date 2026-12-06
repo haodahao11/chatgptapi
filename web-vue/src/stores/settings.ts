@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import {
   prepareSettingsForEdit,
+  isConfigurationSavedRefreshError,
   PUBLIC_SETTINGS_CHANGED_EVENT,
   settingsApi,
   type SettingsPatch,
@@ -13,6 +14,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const settings = ref<Settings | null>(null)
   const view = ref<SettingsView | null>(null)
   const isLoading = ref(false)
+  const configurationRestoreWarning = ref('')
   let loadSeq = 0
 
   async function loadSettings() {
@@ -39,6 +41,11 @@ export const useSettingsStore = defineStore('settings', () => {
       ...patch,
       revision,
     })
+    applyMutationResult(response)
+    return response
+  }
+
+  function applyMutationResult(response: SettingsMutationResult) {
     view.value = response
     settings.value = prepareSettingsForEdit(response.settings)
     isLoading.value = false
@@ -46,14 +53,34 @@ export const useSettingsStore = defineStore('settings', () => {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event(PUBLIC_SETTINGS_CHANGED_EVENT))
     }
-    return response
+  }
+
+  async function restoreConfiguration(payload: string): Promise<SettingsMutationResult> {
+    loadSeq += 1
+    try {
+      const response = await settingsApi.importConfiguration(payload)
+      applyMutationResult(response)
+      configurationRestoreWarning.value = ''
+      return response
+    } catch (error) {
+      if (isConfigurationSavedRefreshError(error)) {
+        configurationRestoreWarning.value = '配置已保存，但运行配置刷新失败。请检查服务日志并重启服务，不要重复导入。'
+        // 数据库已经保存，旧版本和旧草稿不能再作为下一次保存的依据。
+        view.value = null
+        settings.value = null
+        isLoading.value = false
+      }
+      throw error
+    }
   }
 
   return {
     settings,
     view,
     isLoading,
+    configurationRestoreWarning,
     loadSettings,
     updateSettingsPatch,
+    restoreConfiguration,
   }
 })

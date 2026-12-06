@@ -62,6 +62,21 @@ class _DictionaryRepository:
                 {"key": self.lock_name},
             )
 
+    def read_in_session(self, session: Any) -> dict[str, object]:
+        row = session.get(self.model, 1, with_for_update=True)
+        return self._dictionary(row.data if row is not None else None)
+
+    def replace_in_session(self, session: Any, values: Mapping[str, object]) -> None:
+        """参与配置恢复的同一事务，由调用方统一提交。"""
+        payload = self._dictionary(values)
+        row = session.get(self.model, 1, with_for_update=True)
+        now = datetime.now(timezone.utc)
+        if row is None:
+            session.add(self.model(id=1, data=payload, updated_at=now))
+        elif row.data != payload:
+            row.data = payload
+            row.updated_at = now
+
     def get(self) -> dict[str, object]:
         session = self.Session()
         try:

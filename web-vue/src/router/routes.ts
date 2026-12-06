@@ -36,6 +36,12 @@ export const appRoutes: RouteRecordRaw[] = [
         meta: { requiredCapability: 'admin_console' },
       },
       {
+        path: 'user-keys',
+        name: 'user-keys',
+        component: () => import('@/views/UserKeys.vue'),
+        meta: { requiredCapability: 'admin_console' },
+      },
+      {
         path: 'proxy',
         name: 'proxy',
         component: () => import('@/views/Proxy.vue'),

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from typing import Literal, cast
+from uuid import uuid4
 
 from services.account_processing import account_processing_slot
 from services.account_service import account_service
@@ -143,13 +144,11 @@ class AccountTestService:
     @staticmethod
     def _execute_chat(account: dict[str, object], *, model: str, prompt: str) -> str:
         access_token = str(account.get("access_token") or "").strip()
-        active_token = account_service.ensure_access_token(
-            access_token,
-            event="account_test_chat",
-            raise_on_error=True,
-        )
         backend: OpenAIBackendAPI | None = None
-        with account_processing_slot():
+        with account_processing_slot(wait=False):
+            active_token = account_service.try_acquire_account(access_token)
+            if not active_token:
+                raise RuntimeError("账号不可用或并发已满，请稍后测试")
             try:
                 backend = OpenAIBackendAPI(access_token=active_token)
                 text = "".join(
@@ -162,8 +161,11 @@ class AccountTestService:
                     if event.get("type") == "conversation.delta"
                 ).strip()
             finally:
-                if backend is not None:
-                    backend.close()
+                try:
+                    if backend is not None:
+                        backend.close()
+                finally:
+                    account_service.release_text_account(active_token)
         account_service.mark_text_used(active_token)
         return text
 
@@ -177,16 +179,17 @@ class AccountTestService:
         trace_image_perf: bool,
     ) -> tuple[list[str], dict[str, object]]:
         access_token = str(account.get("access_token") or "").strip()
-        active_token = account_service.ensure_access_token(
-            access_token,
-            event="account_test_image",
-            raise_on_error=True,
-            image_scope=True,
-        )
+        reservation_id = uuid4().hex
         backend: OpenAIBackendAPI | None = None
-        with account_processing_slot():
+        with account_processing_slot(wait=False):
+            active_token = account_service.try_acquire_account(
+                access_token, image_reservation_id=reservation_id,
+            )
+            if not active_token:
+                raise RuntimeError("账号不可用、图片额度暂不可分配或并发已满，请稍后测试")
             try:
                 backend = OpenAIBackendAPI(access_token=active_token)
+                backend.before_image_submit = lambda: account_service.mark_image_request_submitted(reservation_id)
                 request = ConversationRequest(
                     model=model,
                     prompt=prompt,
@@ -200,30 +203,42 @@ class AccountTestService:
                     else stream_image_outputs
                 )
                 result = collect_image_outputs(stream(backend, request))
+                images = [
+                    str(item).strip()
+                    for item in result.get("_image_urls", [])
+                    if str(item).strip()
+                ]
+                if not images:
+                    for item in result.get("data", []):
+                        if not isinstance(item, dict):
+                            continue
+                        url = str(item.get("url") or "").strip()
+                        if url:
+                            images.append(url)
+                            continue
+                        encoded = str(item.get("b64_json") or "").strip()
+                        if encoded:
+                            images.append(f"data:image/png;base64,{encoded}")
+                if not images:
+                    raise RuntimeError("上游没有返回图片")
+
+                updated = account_service.mark_image_result(
+                    active_token, True, reservation_id=reservation_id,
+                )
             finally:
-                if backend is not None:
-                    backend.close()
+                consumed = (
+                    True if backend is not None and backend.image_generation_completed
+                    else None if backend is not None and backend.image_generation_submitted
+                    else False
+                )
+                try:
+                    if backend is not None:
+                        backend.close()
+                finally:
+                    account_service.release_image_slot(
+                        active_token, reservation_id=reservation_id, quota_consumed=consumed,
+                    )
 
-        images = [
-            str(item).strip()
-            for item in result.get("_image_urls", [])
-            if str(item).strip()
-        ]
-        if not images:
-            for item in result.get("data", []):
-                if not isinstance(item, dict):
-                    continue
-                url = str(item.get("url") or "").strip()
-                if url:
-                    images.append(url)
-                    continue
-                encoded = str(item.get("b64_json") or "").strip()
-                if encoded:
-                    images.append(f"data:image/png;base64,{encoded}")
-        if not images:
-            raise RuntimeError("上游没有返回图片")
-
-        updated = account_service.mark_image_result(active_token, True)
         if updated is None:
             raise RuntimeError("图片已生成，但账号额度更新失败")
         return list(dict.fromkeys(images)), updated

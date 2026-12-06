@@ -50,42 +50,42 @@
       <p class="mt-2 break-all font-mono text-xs">{{ newUserKeys.join('\n') }}</p>
     </div>
 
-    <div v-if="userKeys.length" class="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border border-border bg-card px-3 py-3">
+    <div class="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border border-border bg-card px-3 py-3">
       <label class="flex items-center gap-2 text-xs text-muted-foreground">
         创建日期
-        <Input v-model="createdDate" type="date" class="w-40" aria-label="按创建日期筛选" />
+        <Input :model-value="createdDate" type="date" class="w-40" aria-label="按创建日期筛选" @update:model-value="value => emit('update:created-date', String(value))" />
       </label>
       <label class="flex items-center gap-2 text-xs text-muted-foreground">
         状态
-        <select v-model="statusFilter" class="h-9 rounded-lg border border-border bg-background px-2 text-sm text-foreground">
+        <select :value="statusFilter" class="h-9 rounded-lg border border-border bg-background px-2 text-sm text-foreground" @change="emit('update:status-filter', ($event.target as HTMLSelectElement).value as UserKeyFilter['status'])">
           <option value="all">全部</option><option value="normal">正常</option><option value="invalid">失效</option>
         </select>
       </label>
       <label class="flex items-center gap-2 text-sm">
-        <Checkbox :model-value="selectAll" @update:model-value="$emit('toggle-select-all')" />
-        全选
+        <Checkbox :model-value="selectAll" :disabled="userKeysLoading || Boolean(userKeyBusy)" @update:model-value="$emit('toggle-select-all')" />
+        全选筛选结果
       </label>
-      <span class="text-xs text-muted-foreground">已选 {{ selectedIds.length }} 条</span>
+      <span class="text-xs text-muted-foreground">已选 {{ selectedCount }} 条</span>
       <div class="ml-auto flex flex-wrap items-center gap-2">
-        <Button size="xs" variant="outline" :disabled="userKeyBusy === 'batch'" @click="$emit('batch-enable')">批量启用</Button>
-        <Button size="xs" variant="outline" :disabled="userKeyBusy === 'batch'" @click="$emit('batch-disable')">批量禁用</Button>
-        <Button size="xs" variant="outline" :disabled="userKeyBusy === 'batch'" @click="$emit('batch-edit')">批量修改</Button>
-        <Button size="xs" variant="outline" root-class="text-rose-600" :disabled="userKeyBusy === 'batch'" @click="$emit('batch-delete')">批量删除</Button>
+        <Button size="xs" variant="outline" :disabled="userKeysLoading || Boolean(userKeyBusy) || !selectedCount" @click="$emit('batch-enable')">批量启用</Button>
+        <Button size="xs" variant="outline" :disabled="userKeysLoading || Boolean(userKeyBusy) || !selectedCount" @click="$emit('batch-disable')">批量禁用</Button>
+        <Button size="xs" variant="outline" :disabled="userKeysLoading || Boolean(userKeyBusy) || !selectedCount" @click="$emit('batch-edit')">批量修改</Button>
+        <Button size="xs" variant="outline" root-class="text-rose-600" :disabled="userKeysLoading || Boolean(userKeyBusy) || !selectedCount" @click="$emit('batch-delete')">批量删除</Button>
       </div>
     </div>
 
     <PageLoadingState
-      v-if="userKeysLoading"
+      v-if="userKeysLoading && !userKeys.length"
       compact
       title="正在加载用户密钥"
       description="读取普通用户密钥列表。"
     />
-    <StateBlock v-else-if="userKeys.length === 0" compact dashed>
-      暂无普通用户密钥。创建后可以分发给只需要画图入口的用户。
+    <StateBlock v-else-if="!userKeys.length && userKeysError" compact dashed>
+      {{ userKeysError }}，请点击刷新密钥重试。
     </StateBlock>
-    <div v-else-if="filteredUserKeys.length === 0" class="rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
-      当前筛选条件下没有用户密钥。
-    </div>
+    <StateBlock v-else-if="userKeys.length === 0" compact dashed>
+      {{ keyword || createdDate || statusFilter !== 'all' ? '当前筛选条件下没有用户密钥。' : '暂无普通用户密钥。创建后可以分发给用户。' }}
+    </StateBlock>
     <div v-else class="overflow-x-auto rounded-xl border border-border">
       <table class="w-full min-w-[1120px] border-collapse text-left text-sm">
         <thead class="bg-muted/40 text-xs text-muted-foreground"><tr>
@@ -94,7 +94,7 @@
           <th class="px-3 py-3">并发</th><th class="px-3 py-3">状态</th><th class="px-3 py-3">操作</th>
         </tr></thead>
         <tbody class="divide-y divide-border">
-      <tr v-for="item in pagedUserKeys" :key="item.id" :class="{ 'opacity-60': isExhausted(item) }">
+      <tr v-for="item in userKeys" :key="item.id" :class="{ 'opacity-60': isExhausted(item) }">
         <td class="px-3 py-3"><Checkbox :model-value="selectedIds.includes(item.id)" @update:model-value="$emit('toggle-select', item.id)" /></td>
         <td class="max-w-40 truncate px-3 py-3 font-medium text-foreground">{{ item.name || '--' }}</td>
         <td class="px-3 py-3 font-mono text-xs text-muted-foreground">{{ keyPreview(item) }}</td>
@@ -113,27 +113,28 @@
         </tbody>
       </table>
     </div>
-    <div v-if="filteredUserKeys.length" class="flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">
+    <p v-if="userKeysError && userKeys.length" class="text-xs text-amber-700 dark:text-amber-400" role="alert">{{ userKeysError }}，当前保留上次加载结果。</p>
+    <div v-if="total" class="flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">
       <div class="flex items-center gap-2">
         <span>每页</span>
-        <select v-model.number="pageSize" class="h-8 rounded-md border border-border bg-background px-2 text-foreground" aria-label="每页显示数量">
+        <select :value="pageSize" class="h-8 rounded-md border border-border bg-background px-2 text-foreground" aria-label="每页显示数量" @change="emit('update:page-size', Number(($event.target as HTMLSelectElement).value))">
           <option :value="20">20</option><option :value="50">50</option><option :value="100">100</option><option :value="200">200</option>
         </select>
-        <span>条，共 {{ filteredUserKeys.length }} 条</span>
+        <span>条，共 {{ total }} 条</span>
       </div>
       <div class="flex items-center gap-2">
-        <Button size="xs" variant="outline" :disabled="currentPage <= 1" @click="currentPage--">上一页</Button>
+        <Button size="xs" variant="outline" :disabled="currentPage <= 1 || userKeysLoading" @click="emit('page', currentPage - 1)">上一页</Button>
         <span>第 {{ currentPage }} / {{ pageCount }} 页</span>
-        <Button size="xs" variant="outline" :disabled="currentPage >= pageCount" @click="currentPage++">下一页</Button>
+        <Button size="xs" variant="outline" :disabled="currentPage >= pageCount || userKeysLoading" @click="emit('page', currentPage + 1)">下一页</Button>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { ref } from 'vue'
 import { Button, Checkbox, Input } from 'nanocat-ui'
-import type { UserKey } from '@/api/userKeys'
+import type { UserKey, UserKeyFilter } from '@/api/userKeys'
 import PageLoadingState from '@/components/ai/PageLoadingState.vue'
 import StateBadge from '@/components/ai/StateBadge.vue'
 import StateBlock from '@/components/ai/StateBlock.vue'
@@ -142,6 +143,10 @@ import { formatDateTime } from '@/views/settings/settingsView'
 const emit = defineEmits<{
   load: []
   'update:keyword': [value: string]
+  'update:created-date': [value: string]
+  'update:status-filter': [value: UserKeyFilter['status']]
+  'update:page-size': [value: number]
+  page: [value: number]
   export: []
   'import-file': [file: File]
   create: []
@@ -158,42 +163,27 @@ const emit = defineEmits<{
   'batch-delete': []
 }>()
 
-const props = defineProps<{
+defineProps<{
   keyword: string
   userKeys: UserKey[]
   selectedIds: string[]
   selectAll: boolean
+  selectedCount: number
+  createdDate: string
+  statusFilter: UserKeyFilter['status']
+  currentPage: number
+  pageSize: number
+  total: number
+  pageCount: number
   totalChatRemaining: number
   totalImageRemaining: number
   userKeysLoading: boolean
+  userKeysError: string
   userKeyBusy: string
   newUserKeys: string[]
 }>()
 
-const createdDate = ref('')
-const statusFilter = ref<'all' | 'normal' | 'invalid'>('all')
-const currentPage = ref(1)
-const pageSize = ref(20)
 const importInput = ref<HTMLInputElement | null>(null)
-const filteredUserKeys = computed(() => props.userKeys.filter((item) => {
-  const timestamp = Date.parse(item.created_at || '')
-  if (createdDate.value) {
-    if (!Number.isFinite(timestamp)) return false
-    const createdAt = new Date(timestamp)
-    const itemDate = [createdAt.getFullYear(), String(createdAt.getMonth() + 1).padStart(2, '0'), String(createdAt.getDate()).padStart(2, '0')].join('-')
-    if (itemDate !== createdDate.value) return false
-  }
-  if (statusFilter.value === 'invalid' && item.status !== 'invalid') return false
-  if (statusFilter.value === 'normal' && item.status !== 'normal') return false
-  return true
-}))
-const pageCount = computed(() => Math.max(1, Math.ceil(filteredUserKeys.value.length / pageSize.value)))
-const pagedUserKeys = computed(() => {
-  const start = (currentPage.value - 1) * pageSize.value
-  return filteredUserKeys.value.slice(start, start + pageSize.value)
-})
-watch([createdDate, statusFilter, pageSize, () => props.keyword], () => { currentPage.value = 1 })
-watch(pageCount, value => { if (currentPage.value > value) currentPage.value = value })
 
 function onImportFileChange(event: Event) {
   const input = event.target as HTMLInputElement

@@ -11,8 +11,6 @@ from typing import Any, Iterable, Mapping
 
 from contracts.settings import (
     AIReviewSettings,
-    BackupIncludeSettings,
-    BackupSettings,
     CFBedEndpointSettings,
     GenBoxPushSettings,
     ImageStorageSettings,
@@ -35,7 +33,6 @@ from contracts.settings_specification import (
     numeric_setting_spec,
 )
 from services.config import (
-    DEFAULT_BACKUP_INCLUDE,
     DEFAULT_GENBOX_PUSH,
     DEFAULT_IMAGE_STORAGE,
     DEFAULT_PROXY_RUNTIME,
@@ -83,7 +80,6 @@ _MANAGED_TOP_LEVEL_FIELDS = (
     "ai_review",
     "image_storage",
     "genbox_push",
-    "backup",
     "third_party_apps",
 )
 
@@ -91,8 +87,6 @@ _SENSITIVE_PATHS = (
     ("ai_review", "api_key"),
     ("image_storage", "webdav_password"),
     ("genbox_push", "push_key"),
-    ("backup", "secret_access_key"),
-    ("backup", "passphrase"),
     ("proxy_runtime", "clearance", "cf_cookies"),
     ("proxy_runtime", "clearance", "cf_clearance"),
 )
@@ -298,21 +292,6 @@ _FIELD_SPECS: dict[str, dict[str, Any]] = {
     "genbox_push.push_key": _field_metadata("", sensitive=True),
     "genbox_push.timeout_secs": _field_metadata(20, min=5, max=120, unit="seconds"),
     "genbox_push.auto_push_after_studio": _field_metadata(False),
-    "backup.enabled": _field_metadata(False),
-    "backup.provider": _field_metadata("cloudflare_r2", options=("cloudflare_r2",), read_only=True),
-    "backup.account_id": _field_metadata(""),
-    "backup.access_key_id": _field_metadata(""),
-    "backup.secret_access_key": _field_metadata("", sensitive=True),
-    "backup.bucket": _field_metadata(""),
-    "backup.prefix": _field_metadata("backups"),
-    "backup.interval_minutes": _numeric_field_metadata("backup.interval_minutes"),
-    "backup.rotation_keep": _numeric_field_metadata("backup.rotation_keep"),
-    "backup.encrypt": _field_metadata(False),
-    "backup.passphrase": _field_metadata("", sensitive=True),
-    **{
-        f"backup.include.{key}": _field_metadata(value)
-        for key, value in DEFAULT_BACKUP_INCLUDE.items()
-    },
     "third_party_apps.infinite_canvas.enabled": _field_metadata(False),
     "third_party_apps.infinite_canvas.url": _field_metadata("https://canvas.best"),
 }
@@ -329,6 +308,11 @@ class SettingsManagementService:
         with self._mutation_lock, self._config_lock():
             effective, stored = self._snapshots()
             return self._build_view(effective, stored)
+
+    def configuration_backup_values(self, stored: dict[str, Any]) -> dict[str, Any]:
+        """仅供管理员手动备份使用，包含默认设置与未脱敏的已保存配置。"""
+        defaults = self._project_settings(stored, stored).model_dump(mode="python")
+        return _deep_merge(defaults, stored)
 
     def public_third_party_apps_view(self) -> PublicThirdPartyAppsView:
         with self._mutation_lock, self._config_lock():
@@ -475,9 +459,6 @@ class SettingsManagementService:
         ]
         genbox_push = _dict(effective.get("genbox_push"))
         stored_genbox_push = _dict(stored.get("genbox_push"))
-        backup = _dict(effective.get("backup"))
-        stored_backup = _dict(stored.get("backup"))
-        backup_include = _dict(backup.get("include"))
         third_party_apps = _dict(effective.get("third_party_apps"))
         infinite_canvas = _dict(third_party_apps.get("infinite_canvas"))
 
@@ -636,31 +617,6 @@ class SettingsManagementService:
                 has_push_key=bool(_text(stored_genbox_push.get("push_key"))),
                 timeout_secs=max(5, min(120, int(genbox_push.get("timeout_secs") or DEFAULT_GENBOX_PUSH["timeout_secs"]))),
                 auto_push_after_studio=_bool(genbox_push.get("auto_push_after_studio"), False),
-            ),
-            backup=BackupSettings(
-                enabled=_bool(backup.get("enabled"), False),
-                provider="cloudflare_r2",
-                account_id=_text(backup.get("account_id")),
-                access_key_id=_text(backup.get("access_key_id")),
-                secret_access_key="",
-                has_secret_access_key=bool(_text(stored_backup.get("secret_access_key"))),
-                bucket=_text(backup.get("bucket")),
-                prefix=_text(backup.get("prefix"), "backups").strip("/") or "backups",
-                interval_minutes=normalize_integer_setting(
-                    "backup.interval_minutes",
-                    backup.get("interval_minutes"),
-                ),
-                rotation_keep=normalize_integer_setting(
-                    "backup.rotation_keep",
-                    backup.get("rotation_keep"),
-                ),
-                encrypt=_bool(backup.get("encrypt"), False),
-                passphrase="",
-                has_passphrase=bool(_text(stored_backup.get("passphrase"))),
-                include=BackupIncludeSettings(**{
-                    key: _bool(backup_include.get(key), bool(default))
-                    for key, default in DEFAULT_BACKUP_INCLUDE.items()
-                }),
             ),
             third_party_apps=ThirdPartyAppsSettings(
                 infinite_canvas=InfiniteCanvasSettings(

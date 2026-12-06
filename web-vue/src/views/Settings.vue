@@ -1,27 +1,36 @@
 <template>
   <div class="space-y-6">
+    <div v-if="settingsStore.configurationRestoreWarning" class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-300/70 px-3 py-2 text-sm text-amber-700 dark:text-amber-400" role="alert">
+      <span>{{ settingsStore.configurationRestoreWarning }}</span>
+      <Button size="sm" variant="outline" :disabled="settingsStore.isLoading || configurationBackupBusy" @click="reloadSettings">重新读取已保存配置</Button>
+    </div>
     <PagePanel v-if="localSettings" class="settings-page-panel space-y-5">
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p class="ui-section-title">设置</p>
-          <p class="mt-1 text-xs text-muted-foreground">按原版模块分组维护系统配置。</p>
+          <p class="mt-1 text-xs text-muted-foreground">维护系统配置，支持手动导出和恢复。</p>
         </div>
         <div class="flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" :disabled="settingsStore.isLoading || isSaving" @click="reloadSettings">
+          <Button size="sm" variant="outline" :disabled="settingsStore.isLoading || isSaving || configurationBackupBusy" @click="reloadSettings">
             {{ settingsStore.isLoading ? '刷新中...' : '刷新' }}
           </Button>
-          <Button size="sm" variant="primary" :disabled="settingsStore.isLoading || isSaving || !localSettings || hasInvalidNumberSettings" @click="handleSave">
+          <Button size="sm" variant="primary" :disabled="settingsStore.isLoading || isSaving || configurationBackupBusy || !localSettings || hasInvalidNumberSettings" @click="handleSave">
             {{ isSaving ? '保存中...' : '保存设置' }}
           </Button>
         </div>
       </div>
 
-      <ConsoleSegmentedTabs v-model="activeSettingsTab" :options="settingsTabs" aria-label="设置分组" />
+      <ConsoleSegmentedTabs
+        :model-value="activeSettingsTab"
+        :options="settingsTabs"
+        aria-label="设置分组"
+        @update:model-value="value => { if (!configurationBackupBusy) activeSettingsTab = String(value) }"
+      />
 
       <div v-if="activeSettingsTab === 'basic'" class="space-y-4">
         <SurfaceBox density="compact">
           <p class="text-xs leading-5 text-muted-foreground">
-            管理员登录密钥继续从部署配置读取，不在此页面展示；如需分发给其他人，请到“用户密钥”创建普通用户密钥。
+            管理员登录密钥继续从部署配置读取，不在此页面展示；如需分发给其他人，请到左侧“用户秘钥”创建普通用户密钥。
           </p>
         </SurfaceBox>
 
@@ -116,20 +125,10 @@
 
       <SettingsBackupPanel
         v-else-if="activeSettingsTab === 'backup'"
-        :settings="localSettings"
-        :fields="settingsFields"
-        :backup-interval-minutes-field="backupIntervalMinutesField"
-        :backup-rotation-keep-field="backupRotationKeepField"
-        :backup-busy="backupBusy"
-        :backup-loading="backupLoading"
-        :backup-state="backupState"
-        :backup-items="backupItems"
-        :backup-test-result="backupTestResult"
-        :backup-status-text="backupStatusText"
-        @test-connection="testBackupConnection"
-        @run-now="runBackupNow"
-        @load-backups="loadBackups"
-        @delete-item="deleteBackupItem"
+        :busy="isSaving || settingsStore.isLoading"
+        :has-unsaved-settings="hasUnsavedSettings"
+        @busy-change="configurationBackupBusy = $event"
+        @restored="handleConfigurationRestored"
       />
 
       <SettingsIntegrationsPanel
@@ -138,35 +137,6 @@
         :settings="localSettings"
         :fields="settingsFields"
         :genbox-timeout-seconds-field="genboxTimeoutSecondsField"
-      />
-
-      <SettingsUserKeysPanel
-        v-else-if="activeSettingsTab === 'keys'"
-        :keyword="userKeyKeyword"
-        :user-keys="userKeys"
-        :selected-ids="userKeySelectedIds"
-        :select-all="userKeySelectAll"
-        :total-chat-remaining="userKeyTotalChatRemaining"
-        :total-image-remaining="userKeyTotalImageRemaining"
-        :user-keys-loading="userKeysLoading"
-        :user-key-busy="userKeyBusy"
-        :new-user-keys="newUserKeys"
-        @load="loadUserKeys"
-        @update:keyword="value => userKeyKeyword = value"
-        @export="exportUserKeys()"
-        @import-file="importUserKeys"
-        @create="openUserKeyCreateModal"
-        @copy="copyUserKey"
-        @copy-all="copyAllNewUserKeys"
-        @edit="openUserKeyEditModal"
-        @toggle="toggleUserKey"
-        @delete="deleteUserKey"
-        @toggle-select="toggleUserKeySelect"
-        @toggle-select-all="toggleUserKeySelectAll"
-        @batch-enable="setUserKeysEnabled(true)"
-        @batch-disable="setUserKeysEnabled(false)"
-        @batch-edit="openUserKeyBatchEditModal"
-        @batch-delete="deleteSelectedUserKeys"
       />
 
       <SettingsExternalSourcesPanel
@@ -211,17 +181,6 @@
         </Button>
       </StateBlock>
     </PagePanel>
-
-    <SettingsUserKeyModals
-      :modal="userKeyModal"
-      :form="userKeyForm"
-      :editing-user-key="editingUserKey"
-      :busy="userKeyBusy"
-      @close="closeUserKeyModal"
-      @create="createUserKey"
-      @update="updateUserKey"
-      @batch-update="batchUpdateUserKeys"
-    />
 
     <SettingsExternalSourceModals
       :modal="externalSourceModal"
@@ -309,19 +268,6 @@
       @close="closeImageStorageOperationProgress"
     />
 
-    <OperationProgressDrawer
-      :open="backupOperationProgress.open"
-      :title="backupOperationProgress.title"
-      :subtitle="backupOperationProgress.subtitle"
-      :total="backupOperationProgress.total"
-      :current="backupOperationProgress.current"
-      :status-label="backupOperationProgress.statusLabel"
-      :error="backupOperationProgress.error"
-      :busy="backupOperationProgress.busy"
-      :tone="backupOperationProgress.tone"
-      :events="backupOperationProgress.events"
-      @close="closeBackupOperationProgress"
-    />
   </div>
 </template>
 
@@ -341,7 +287,6 @@ import PagePanel from '@/components/ai/PagePanel.vue'
 import StateBlock from '@/components/ai/StateBlock.vue'
 import SurfaceBox from '@/components/ai/SurfaceBox.vue'
 import {
-  backupStatusText as buildBackupStatusText,
   settingsFieldReadOnly,
   settingsTabs,
   validateCFBedEndpoints,
@@ -355,15 +300,11 @@ import SettingsExternalSourceModals from '@/views/settings/SettingsExternalSourc
 import SettingsExternalSourcesPanel from '@/views/settings/SettingsExternalSourcesPanel.vue'
 import SettingsIntegrationsPanel from '@/views/settings/SettingsIntegrationsPanel.vue'
 import SettingsPromptSourcesPanel from '@/views/settings/SettingsPromptSourcesPanel.vue'
-import SettingsUserKeyModals from '@/views/settings/SettingsUserKeyModals.vue'
 import SettingsStorageReviewPanel from '@/views/settings/SettingsStorageReviewPanel.vue'
-import SettingsUserKeysPanel from '@/views/settings/SettingsUserKeysPanel.vue'
-import { useSettingsBackupRuntime } from '@/views/settings/settingsBackupRuntime'
 import { useSettingsConfigRuntime } from '@/views/settings/settingsConfigRuntime'
 import { useSettingsExternalSourcesRuntime } from '@/views/settings/settingsExternalSourcesRuntime'
 import { useSettingsImageStorageRuntime } from '@/views/settings/settingsImageStorageRuntime'
 import { useSettingsTabRuntime } from '@/views/settings/settingsTabRuntime'
-import { useSettingsUserKeysRuntime } from '@/views/settings/settingsUserKeysRuntime'
 import { useAccountBulkProgressRuntime } from '@/views/accounts/accountBulkProgressRuntime'
 import { useRemoteAccountImportTrackingRuntime } from '@/views/accounts/remoteAccountImportTrackingRuntime'
 import { useNumberSettingField } from '@/views/settings/useNumberSettingField'
@@ -373,10 +314,9 @@ defineOptions({ name: 'Settings' })
 const RemoteAccountImportPanel = defineAsyncComponent(() => import('@/components/ai/RemoteAccountImportPanel.vue'))
 
 const pageRuntime = usePageRuntime('settings')
+const configurationBackupBusy = ref(false)
 
 const SETTINGS_RELOAD_REQUEST_KEY = 'settings:reload'
-const USER_KEYS_REQUEST_KEY = 'settings:user-keys'
-const BACKUPS_REQUEST_KEY = 'settings:backups'
 const CPA_POOLS_REQUEST_KEY = 'settings:cpa-pools'
 const SUB2API_SERVERS_REQUEST_KEY = 'settings:sub2api-servers'
 const IMAGE_STORAGE_TARGETS_REQUEST_KEY = 'settings:image-storage-targets'
@@ -394,24 +334,6 @@ const hasUnsavedSettings = settingsConfigRuntime.hasUnsavedSettings
 const requireSavedSettings = settingsConfigRuntime.requireSavedSettings
 const reloadSettings = settingsConfigRuntime.reloadSettings
 const saveSettings = settingsConfigRuntime.handleSave
-const backupRuntime = useSettingsBackupRuntime({
-  runtime: pageRuntime,
-  requestKey: BACKUPS_REQUEST_KEY,
-  requireSavedSettings,
-})
-const backupsLoaded = backupRuntime.backupsLoaded
-const backupBusy = backupRuntime.backupBusy
-const backupLoading = backupRuntime.backupLoading
-const backupState = backupRuntime.backupState
-const backupItems = backupRuntime.backupItems
-const backupTestResult = backupRuntime.backupTestResult
-const backupOperationProgress = backupRuntime.operationProgress
-const closeBackupOperationProgress = backupRuntime.closeOperationProgress
-const loadBackups = backupRuntime.loadBackups
-const testBackupConnection = backupRuntime.testBackupConnection
-const runBackupNow = backupRuntime.runBackupNow
-const deleteBackupItem = backupRuntime.deleteBackupItem
-const backupStatusText = computed(() => buildBackupStatusText(backupState.value))
 const externalSourcesRuntime = useSettingsExternalSourcesRuntime({
   runtime: pageRuntime,
   cpaRequestKey: CPA_POOLS_REQUEST_KEY,
@@ -492,42 +414,6 @@ pageRuntime.onShow(() => {
 })
 pageRuntime.onDeactivate(remoteImportTracking.stop)
 pageRuntime.onHide(remoteImportTracking.stop)
-
-const userKeysRuntime = useSettingsUserKeysRuntime({
-  runtime: pageRuntime,
-  requestKey: USER_KEYS_REQUEST_KEY,
-})
-const userKeys = userKeysRuntime.userKeys
-const userKeyKeyword = userKeysRuntime.userKeyKeyword
-const userKeySelectedIds = userKeysRuntime.selectedIds
-const userKeySelectAll = userKeysRuntime.selectAll
-const userKeyTotalChatRemaining = userKeysRuntime.totalChatRemaining
-const userKeyTotalImageRemaining = userKeysRuntime.totalImageRemaining
-const userKeysLoaded = userKeysRuntime.userKeysLoaded
-const userKeysLoading = userKeysRuntime.userKeysLoading
-const userKeyBusy = userKeysRuntime.userKeyBusy
-const userKeyModal = userKeysRuntime.userKeyModal
-const editingUserKey = userKeysRuntime.editingUserKey
-const newUserKeys = userKeysRuntime.newUserKeys
-const userKeyForm = userKeysRuntime.userKeyForm
-const copyUserKey = userKeysRuntime.copyUserKey
-const copyAllNewUserKeys = userKeysRuntime.copyAllNewUserKeys
-const openUserKeyCreateModal = userKeysRuntime.openUserKeyCreateModal
-const openUserKeyEditModal = userKeysRuntime.openUserKeyEditModal
-const openUserKeyBatchEditModal = userKeysRuntime.openBatchEditModal
-const closeUserKeyModal = userKeysRuntime.closeUserKeyModal
-const loadUserKeys = userKeysRuntime.loadUserKeys
-const createUserKey = userKeysRuntime.createUserKey
-const updateUserKey = userKeysRuntime.updateUserKey
-const batchUpdateUserKeys = userKeysRuntime.batchUpdateUserKeys
-const toggleUserKey = userKeysRuntime.toggleUserKey
-const setUserKeysEnabled = userKeysRuntime.setSelectedEnabled
-const deleteUserKey = userKeysRuntime.deleteUserKey
-const deleteSelectedUserKeys = userKeysRuntime.deleteSelectedUserKeys
-const toggleUserKeySelect = userKeysRuntime.toggleSelectItem
-const toggleUserKeySelectAll = userKeysRuntime.toggleSelectAll
-const exportUserKeys = userKeysRuntime.exportUserKeys
-const importUserKeys = userKeysRuntime.importUserKeys
 
 const sensitiveWordsText = computed({
   get: () => (localSettings.value?.sensitive_words || []).join('\n'),
@@ -707,16 +593,6 @@ const imageSettleSecondsField = useNumberSettingField(
     enabled: () => Boolean(localSettings.value?.image_settle_enabled),
   },
 )
-const backupIntervalMinutesField = useNumberSettingField(
-  () => localSettings.value?.backup.interval_minutes,
-  (value) => { if (localSettings.value) localSettings.value.backup.interval_minutes = value },
-  { integer: true, metadata: () => fieldMetadata('backup.interval_minutes') },
-)
-const backupRotationKeepField = useNumberSettingField(
-  () => localSettings.value?.backup.rotation_keep,
-  (value) => { if (localSettings.value) localSettings.value.backup.rotation_keep = value },
-  { integer: true, metadata: () => fieldMetadata('backup.rotation_keep') },
-)
 const genboxTimeoutSecondsField = useNumberSettingField(
   () => localSettings.value?.genbox_push.timeout_secs,
   (value) => { if (localSettings.value) localSettings.value.genbox_push.timeout_secs = value },
@@ -743,13 +619,16 @@ const numberSettingFields = [
   accountProcessingConcurrencyField,
   imageMaxAccountAttemptsField,
   imageSettleSecondsField,
-  backupIntervalMinutesField,
-  backupRotationKeepField,
   genboxTimeoutSecondsField,
 ]
 const hasInvalidNumberSettings = computed(() => (
   numberSettingFields.some((field) => !field.isValid.value)
 ))
+
+function handleConfigurationRestored() {
+  imageStorageRuntime.invalidate()
+  externalSourcesRuntime.invalidate()
+}
 
 async function handleSave() {
   if (settingsStore.isLoading) return
@@ -774,16 +653,6 @@ useSettingsTabRuntime({
   reloadSettings,
   tabLoaders: [
     {
-      tabs: ['keys'],
-      loaded: userKeysLoaded,
-      load: loadUserKeys,
-    },
-    {
-      tabs: ['backup'],
-      loaded: backupsLoaded,
-      load: loadBackups,
-    },
-    {
       tabs: ['storage'],
       loaded: imageStorageTargetsLoaded,
       load: loadImageStorageTargets,
@@ -796,22 +665,18 @@ useSettingsTabRuntime({
   ],
   invalidators: [
     settingsConfigRuntime.invalidate,
-    userKeysRuntime.invalidate,
-    backupRuntime.invalidate,
     imageStorageRuntime.invalidate,
     externalSourcesRuntime.invalidate,
   ],
   shouldSkipActivateReload: () => Boolean(
     hasUnsavedSettings.value ||
     isSaving.value ||
+    configurationBackupBusy.value ||
     settingsStore.isLoading ||
     imageStorageBusy.value ||
     imageStorageTargetModal.value ||
-    backupBusy.value ||
     savingExternalSource.value ||
     testingExternalSource.value ||
-    userKeyBusy.value ||
-    userKeyModal.value ||
     externalSourceModal.value ||
     remoteImportModal.value ||
     remoteImportBusy.value,

@@ -102,7 +102,7 @@ fallback, remote reads/deletes, compression reconciliation, and full sync.
 Image Storage Targets are configuration in the Application Database; Image
 Assets and their gallery index remain outside that database. Disabling a target
 does not invalidate existing asset references, and deleting a referenced target
-is rejected. Backup R2 remains a separate single-target flow.
+is rejected. Manual settings JSON backup includes target configuration and credentials but no image objects. R2 archive backup and its scheduler have been removed.
 
 ## Call Record, live monitor, and metrics
 

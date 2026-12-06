@@ -174,36 +174,6 @@ class GenBoxPushPatch(_GenBoxPushFields):
     clear_push_key: bool = False
 
 
-class BackupIncludeSettings(_StrictModel):
-    image_tasks: bool = True
-    editable_files: bool = True
-    images: bool = False
-
-
-class _BackupFields(_StrictModel):
-    enabled: bool = False
-    account_id: str = ""
-    access_key_id: str = ""
-    secret_access_key: str = ""
-    bucket: str = ""
-    prefix: str = "backups"
-    interval_minutes: int = _numeric_field("backup.interval_minutes")
-    rotation_keep: int = _numeric_field("backup.rotation_keep")
-    encrypt: bool = False
-    passphrase: str = ""
-    include: BackupIncludeSettings = Field(default_factory=BackupIncludeSettings)
-
-
-class BackupSettings(_BackupFields):
-    provider: Literal["cloudflare_r2"] = "cloudflare_r2"
-    has_secret_access_key: bool = False
-    has_passphrase: bool = False
-
-
-class BackupPatch(_BackupFields):
-    pass
-
-
 class _ProxyRuntimeClearanceFields(_StrictModel):
     enabled: bool = False
     mode: ProxyRuntimeClearanceMode = "none"
@@ -304,7 +274,6 @@ class _SettingsEditableFields(_StrictModel):
     ai_review: AIReviewPatch = Field(default_factory=AIReviewPatch)
     image_storage: ImageStoragePatch = Field(default_factory=ImageStoragePatch)
     genbox_push: GenBoxPushPatch = Field(default_factory=GenBoxPushPatch)
-    backup: BackupPatch = Field(default_factory=BackupPatch)
     third_party_apps: ThirdPartyAppsSettings = Field(default_factory=ThirdPartyAppsSettings)
 
     @field_validator("gif_models", mode="before")
@@ -325,7 +294,6 @@ class SettingsValues(_SettingsEditableFields):
     ai_review: AIReviewSettings = Field(default_factory=AIReviewSettings)
     image_storage: ImageStorageSettings = Field(default_factory=ImageStorageSettings)
     genbox_push: GenBoxPushSettings = Field(default_factory=GenBoxPushSettings)
-    backup: BackupSettings = Field(default_factory=BackupSettings)
 
 
 class SettingsPatch(_SettingsEditableFields):

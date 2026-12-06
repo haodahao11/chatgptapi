@@ -56,6 +56,46 @@ class RemoteImportConfigurationRepository:
                 {"key": REMOTE_IMPORT_LOCK_KEY},
             )
 
+    @staticmethod
+    def configuration_fields(provider: str) -> tuple[str, ...]:
+        common = ("id", "name", "base_url")
+        return common + (("secret_key",) if provider == "cpa" else ("email", "password", "api_key", "group_id"))
+
+    def configuration_in_session(self, session: Any) -> dict[str, list[dict[str, Any]]]:
+        result: dict[str, list[dict[str, Any]]] = {"cpa": [], "sub2api": []}
+        for provider in result:
+            row = session.get(RemoteImportConfigurationModel, provider, with_for_update=True)
+            fields = self.configuration_fields(provider)
+            result[provider] = [
+                {key: item.get(key, "") for key in fields}
+                for item in (self._items(row.items) if row is not None else [])
+            ]
+        return result
+
+    def restore_in_session(self, session: Any, values: dict[str, list[dict[str, Any]]]) -> None:
+        from services.remote_import_job_status import import_job_is_active
+
+        for provider, incoming in values.items():
+            self._provider(provider)
+            row = session.get(RemoteImportConfigurationModel, provider, with_for_update=True)
+            items = self._items(row.items) if row is not None else []
+            index = {str(item.get("id")): item for item in items}
+            for item in incoming:
+                current = index.get(str(item["id"]))
+                if current is None:
+                    items.append(copy.deepcopy(item))
+                elif any(current.get(key, "") != value for key, value in item.items()):
+                    if import_job_is_active(current.get("import_job")):
+                        raise ValueError("连接正在导入账号，请等待任务结束后恢复系统设置")
+                    current.update(copy.deepcopy(item))
+            now = datetime.now(timezone.utc)
+            if row is None:
+                session.add(RemoteImportConfigurationModel(provider=provider, items=items, revision=1, updated_at=now))
+            elif row.items != items:
+                row.items = items
+                row.revision = max(0, int(row.revision or 0)) + 1
+                row.updated_at = now
+
     def load(self, provider: str) -> list[dict[str, Any]]:
         normalized_provider = self._provider(provider)
         session = self.Session()

@@ -33,6 +33,10 @@ def account_processing_worker_count(item_count: int) -> int:
     return min(count, account_processing_concurrency())
 
 
+class AccountProcessingBusyError(RuntimeError):
+    """维护容量已满，非等待调用应立即拒绝。"""
+
+
 class AccountProcessingLimiter:
     """A process-wide, dynamically sized and thread-reentrant limiter."""
 
@@ -42,7 +46,7 @@ class AccountProcessingLimiter:
         self._local = local()
 
     @contextmanager
-    def slot(self) -> Iterator[None]:
+    def slot(self, *, wait: bool = True) -> Iterator[None]:
         depth = int(getattr(self._local, "depth", 0) or 0)
         if depth:
             self._local.depth = depth + 1
@@ -53,6 +57,8 @@ class AccountProcessingLimiter:
             return
 
         with self._condition:
+            if not wait and self._active >= account_processing_concurrency():
+                raise AccountProcessingBusyError("账号任务容量已满，请稍后测试")
             while self._active >= account_processing_concurrency():
                 self._condition.wait(timeout=0.5)
             self._active += 1
@@ -81,9 +87,9 @@ class AccountProcessingLimiter:
 account_processing_limiter = AccountProcessingLimiter()
 
 
-def account_processing_slot() -> AbstractContextManager[None]:
+def account_processing_slot(*, wait: bool = True) -> AbstractContextManager[None]:
     """Acquire one shared slot for an upstream account-maintenance request."""
-    return account_processing_limiter.slot()
+    return account_processing_limiter.slot(wait=wait)
 
 
 def account_processing_batch_slot() -> AbstractContextManager[None]:

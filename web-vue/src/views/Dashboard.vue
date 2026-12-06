@@ -17,6 +17,10 @@
     </StateBlock>
 
     <template v-else>
+      <div v-if="dashboardChartError" class="flex items-center justify-between gap-3 rounded-md border border-amber-300/70 px-3 py-2 text-sm" role="alert">
+        <span>{{ dashboardChartError }}</span>
+        <Button size="sm" variant="outline" @click="retryDashboard">重新加载</Button>
+      </div>
     <div
       v-if="dashboardDataWarning"
       class="flex items-center gap-2 rounded-md border border-amber-300/70 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-700/70 dark:bg-amber-950/30 dark:text-amber-200"
@@ -244,6 +248,7 @@ const {
   dashboardDataReady,
   dashboardLoadError,
   dashboardDataWarning,
+  dashboardChartError,
   dashboardVersion,
   retryDashboard,
   modelTimeRange,

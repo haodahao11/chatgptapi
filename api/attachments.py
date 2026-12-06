@@ -23,13 +23,11 @@ def create_router() -> APIRouter:
             file: UploadFile = File(...),
             authorization: str | None = Header(default=None),
     ):
-        require_identity(authorization)
-
         def _do() -> dict:
-            data = file.file.read()
-            return attachment_store.save(data, file.filename or "attachment.bin", file.content_type)
+            return attachment_store.save_stream(file.file, file.filename or "attachment.bin", file.content_type)
 
         try:
+            require_identity(authorization)
             return await run_in_threadpool(_do)
         except attachment_store.AttachmentError as exc:
             raise HTTPException(

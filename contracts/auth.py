@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -124,6 +125,21 @@ class UserKeyListView(_StrictModel):
     items: list[UserKeyView] = Field(default_factory=list)
 
 
+class UserKeyPageView(UserKeyListView):
+    total: int
+    page: int
+    page_size: int
+    total_chat_remaining: int
+    total_image_remaining: int
+
+
+class UserKeyFilter(_StrictModel):
+    keyword: str = ""
+    status: Literal["all", "normal", "invalid"] = "all"
+    created_date: date | None = None
+    timezone_offset_minutes: int = Field(default=0, ge=-840, le=840)
+
+
 class UserKeyCreateResult(_StrictModel):
     items: list[UserKeyView]
     raw_keys: list[str]
@@ -140,12 +156,16 @@ class UserKeyDeleteResult(_StrictModel):
 class UserKeyBatchUpdateRequest(_StrictModel):
     ids: list[str] = Field(default_factory=list)
     all: bool = False
+    filter: UserKeyFilter | None = None
+    excluded_ids: list[str] = Field(default_factory=list)
     updates: UserKeyUpdateRequest
 
 
 class UserKeyBatchDeleteRequest(_StrictModel):
     ids: list[str] = Field(default_factory=list)
     all: bool = False
+    filter: UserKeyFilter | None = None
+    excluded_ids: list[str] = Field(default_factory=list)
 
 
 class UserKeyBatchResult(_StrictModel):

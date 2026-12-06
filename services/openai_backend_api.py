@@ -400,6 +400,9 @@ class OpenAIBackendAPI:
         self.pow_script_sources: list[str] = []
         self.pow_data_build = ""
         self.progress_callback: Callable[..., None] | None = None
+        self.before_image_submit: Callable[[], None] | None = None
+        self.image_generation_submitted = False
+        self.image_generation_completed = False
         self._http_timings: dict[str, dict[str, Any]] = {}
         self._image_result_timing: dict[str, int] = {}
         self._closed = False
@@ -1536,6 +1539,9 @@ class OpenAIBackendAPI:
         })
         stream_timeout = config.image_stream_timeout_secs
         try:
+            if self.before_image_submit is not None:
+                self.before_image_submit()
+            self.image_generation_submitted = True
             with urllib.request.urlopen(request, timeout=stream_timeout) as raw:
                 yield from self._iter_codex_response_events(raw, max_duration_secs=stream_timeout)
         except urllib.error.HTTPError as error:
@@ -1915,6 +1921,9 @@ class OpenAIBackendAPI:
             previous_total_timeout = curl_options.get(CurlOpt.TIMEOUT_MS)
             curl_options[CurlOpt.TIMEOUT_MS] = int(transport_timeout_secs * 1000)
         try:
+            if self.before_image_submit is not None:
+                self.before_image_submit()
+            self.image_generation_submitted = True
             response = self.session.post(
                 self.base_url + path,
                 headers=self._image_headers(path, requirements, conduit_token, "text/event-stream"),

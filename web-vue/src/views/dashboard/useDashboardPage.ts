@@ -15,6 +15,7 @@ import {
 } from '@/lib/chartTheme'
 import type { DashboardTimeRange } from '@/lib/timeRanges'
 import { buildDashboardTrendSeries } from '@/views/dashboard/dashboardTrendSeries'
+import { loadDashboardCharts, type DashboardChartInstance } from '@/views/dashboard/dashboardCharts'
 import {
   readDashboardDefaultTimeRange,
   readDashboardRefreshIntervalSeconds,
@@ -128,15 +129,7 @@ function prefersReducedDashboardMotion() {
 
 
 export function useDashboardPage() {
-  type ChartInstance = {
-    setOption: (
-      option: unknown,
-      opts?: boolean | { notMerge?: boolean; lazyUpdate?: boolean; replaceMerge?: string[] }
-    ) => void
-    resize: () => void
-    dispose: () => void
-    clear?: () => void
-  }
+  type ChartInstance = DashboardChartInstance
   type RenderMode = 'initial' | 'entry' | 'range' | 'refresh'
   const pageRuntime = usePageRuntime('dashboard')
   const DASHBOARD_DATA_REQUEST_KEY = 'dashboard:data'
@@ -151,6 +144,9 @@ export function useDashboardPage() {
   })
   const dashboardLoadError = ref('')
   const dashboardDataWarning = ref('')
+  const dashboardChartError = ref('')
+  let chartBootstrapEpoch = 0
+  let chartBootstrapPending = false
 
   const defaultTimeRange = readDashboardDefaultTimeRange()
   const modelTimeRange = ref<DashboardTimeRange>(defaultTimeRange)
@@ -381,24 +377,39 @@ export function useDashboardPage() {
   }
 
   function initChart(
+    echarts: Awaited<ReturnType<typeof loadDashboardCharts>>,
     ref: HTMLDivElement | null,
     key: ChartKey,
     updateFn: (mode?: RenderMode) => void
   ) {
-    const echarts = (window as any).echarts as { init: (el: HTMLElement) => ChartInstance } | undefined
-    if (!echarts || !ref) return
+    if (!ref || charts[key]) return
     charts[key] = echarts.init(ref)
     updateFn('initial')
   }
 
-  function bootstrapCharts() {
-    if (chartsBootstrapped.value || !pageRuntime.canRun.value) return
-    initChart(trendChartRef.value, 'trend', updateTrendChart)
-    initChart(modelChartRef.value, 'model', updateModelChart)
-    initChart(responseTimeChartRef.value, 'responseTime', updateResponseTimeChart)
-    initChart(modelResponseTimeChartRef.value, 'modelResponseTime', updateModelResponseTimeChart)
-    chartsBootstrapped.value = true
-    bindChartResizeObserver()
+  async function bootstrapCharts() {
+    if (chartsBootstrapped.value || chartBootstrapPending || dashboardChartError.value || !pageRuntime.canRun.value) return
+    const epoch = chartBootstrapEpoch
+    chartBootstrapPending = true
+    try {
+      const echarts = await loadDashboardCharts()
+      if (epoch !== chartBootstrapEpoch || !pageRuntime.canRun.value) return
+      if (![trendChartRef.value, modelChartRef.value, responseTimeChartRef.value, modelResponseTimeChartRef.value].every(Boolean)) return
+      initChart(echarts, trendChartRef.value, 'trend', updateTrendChart)
+      initChart(echarts, modelChartRef.value, 'model', updateModelChart)
+      initChart(echarts, responseTimeChartRef.value, 'responseTime', updateResponseTimeChart)
+      initChart(echarts, modelResponseTimeChartRef.value, 'modelResponseTime', updateModelResponseTimeChart)
+      chartsBootstrapped.value = true
+      dashboardChartError.value = ''
+      bindChartResizeObserver()
+    } catch (error) {
+      if (epoch === chartBootstrapEpoch && pageRuntime.canRun.value) {
+        disposeCharts()
+        dashboardChartError.value = error instanceof Error ? error.message : '图表加载失败，请点击重新加载'
+      }
+    } finally {
+      if (epoch === chartBootstrapEpoch) chartBootstrapPending = false
+    }
   }
 
   function resetChartFirstRenderState() {
@@ -411,6 +422,8 @@ export function useDashboardPage() {
   }
 
   function disposeCharts() {
+    chartBootstrapEpoch += 1
+    chartBootstrapPending = false
     ;(Object.keys(charts) as ChartKey[]).forEach((key) => {
       charts[key]?.dispose()
       charts[key] = null
@@ -440,7 +453,7 @@ export function useDashboardPage() {
         if (!pageRuntime.canRun.value) return
         requestAnimationFrame(() => {
           if (!pageRuntime.canRun.value) return
-          bootstrapCharts()
+          void bootstrapCharts()
         })
       })
     })
@@ -476,6 +489,7 @@ export function useDashboardPage() {
   })
 
   pageRuntime.onDeactivate(() => {
+    disposeCharts()
     applyDefaultTimeRangeWhenShown = false
     replayEntryAnimationWhenShown = false
     dashboardPolling.stop()
@@ -486,6 +500,7 @@ export function useDashboardPage() {
   })
 
   pageRuntime.onHide(() => {
+    disposeCharts()
     dashboardPolling.stop()
     unbindResizeListener()
     dashboardEntrySeq += 1
@@ -916,6 +931,7 @@ export function useDashboardPage() {
 
   function retryDashboard() {
     if (!pageRuntime.canRun.value) return
+    dashboardChartError.value = ''
     void reloadDashboardOnEnter()
   }
 
@@ -1047,6 +1063,7 @@ export function useDashboardPage() {
     dashboardLoadError,
     retryDashboard,
     dashboardDataWarning,
+    dashboardChartError,
     dashboardVersion,
     modelTimeRange,
     trendTimeRange,

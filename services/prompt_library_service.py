@@ -598,6 +598,8 @@ class PromptLibraryService:
         self._state_lock = RLock()
         self._mutation_lock = Lock()
         self._loaded = False
+        self._settings_revision = 0
+        self._last_settings_check_at = 0.0
         self._settings: dict[str, dict[str, Any]] = {}
         self._registry_sources: list[dict[str, Any]] = _default_registry_sources()
         self._registry_revision = ""
@@ -644,8 +646,9 @@ class PromptLibraryService:
     def _registry_url(base: str, path: str) -> str:
         return f"{base.rstrip('/')}/{_safe_registry_path(path)}"
 
-    def _load_settings_locked(self) -> None:
-        data = self.repository.load().settings
+    def _load_settings_locked(self, state: tuple[dict[str, Any], int] | None = None) -> None:
+        data, self._settings_revision = state if state is not None else self.repository.load_configuration()
+        self._last_settings_check_at = time.monotonic()
         raw_sources = data.get("sources", [])
         if not isinstance(raw_sources, list):
             raw_sources = []
@@ -781,6 +784,12 @@ class PromptLibraryService:
     def _ensure_loaded(self) -> None:
         with self._state_lock:
             if self._loaded:
+                if time.monotonic() - self._last_settings_check_at >= 1.0:
+                    state = self.repository.load_configuration()
+                    self._last_settings_check_at = time.monotonic()
+                    if state[1] != self._settings_revision:
+                        self._load_settings_locked(state)
+                        self._view = self._build_view_locked()
                 return
             self._load_settings_locked()
             self._load_cache_locked()
@@ -948,23 +957,6 @@ class PromptLibraryService:
     def _save_cache_locked(self) -> None:
         self.repository.replace_snapshot(self._cache_payload_locked())
 
-    @classmethod
-    def _settings_payload(
-        cls,
-        registry_sources: list[dict[str, Any]],
-        settings: dict[str, dict[str, Any]],
-    ) -> dict[str, Any]:
-        sources = []
-        for index, source in enumerate(registry_sources):
-            setting = cls._source_setting(settings, source["id"], index)
-            sources.append({
-                "id": source["id"],
-                "enabled": bool(setting["enabled"]),
-                "sort_order": _nonnegative_int(setting.get("sort_order"), index * 10),
-                "updated_at": _clean(setting.get("updated_at")),
-            })
-        return {"schema_version": 1, "sources": sources}
-
     def _snapshot_is_complete_locked(self, manifest: dict[str, Any], sources: list[dict[str, Any]]) -> bool:
         if not self._cache_verified or self._registry_revision != manifest["revision"]:
             return False
@@ -1017,6 +1009,13 @@ class PromptLibraryService:
         )
         return manifest, sources, items_by_source
 
+    def reload_configuration(self) -> None:
+        """恢复配置后仅刷新词源开关，不更新内容快照或请求上游。"""
+        with self._state_lock:
+            if self._loaded:
+                self._load_settings_locked()
+                self._view = self._build_view_locked()
+
     def view(self) -> PromptLibraryView:
         self._ensure_loaded()
         with self._state_lock:
@@ -1028,22 +1027,16 @@ class PromptLibraryService:
         normalized_id = _clean(source_id)
         with self._mutation_lock:
             with self._state_lock:
+                self._load_settings_locked()
                 if normalized_id not in {source["id"] for source in self._registry_sources}:
                     return None
-                candidate_settings = {
-                    item_id: dict(setting)
-                    for item_id, setting in self._settings.items()
-                }
-                current = dict(candidate_settings.get(normalized_id) or _source_defaults(normalized_id))
+                defaults = dict(self._settings.get(normalized_id) or _source_defaults(normalized_id))
+                patch: dict[str, Any] = {"updated_at": _now_iso()}
                 if "enabled" in payload and payload["enabled"] is not None:
-                    current["enabled"] = bool(payload["enabled"])
-                current["updated_at"] = _now_iso()
-                candidate_settings[normalized_id] = current
-                registry_sources = list(self._registry_sources)
-                settings_payload = self._settings_payload(registry_sources, candidate_settings)
-            self.repository.replace_settings(settings_payload)
+                    patch["enabled"] = bool(payload["enabled"])
+            state = self.repository.update_source_setting(normalized_id, patch, defaults)
             with self._state_lock:
-                self._settings = candidate_settings
+                self._load_settings_locked((state.settings, state.settings_revision))
                 self._view = self._build_view_locked()
                 return self._view
 

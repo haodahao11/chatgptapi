@@ -15,7 +15,7 @@ render product HTML or transfer browser interaction ownership to Python.
 | [`api/accounts.py`](../../api/accounts.py) | User Keys, Upstream Accounts, Account Groups, account operations, OAuth, CPA, and Sub2API | `AuthService`, `AccountService`, import services |
 | [`api/image_tasks.py`](../../api/image_tasks.py) | Studio-owned asynchronous image task endpoints | `ImageTaskService` |
 | [`api/prompts.py`](../../api/prompts.py) | Prompt Library reads and Prompt Source refresh/mutation | `PromptLibraryService` |
-| [`api/system.py`](../../api/system.py) | Login, version/update, settings, gallery, logs, monitor, proxy, dashboard, backup, and storage operations | Corresponding domain services and view builders |
+| [`api/system.py`](../../api/system.py) | Login, version/update, settings, gallery, logs, monitor, proxy, dashboard, manual configuration backup, and storage operations | Corresponding domain services and view builders |
 
 Routers authenticate, validate transport contracts, translate expected domain
 errors to HTTP responses, and call an owning service. They must not become a
@@ -43,6 +43,7 @@ image model remain unchanged.
 | Domain | Owning Module | Stable Interface/output | Persistence |
 | --- | --- | --- | --- |
 | Upstream Accounts and User Keys | `AccountService`, `AuthService` | Account/auth projections and batch action results | Account Repository through `DatabaseStorageBackend` |
+| Configuration backup | `ConfigurationBackupService` | Admin-only JSON export/import; validated configuration-only merge in one transaction | Domain configuration repositories through `ConfigurationBackupRepository`; excludes accounts, keys, assets, tasks, and logs |
 | Settings and policy | `SettingsManagementService`, runtime configuration | Effective settings projection and mutation result | `SystemSettingsRepository` |
 | Proxy routing | `ProxyManagementService`, `ProxyService` | Proxy References, groups, tests, and runtime view | `ProxyConfigurationRepository` |
 | Call Records | `LoggedCall`, `CallRecordService` | Call summary/detail projections | `CallRecordRepository` |

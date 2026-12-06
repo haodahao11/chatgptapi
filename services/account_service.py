@@ -6,6 +6,7 @@ import time
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Condition, Lock, Thread
@@ -48,6 +49,25 @@ from utils.helper import anonymize_token
 
 _RemoteCheckMarker = tuple[str, str, str, str, bool | None, str, str]
 _CredentialGeneration = tuple[str, str, str]
+
+
+@dataclass(slots=True, repr=False)
+class _ImageQuotaBudget:
+    """进程内可分配额度；预占直接扣减，不与展示额度相互覆盖。"""
+
+    remaining: int | None
+    checked_at: float
+    marker: tuple[str, ...]
+    refresh_after: float = 0.0
+    invalidated: bool = False
+
+
+@dataclass(slots=True, repr=False)
+class _ImageAccountReservation:
+    access_token: str
+    account_id: str
+    budget: _ImageQuotaBudget | None = None
+    submitted: bool = False
 
 
 
@@ -115,6 +135,10 @@ class AccountService:
     _TOKEN_REFRESH_ERROR_BACKOFF_SECONDS = 5 * 60
     _POOL_HEALTH_REFRESH_BATCH_SIZE = 10
     _IMAGE_FAILURE_REFRESH_DEDUP_SECONDS = 30
+    _IMAGE_PREFLIGHT_CACHE_SECONDS = 30.0
+    _IMAGE_QUOTA_UPDATE_FIELDS = frozenset({
+        "quota", "image_quota_unknown", "status", "restore_at", "access_token", "refresh_token",
+    })
     _ACCESS_TOKEN_FINGERPRINT_LIMIT = 8
     _REFRESH_PROGRESS_COMPLETED_TTL_SECONDS = 10 * 60
     _REFRESH_PROGRESS_ACTIVE_TTL_SECONDS = 60 * 60
@@ -174,6 +198,8 @@ class AccountService:
         self._account_snapshot_checked_at = time.monotonic()
         self._image_inflight: dict[str, int] = {}
         self._text_inflight: dict[str, int] = {}
+        self._image_quota_budgets: dict[str, _ImageQuotaBudget] = {}
+        self._image_reservations: dict[str, _ImageAccountReservation] = {}
         self._image_failure_refresh_lock = Lock()
         self._image_failure_refresh_active: set[str] = set()
         self._image_failure_refresh_active_scopes: dict[str, str] = {}
@@ -709,6 +735,16 @@ class AccountService:
         for token in removed_tokens:
             self._image_inflight.pop(token, None)
             self._text_inflight.pop(token, None)
+        removed_reservations = [
+            key for key, reservation in self._image_reservations.items()
+            if reservation.access_token in removed_tokens
+        ]
+        for key in removed_reservations:
+            reservation = self._image_reservations.pop(key)
+            self._image_quota_budgets.pop(reservation.account_id, None)
+        active_account_ids = {str(account.get("management_id") or "") for account in self._accounts.values()}
+        for account_id in self._image_quota_budgets.keys() - active_account_ids:
+            self._image_quota_budgets.pop(account_id)
         self._token_aliases = {
             source: target
             for source, target in self._token_aliases.items()
@@ -1387,6 +1423,9 @@ class AccountService:
         new_token: str,
         alias_sources: set[str],
     ) -> None:
+        for reservation in self._image_reservations.values():
+            if reservation.access_token in alias_sources:
+                reservation.access_token = new_token
         for source in alias_sources:
             if source != new_token:
                 self._token_aliases[source] = new_token
@@ -1947,20 +1986,109 @@ class AccountService:
             source_type: str | None = None,
             plan_types: set[str] | tuple[str, ...] | None = None,
             group_priorities: dict[str, int] | None = None,
+            *,
+            ready_tokens: list[str] | None = None,
     ) -> list[str]:
+        now = time.monotonic()
+        candidates = ready_tokens if ready_tokens is not None else self._list_ready_candidate_tokens(
+            excluded_tokens, plan_type, source_type, plan_types, group_priorities,
+        )
         return [
             token
-            for token in self._list_ready_candidate_tokens(
-                excluded_tokens,
-                plan_type,
-                source_type,
-                plan_types,
-                group_priorities,
-            )
-            if self._account_inflight_locked(token) < effective_account_concurrency(
-                self._accounts.get(token) or {}
-            )
+            for token in candidates
+            if self._can_reserve_image_locked(token, now)
         ]
+
+    @classmethod
+    def _image_quota_marker(cls, account: dict) -> tuple[str, ...]:
+        return (
+            *cls._credential_generation(str(account.get("access_token") or ""), account),
+            str(account.get("last_remote_checked_at") or ""),
+        )
+
+    def _image_budget_locked(self, account: dict) -> _ImageQuotaBudget | None:
+        budget = self._image_quota_budgets.get(str(account.get("management_id") or ""))
+        if budget is not None and budget.marker != self._image_quota_marker(account):
+            budget.invalidated = True
+        return budget
+
+    def _can_reserve_image_locked(self, access_token: str, now: float) -> bool:
+        account = self._accounts.get(access_token) or {}
+        if self._account_inflight_locked(access_token) >= effective_account_concurrency(account):
+            return False
+        budget = self._image_budget_locked(account)
+        inflight = int(self._image_inflight.get(access_token, 0))
+        if budget is not None:
+            fresh = not budget.invalidated and (
+                now - budget.checked_at < self._IMAGE_PREFLIGHT_CACHE_SECONDS
+                or (
+                    inflight > 0
+                    and (budget.remaining is not None or self._is_unlimited_image_quota_account(account))
+                )
+            )
+            if fresh and budget.remaining is not None and budget.remaining > 0:
+                return True
+            # 沿用 Pro/ProLite 的未知额度策略；普通未知额度只允许一个探测请求。
+            if fresh and budget.remaining is None and (
+                not inflight or self._is_unlimited_image_quota_account(account)
+            ):
+                return now >= budget.refresh_after
+            if now < budget.refresh_after:
+                return False
+        # 需要复核时先等待本账号图片槽排空，只放一个探测请求。
+        # 这样同账号并发复用一次预检，也不会用包含在途消耗的快照重复放大余额。
+        return inflight == 0
+
+    def _reserve_image_locked(self, access_token: str, reservation_id: str) -> None:
+        if not reservation_id or reservation_id in self._image_reservations:
+            raise ValueError("图片额度预占标识为空或已被占用")
+        account = self._accounts[access_token]
+        now = time.monotonic()
+        budget = self._image_budget_locked(account)
+        if budget is not None and (
+            budget.invalidated
+            or (
+                now - budget.checked_at >= self._IMAGE_PREFLIGHT_CACHE_SECONDS
+                and not (
+                    self._image_inflight.get(access_token, 0)
+                    and (budget.remaining is not None or self._is_unlimited_image_quota_account(account))
+                )
+            )
+            or budget.remaining == 0
+        ):
+            budget = None
+        if budget is not None and budget.remaining is not None:
+            budget.remaining -= 1
+        self._image_reservations[reservation_id] = _ImageAccountReservation(
+            access_token=access_token,
+            account_id=str(account["management_id"]),
+            budget=budget,
+        )
+        self._image_inflight[access_token] = int(self._image_inflight.get(access_token, 0)) + 1
+
+    def _finish_image_reservation_locked(
+        self,
+        access_token: str,
+        reservation_id: str,
+        quota_consumed: bool | None,
+    ) -> bool:
+        reservation = self._image_reservations.get(reservation_id)
+        if reservation is None:
+            return False
+        if self._resolve_access_token_locked(reservation.access_token) != access_token:
+            raise ValueError("图片额度预占与账号不匹配")
+        self._image_reservations.pop(reservation_id)
+        self._release_image_slot_locked(access_token)
+        budget = reservation.budget
+        if budget is not None:
+            if quota_consumed is False and budget.remaining is not None:
+                budget.remaining += 1
+            elif quota_consumed is None:
+                # 提交后结果不确定时保留预占，排空并冷却后用远程新额度重新对账。
+                budget.invalidated = True
+            if quota_consumed is not False and (budget.remaining == 0 or budget.invalidated):
+                budget.refresh_after = time.monotonic() + self._IMAGE_PREFLIGHT_CACHE_SECONDS
+        return True
 
     def _account_inflight_locked(self, access_token: str) -> int:
         return (
@@ -1975,6 +2103,8 @@ class AccountService:
             source_type: str | None = None,
             plan_types: set[str] | tuple[str, ...] | None = None,
             deadline_monotonic: float | None = None,
+            *,
+            reservation_id: str,
     ) -> str:
         while True:
             group_priorities = self._account_group_priorities()
@@ -1997,13 +2127,14 @@ class AccountService:
                     for token in (excluded_tokens or set())
                     if token
                 }
-                if not self._list_ready_candidate_tokens(
+                ready_tokens = self._list_ready_candidate_tokens(
                     resolved_excluded_tokens,
                     plan_type,
                     source_type,
                     plan_types,
                     group_priorities,
-                ):
+                )
+                if not ready_tokens:
                     raise self._no_ready_candidate_error(
                         plan_type,
                         source_type,
@@ -2016,12 +2147,18 @@ class AccountService:
                     source_type,
                     plan_types,
                     group_priorities,
+                    ready_tokens=ready_tokens,
                 )
                 if tokens:
                     # 优先使用高优先级账号组，再逐级溢出。
                     access_token = tokens[0]
-                    self._image_inflight[access_token] = int(self._image_inflight.get(access_token, 0)) + 1
+                    self._reserve_image_locked(access_token, reservation_id)
                     return access_token
+                if not any(self._account_inflight_locked(token) for token in ready_tokens):
+                    # 没有在途任务可等待时，冷却/待核对额度直接拒绝，不占线程反复轮询。
+                    raise ImageAccountSelectionError(
+                        "unavailable", "图片额度暂不可分配，请等待额度复核窗口",
+                    )
                 self._image_slot_condition.wait(
                     timeout=min(1.0, remaining) if remaining is not None else 1.0
                 )
@@ -2074,12 +2211,33 @@ class AccountService:
             "no image account is ready for current model/status filters",
         )
 
-    def release_image_slot(self, access_token: str) -> None:
-        if not access_token:
-            return
+    def mark_image_request_submitted(self, reservation_id: str) -> None:
+        with self._lock:
+            reservation = self._image_reservations.get(reservation_id)
+            if reservation is None:
+                raise RuntimeError("图片额度预占已失效，不能提交上游请求")
+            account = self._accounts.get(self._resolve_access_token_locked(reservation.access_token)) or {}
+            if not self._is_image_account_available(account):
+                raise RuntimeError("账号状态已变化，不能提交图片请求")
+            if reservation.submitted:
+                raise RuntimeError("本次图片额度已提交，不能重复使用预占")
+            reservation.submitted = True
+
+    def release_image_slot(
+        self,
+        access_token: str,
+        *,
+        reservation_id: str,
+        quota_consumed: bool | None = False,
+    ) -> None:
         with self._image_slot_condition:
-            access_token = self._resolve_access_token_locked(access_token)
-            self._release_image_slot_locked(access_token)
+            reservation = self._image_reservations.get(reservation_id)
+            if reservation is None:
+                return
+            access_token = self._resolve_access_token_locked(access_token or reservation.access_token)
+            if quota_consumed is None and not reservation.submitted:
+                quota_consumed = False
+            self._finish_image_reservation_locked(access_token, reservation_id, quota_consumed)
             self._image_slot_condition.notify_all()
             self._text_slot_condition.notify_all()
 
@@ -2097,10 +2255,12 @@ class AccountService:
             plan_types: set[str] | tuple[str, ...] | None = None,
             excluded_tokens: set[str] | None = None,
             deadline_monotonic: float | None = None,
+            *,
+            reservation_id: str,
     ) -> str:
         """从候选池中获取一个可用的图片生图 token。
 
-        基于本地缓存做初筛，然后通过 fetch_remote_info 做远程验证（token 有效性、配额等）。
+        原子预占可信额度；同账号只在缓存失效且无图片在途时执行一次远程验证。
         限制最大尝试次数防止 token rotation 导致无限循环。
         """
         self._refresh_accounts_snapshot_if_stale()
@@ -2124,6 +2284,7 @@ class AccountService:
                     source_type=source_type,
                     plan_types=plan_types,
                     deadline_monotonic=deadline_monotonic,
+                    reservation_id=reservation_id,
                 )
             except ImageAccountSelectionError as exc:
                 if exc.kind == "deadline_exceeded":
@@ -2133,22 +2294,18 @@ class AccountService:
                 raise
             attempted_tokens.add(access_token)
             if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
-                self.release_image_slot(access_token)
+                self.release_image_slot(access_token, reservation_id=reservation_id)
                 raise ImageAccountSelectionError(
                     "deadline_exceeded",
                     "image request deadline exceeded before remote account validation",
                 )
             try:
-                account = self.fetch_remote_info(
-                    access_token,
-                    "get_available_access_token",
-                    image_scope=True,
-                )
+                account = self._validate_image_reservation(access_token, reservation_id)
             except Exception:
                 # 预检失败（上游波动/网络/401 等）：这个号这次不可用，换下一个。
                 # 401 已在 fetch_remote_info 内部走异常处理，这里不再二次分类。
                 saw_unavailable_failure = True
-                self.release_image_slot(access_token)
+                self.release_image_slot(access_token, reservation_id=reservation_id)
                 if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
                     raise ImageAccountSelectionError(
                         "deadline_exceeded",
@@ -2156,7 +2313,7 @@ class AccountService:
                     )
                 continue
             if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
-                self.release_image_slot(access_token)
+                self.release_image_slot(access_token, reservation_id=reservation_id)
                 raise ImageAccountSelectionError(
                     "deadline_exceeded",
                     "image request deadline exceeded during remote account validation",
@@ -2177,7 +2334,7 @@ class AccountService:
                 saw_remote_quota_exhausted = True
             else:
                 saw_unavailable_failure = True
-            self.release_image_slot(access_token)
+            self.release_image_slot(access_token, reservation_id=reservation_id)
         if saw_remote_quota_exhausted and not saw_unavailable_failure:
             raise ImageAccountSelectionError(
                 "quota_exhausted",
@@ -2187,6 +2344,103 @@ class AccountService:
             "unavailable",
             f"no image account available after {len(attempted_tokens)} attempts",
         )
+
+    def _validate_image_reservation(self, access_token: str, reservation_id: str) -> dict:
+        with self._lock:
+            reservation = self._image_reservations[reservation_id]
+            needs_preflight = reservation.budget is None
+        try:
+            if needs_preflight:
+                account = self.fetch_remote_info(
+                    access_token, "get_available_access_token", image_scope=True,
+                ) or {}
+            else:
+                # 凭据刷新仍复用原有 single-flight，不因复用额度跳过 AT 有效性检查。
+                active_token = self.ensure_access_token(
+                    access_token, event="get_available_access_token", image_scope=True,
+                    raise_on_error=True,
+                )
+                with self._lock:
+                    account = dict(self._accounts.get(self._resolve_access_token_locked(active_token)) or {})
+        except BaseException:
+            with self._image_slot_condition:
+                account = self._accounts.get(self._resolve_access_token_locked(access_token)) or {}
+                if account:
+                    account_id = str(account["management_id"])
+                    budget = self._image_quota_budgets.get(account_id)
+                    if budget is None:
+                        budget = _ImageQuotaBudget(None, 0.0, self._image_quota_marker(account))
+                        self._image_quota_budgets[account_id] = budget
+                    budget.invalidated = True
+                    budget.refresh_after = time.monotonic() + self._IMAGE_PREFLIGHT_CACHE_SECONDS
+                self._image_slot_condition.notify_all()
+            self.release_image_slot(access_token, reservation_id=reservation_id)
+            raise
+        with self._image_slot_condition:
+            active_token = self._resolve_access_token_locked(str(account.get("access_token") or access_token))
+            current = self._accounts.get(active_token)
+            if self._image_reservations.get(reservation_id) is not reservation:
+                return account if account.get("_removed_after_refresh") else {}
+            if current is None or not self._is_image_account_available(current):
+                if current is not None:
+                    return dict(current)
+                return account if account.get("_removed_after_refresh") else {}
+            if needs_preflight:
+                account_id = str(current["management_id"])
+                # 复核前已排空本账号图片槽；新额度可能已反映此前的不确定消耗，不能再扣。
+                remaining = (
+                    None if current.get("image_quota_unknown")
+                    else max(0, int(current.get("quota") or 0))
+                )
+                now = time.monotonic()
+                budget = _ImageQuotaBudget(
+                    remaining, now, self._image_quota_marker(current),
+                )
+                self._image_quota_budgets[account_id] = budget
+                if remaining == 0:
+                    budget.refresh_after = now + self._IMAGE_PREFLIGHT_CACHE_SECONDS
+                    raise ImageAccountSelectionError("unavailable", "账号图片额度暂不可分配")
+                if remaining is not None:
+                    budget.remaining -= 1
+                reservation.budget = budget
+            self._image_slot_condition.notify_all()
+            return dict(current)
+
+    def try_acquire_account(
+        self, access_token: str, *, image_reservation_id: str = "",
+    ) -> str:
+        """指定账号的非阻塞准入；测试与文件生成复用正式请求的槽和图片预算。"""
+        self._refresh_accounts_snapshot_if_stale()
+        with self._lock:
+            access_token = self._resolve_access_token_locked(access_token)
+            account = self._accounts.get(access_token) or {}
+            if image_reservation_id:
+                if not self._is_image_account_available(account):
+                    return ""
+                if not self._can_reserve_image_locked(access_token, time.monotonic()):
+                    return ""
+                self._reserve_image_locked(access_token, image_reservation_id)
+            else:
+                if not self._is_account_selectable(
+                    account, allow_limited=True, allow_image_pending=True,
+                ) or self._account_inflight_locked(access_token) >= effective_account_concurrency(account):
+                    return ""
+                self._text_inflight[access_token] = int(self._text_inflight.get(access_token, 0)) + 1
+        try:
+            if image_reservation_id:
+                current = self._validate_image_reservation(access_token, image_reservation_id)
+                if not self._is_image_account_available(current):
+                    raise RuntimeError("账号图片额度或状态不可用")
+                return str(current.get("access_token") or access_token)
+            return self.ensure_access_token(
+                access_token, event="targeted_account_request", raise_on_error=True,
+            )
+        except BaseException:
+            if image_reservation_id:
+                self.release_image_slot(access_token, reservation_id=image_reservation_id)
+            else:
+                self.release_text_account(access_token)
+            raise
 
     def get_text_access_token(self, excluded_tokens: set[str] | None = None) -> str:
         self._refresh_accounts_snapshot_if_stale()
@@ -3592,6 +3846,10 @@ class AccountService:
 
                 if account != current:
                     self._accounts[access_token] = account
+                    if self._IMAGE_QUOTA_UPDATE_FIELDS.intersection(updates):
+                        budget = self._image_budget_locked(account)
+                        if budget is not None:
+                            budget.invalidated = True
                     changed = True
 
             if changed:
@@ -3827,6 +4085,10 @@ class AccountService:
             persisted = self._accounts.get(access_token)
             if persisted is None:
                 return None
+            if credentials_changed or self._IMAGE_QUOTA_UPDATE_FIELDS.intersection(normalized_updates):
+                budget = self._image_budget_locked(persisted)
+                if budget is not None:
+                    budget.invalidated = True
             if not quiet:
                 log_service.add(LOG_TYPE_ACCOUNT, "更新账号",
                                 {"token": anonymize_token(access_token), "status": persisted.get("status")})
@@ -4538,6 +4800,7 @@ class AccountService:
         expected_access_token: str | None = None,
         expected_refresh_token: str | None = None,
         expected_last_token_refresh_at: str | None = None,
+        reservation_id: str | None = None,
     ) -> dict | None:
         # Retained as call metadata only; capability-specific account state is gone.
         _ = capabilities
@@ -4548,7 +4811,18 @@ class AccountService:
         consumed_quota = success if quota_consumed is None else bool(quota_consumed)
         with self._image_slot_condition:
             access_token = self._resolve_access_token_locked(access_token)
-            self._release_image_slot_locked(access_token)
+            if reservation_id is not None:
+                if not self._finish_image_reservation_locked(
+                    access_token, reservation_id, True if success else quota_consumed,
+                ):
+                    current = self._accounts.get(access_token)
+                    return dict(current) if current is not None else None
+            else:
+                # 管理员直接测试没有池预占，不能释放其他请求的并发槽。
+                current = self._accounts.get(access_token) or {}
+                budget = self._image_budget_locked(current)
+                if budget is not None:
+                    budget.invalidated = True
             self._image_slot_condition.notify_all()
             self._text_slot_condition.notify_all()
             try:

@@ -13,10 +13,15 @@ Studio 的 ``mode=='file'``（PPT/PSD 可编辑文件生成）语义。
     get_meta(id)     -> meta
 """
 import hashlib
+import io
 import json
+import os
 import re
-import threading
+import tempfile
 from pathlib import Path
+from typing import BinaryIO
+
+from services.storage.file_lock import interprocess_lock
 
 try:
     from services.config import DATA_DIR as _DATA_DIR
@@ -41,7 +46,7 @@ ALLOWED_EXTENSIONS: dict[str, str] = {
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 
 _ID_BODY = re.compile(r"^[0-9a-f]{32}$")
-_lock = threading.Lock()
+_UPLOAD_CHUNK_BYTES = 256 * 1024
 
 
 class AttachmentError(Exception):
@@ -79,7 +84,7 @@ def resolve_mime(name: str, declared: str | None = None) -> str:
 
 
 def save(data: bytes, name: str, mime: str | None = None) -> dict:
-    """校验白名单 + 体积上限，按 sha256 去重落盘，返回附件契约字典。"""
+    """保留内联附件入口，落盘规则与文件流上传共用。"""
     if not isinstance(data, (bytes, bytearray)):
         raise AttachmentError("invalid_file", "file payload must be bytes")
     data = bytes(data)
@@ -90,32 +95,59 @@ def save(data: bytes, name: str, mime: str | None = None) -> dict:
             "file_too_large",
             f"file exceeds {MAX_ATTACHMENT_BYTES} bytes limit",
         )
+    return save_stream(io.BytesIO(data), name, mime)
+
+
+def save_stream(source: BinaryIO, name: str, mime: str | None = None) -> dict:
+    """分块校验并落盘，不将整个上传文件再次读入内存。"""
     ext = _ext_of(name)
     if ext not in ALLOWED_EXTENSIONS:
         raise AttachmentError(
             "unsupported_type",
-            f"file extension '.{ext}' is not in the attachment whitelist",
+            f"不支持附件扩展名 '.{ext}'",
         )
     resolved_mime = ALLOWED_EXTENSIONS[ext]  # 按扩展名推导，忽略客户端 content_type
-    sha256 = hashlib.sha256(data).hexdigest()
-    attachment_id = "att_" + sha256[:32]
-    ensure_dir()
-    with _lock:
-        meta_path = ATTACHMENT_DIR / f"{attachment_id}.json"
-        blob_path = ATTACHMENT_DIR / f"{attachment_id}.bin"
-        if not meta_path.exists():
-            blob_path.write_bytes(data)
-            meta = {
-                "id": attachment_id,
-                "name": str(name),
-                "size": len(data),
-                "mime": resolved_mime,
-                "sha256": sha256,
-                "ext": ext,
-            }
-            meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-        else:  # sha256 去重：内容相同直接复用，不重复写盘
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    directory = ensure_dir()
+    # 临时目录只属于本次上传，成功、超限或异常退出均由上下文回收。
+    with tempfile.TemporaryDirectory(prefix=".upload-", dir=directory) as staging_dir:
+        staged_blob = Path(staging_dir) / "content.bin"
+        digest = hashlib.sha256()
+        size = 0
+        with staged_blob.open("wb") as output:
+            while chunk := source.read(_UPLOAD_CHUNK_BYTES):
+                size += len(chunk)
+                if size > MAX_ATTACHMENT_BYTES:
+                    raise AttachmentError("file_too_large", f"附件不能超过 {MAX_ATTACHMENT_BYTES} 字节")
+                digest.update(chunk)
+                output.write(chunk)
+        if not size:
+            raise AttachmentError("empty_file", "附件内容不能为空")
+        sha256 = digest.hexdigest()
+        attachment_id = "att_" + sha256[:32]
+        # 哈希和文件复制在锁外完成；仅串行化去重和原子发布。
+        with interprocess_lock(directory / ".write.lock"):
+            meta_path = directory / f"{attachment_id}.json"
+            blob_path = directory / f"{attachment_id}.bin"
+            if meta_path.exists():
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                if meta.get("sha256") != sha256:
+                    raise AttachmentError("hash_conflict", "附件标识与已有内容不一致")
+                if not blob_path.is_file():
+                    os.replace(staged_blob, blob_path)
+            else:
+                meta = {
+                    "id": attachment_id,
+                    "name": str(name),
+                    "size": size,
+                    "mime": resolved_mime,
+                    "sha256": sha256,
+                    "ext": ext,
+                }
+                staged_meta = Path(staging_dir) / "metadata.json"
+                staged_meta.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+                os.replace(staged_blob, blob_path)
+                # 元数据最后发布，读者和备份不会看到只上传了一半的文件。
+                os.replace(staged_meta, meta_path)
     return {
         "id": meta["id"],
         "name": meta["name"],

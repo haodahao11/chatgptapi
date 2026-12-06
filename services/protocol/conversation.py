@@ -16,6 +16,7 @@ from concurrent.futures import (
 )
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Iterator
+from uuid import uuid4
 
 import tiktoken
 from curl_cffi.requests import exceptions as curl_exceptions
@@ -325,6 +326,8 @@ def _download_image_bytes_with_monitor(
         path: str = "",
 ) -> list[bytes]:
     download_started = time.perf_counter()
+    if image_urls:
+        backend.image_generation_completed = True
     _monitor_image_stage(request, "image_downloading", index=index, total=total)
     try:
         downloaded_images = backend.download_image_bytes(image_urls)
@@ -2884,6 +2887,8 @@ def stream_codex_image_outputs(
         quality=request.quality,
     ))
     images = _codex_response_images(events)
+    if images:
+        backend.image_generation_completed = True
     failure: ImageFailure | None = None
     for event in events:
         candidate = classify_upstream_message(event)
@@ -3030,6 +3035,21 @@ def _generate_single_image(
         index: int,
         total: int,
 ) -> list[ImageOutput]:
+    # 逻辑图片槽持有同一个标识；包括账号选择、日志回调和取消在内的所有出口统一释放。
+    reservation_id = uuid4().hex
+    try:
+        return _generate_single_image_attempts(request, index, total, reservation_id=reservation_id)
+    finally:
+        account_service.release_image_slot("", reservation_id=reservation_id, quota_consumed=None)
+
+
+def _generate_single_image_attempts(
+        request: ConversationRequest,
+        index: int,
+        total: int,
+        *,
+        reservation_id: str,
+) -> list[ImageOutput]:
     """为单张图片执行生成逻辑（含重试），返回结果列表。
 
     该函数在独立线程中运行，每个线程使用不同的账号，
@@ -3113,6 +3133,7 @@ def _generate_single_image(
                     plan_types=("plus", "team", "pro") if codex_model and not plan_type else None,
                     excluded_tokens=attempted_tokens,
                     deadline_monotonic=request.deadline_monotonic or None,
+                    reservation_id=reservation_id,
                 )
                 attempted_tokens.add(token)
                 account_attempt_started = account_wait_started
@@ -3175,9 +3196,18 @@ def _generate_single_image(
             if image_slot_finalized:
                 return
             image_slot_finalized = True
+            if success or (backend is not None and backend.image_generation_completed):
+                quota_consumed = True
+            elif quota_consumed is None and (
+                backend is None or not backend.image_generation_submitted
+                or (failure is not None and failure.outcome == "text")
+            ):
+                quota_consumed = False
             try:
                 if failure is not None and failure.code == "task_interrupted":
-                    account_service.release_image_slot(token)
+                    account_service.release_image_slot(
+                        token, reservation_id=reservation_id, quota_consumed=quota_consumed,
+                    )
                 else:
                     account_service.mark_image_result(
                         token,
@@ -3189,6 +3219,7 @@ def _generate_single_image(
                         expected_access_token=attempt_access_token,
                         expected_refresh_token=attempt_refresh_token,
                         expected_last_token_refresh_at=attempt_last_token_refresh_at,
+                        reservation_id=reservation_id,
                     )
             except Exception as exc:
                 logger.warning({
@@ -3199,7 +3230,9 @@ def _generate_single_image(
                     "error": diagnostic_excerpt(exc, 500),
                 })
                 try:
-                    account_service.release_image_slot(token)
+                    account_service.release_image_slot(
+                        token, reservation_id=reservation_id, quota_consumed=quota_consumed,
+                    )
                 except Exception as release_exc:
                     logger.warning({
                         "event": "image_account_slot_release_failed",
@@ -3364,6 +3397,7 @@ def _generate_single_image(
                 reserve_image_egress=fallback_profile is None,
                 deadline_monotonic=request.deadline_monotonic or None,
             )
+            backend.before_image_submit = lambda: account_service.mark_image_request_submitted(reservation_id)
             if request.trace_image_perf:
                 egress_data = _backend_egress_data(backend)
                 if using_fallback_profile:
@@ -3575,6 +3609,7 @@ def _generate_single_image(
             quick_timeout_retry_ms = min(30000, max(5000, int(config.image_stream_timeout_secs * 1000 * 0.2)))
             early_connection_failure = (
                 not emitted_for_token
+                and (backend is None or not backend.image_generation_submitted)
                 and (attempt_error_ms == 0 or attempt_error_ms <= quick_timeout_retry_ms)
                 and failure.code in {
                     "upstream_connection_failed",
@@ -3718,7 +3753,7 @@ def _generate_single_image(
                 False,
                 failure=failure,
                 error=image_error,
-                quota_consumed=(failure.code == "image_download_failed"),
+                quota_consumed=True if failure.code == "image_download_failed" else None,
             )
             attach_attempts(image_error)
             if retry_with_different_account(failure, image_error):
@@ -3727,6 +3762,11 @@ def _generate_single_image(
                 raise
             raise image_error from exc
         finally:
+            # BaseException、取消和出口重试都必须收口；出口重试保留同一预占。
+            if not image_slot_finalized and not retry_token:
+                account_service.release_image_slot(
+                    token, reservation_id=reservation_id, quota_consumed=None,
+                )
             if egress_acquired and backend is not None:
                 proxy_settings.release_image_egress(backend.proxy_profile)
             if backend is not None:

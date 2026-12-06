@@ -6,7 +6,7 @@ import json
 import re
 import uuid
 import zipfile
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Query
@@ -22,6 +22,7 @@ from contracts.auth import (
     UserKeyCreateResult,
     UserKeyDeleteResult,
     UserKeyListView,
+    UserKeyPageView,
     UserKeyImportRequest,
     USER_KEY_BACKUP_COLUMNS,
     UserKeyUpdateRequest,
@@ -1211,9 +1212,22 @@ def _account_export_headers(summary: dict[str, int]) -> dict[str, str]:
 def create_router() -> APIRouter:
     router = APIRouter()
 
-    @router.get("/api/auth/users", response_model=UserKeyListView)
-    async def list_user_keys(keyword: str = "", authorization: str | None = Header(default=None)):
+    @router.get("/api/auth/users", response_model=UserKeyPageView | UserKeyListView)
+    async def list_user_keys(
+        keyword: str = "", authorization: str | None = Header(default=None),
+        page: int | None = Query(default=None, ge=1),
+        page_size: int = Query(default=20, ge=1, le=200),
+        status: Literal["all", "normal", "invalid"] = "all",
+        created_date: date | None = None,
+        timezone_offset_minutes: int = Query(default=0, ge=-840, le=840),
+    ):
         require_admin(authorization)
+        if page is not None:
+            return await run_in_threadpool(
+                auth_service.list_key_page, page=page, page_size=page_size,
+                keyword=keyword, status=status, created_date=created_date,
+                timezone_offset_minutes=timezone_offset_minutes,
+            )
         items = await run_in_threadpool(
             auth_service.list_keys,
             role="user",
@@ -1346,6 +1360,8 @@ def create_router() -> APIRouter:
                 ids=body.ids,
                 all_users=body.all,
                 updates=updates,
+                filters=body.filter.model_dump() if body.filter else None,
+                excluded_ids=body.excluded_ids,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
@@ -1360,6 +1376,8 @@ def create_router() -> APIRouter:
             auth_service.batch_delete_keys,
             ids=body.ids,
             all_users=body.all,
+            filters=body.filter.model_dump() if body.filter else None,
+            excluded_ids=body.excluded_ids,
         )
         return {"deleted_ids": deleted}
 

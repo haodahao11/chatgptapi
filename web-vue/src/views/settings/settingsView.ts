@@ -1,4 +1,3 @@
-import type { BackupState } from '@/api/settings'
 import type { Settings, SettingsFieldMetadata } from '@/types/api'
 
 export type SettingsSelectOption = {
@@ -35,8 +34,7 @@ export const settingsTabs: SettingsSelectOption[] = [
   { value: 'basic', label: '基础配置' },
   { value: 'storage', label: '图片存储与审核' },
   { value: 'prompts', label: '提示词源' },
-  { value: 'backup', label: 'R2 备份' },
-  { value: 'keys', label: '用户密钥' },
+  { value: 'backup', label: '设置备份' },
   { value: 'api-docs', label: '接口接入' },
   { value: 'canvas', label: '外部服务' },
   { value: 'cpa', label: 'CPA' },
@@ -54,11 +52,6 @@ const settingsOptionLabels: Record<string, Record<string, string>> = {
     both: '本地 + WebDAV',
     r2: 'Cloudflare R2',
     cfbed: 'CF 图床',
-  },
-  'backup.include': {
-    image_tasks: '图片任务记录',
-    editable_files: 'PPT / PSD 文件',
-    images: '图片文件目录',
   },
 }
 
@@ -107,30 +100,6 @@ export function settingsFieldOptions(
     value,
     label: labels[value] || value,
   }))
-}
-
-export function settingsBooleanFieldOptions(
-  fields: SettingsFields | null | undefined,
-  prefix: string,
-  currentValues: Record<string, boolean>,
-): SettingsSelectOption[] {
-  const values = Object.keys(fields || {})
-    .filter((path) => path.startsWith(prefix))
-    .map((path) => path.slice(prefix.length))
-  for (const value of Object.keys(currentValues)) {
-    if (!values.includes(value)) values.push(value)
-  }
-  const labelGroup = prefix.replace(/\.$/, '')
-  const labels = settingsOptionLabels[labelGroup] || {}
-  return values.map((value) => ({ value, label: labels[value] || value }))
-}
-
-export function backupStatusText(state: BackupState | null | undefined) {
-  if (!state) return '未加载'
-  if (state.running) return '备份中'
-  if (state.last_status === 'success') return '最近成功'
-  if (state.last_status === 'error') return '最近失败'
-  return state.last_status || '未执行'
 }
 
 export function formatBytes(value: unknown) {

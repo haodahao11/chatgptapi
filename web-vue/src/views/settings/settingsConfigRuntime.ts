@@ -129,6 +129,11 @@ export function useSettingsConfigRuntime(options: SettingsConfigRuntimeOptions) 
   }
 
   watch(settings, (value) => {
+    if (!value && settingsStore.configurationRestoreWarning) {
+      localSettings.value = null
+      savedSettingsBaseline.value = null
+      return
+    }
     applySettings(value)
   }, { immediate: true })
 
@@ -232,7 +237,7 @@ export function useSettingsConfigRuntime(options: SettingsConfigRuntimeOptions) 
     if (!localSettings.value) return
     const confirmed = await confirmDialog.ask({
       title: '确认保存系统设置',
-      message: '即将保存当前系统设置，可能影响接口地址、并发、存储和备份策略。是否继续？',
+      message: '即将保存当前系统设置，可能影响接口地址、并发、图片存储等配置。是否继续？',
       confirmText: '保存',
       cancelText: '取消',
     })

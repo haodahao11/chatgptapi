@@ -37,7 +37,7 @@ def require_identity(authorization: str | None) -> dict[str, object]:
 
 def auth_access_http_error(exc: AuthService.AccessDenied) -> HTTPException:
     status_code = (
-        429 if exc.code == "quota_exhausted"
+        429 if exc.code in {"quota_exhausted", "concurrency_exceeded"}
         else 503 if exc.code == "auth_unavailable"
         else 403
     )
