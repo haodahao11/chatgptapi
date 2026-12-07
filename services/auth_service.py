@@ -10,6 +10,8 @@ from threading import Lock
 from time import monotonic
 from typing import Literal
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from services.config import config
 from services.key_quota_recovery import UserKeyRecovery, recovery_metadata
 from services.quota_settlement_retry import quota_settlement_retry
@@ -432,8 +434,31 @@ class AuthService:
             chat_remaining = sum(max(0, int(item["chat_limit"]) - int(item["chat_used"])) for item in items if int(item["chat_limit"]) > 0)
             image_remaining = sum(max(0, int(item["image_limit"]) - int(item["image_used"])) for item in items if int(item["image_limit"]) > 0)
         # 当前页取稳定快照后释放鉴权锁，解密和响应投影不阻塞其他 Key 查找。
+        public_items = [self._public_item(item, reveal_key=True) for item in selected]
+        limited_ids = [str(item["id"]) for item in public_items if int(item["concurrency_limit"]) > 0]
+        counts: dict[str, int] | None
+        try:
+            counts = self._concurrency_repository.active_counts(limited_ids)
+        except SQLAlchemyError as exc:
+            # 展示读取失败不影响密钥管理，也不能伪装成零占用；日志不包含连接或密钥。
+            logger.warning("读取用户密钥并发占用失败：%s", type(exc).__name__)
+            counts = None
+        for item in public_items:
+            limit = int(item["concurrency_limit"])
+            if limit <= 0:
+                item["concurrency"] = {"current": None, "label": "不限", "tone": "muted"}
+            elif counts is None:
+                item["concurrency"] = {"current": None, "label": "读取失败", "tone": "danger"}
+            else:
+                current = counts.get(str(item["id"]), 0)
+                full = current >= limit
+                item["concurrency"] = {
+                    "current": current,
+                    "label": f"{current} / {limit}" + (" · 已满" if full else ""),
+                    "tone": "warning" if full else "muted",
+                }
         return {
-            "items": [self._public_item(item, reveal_key=True) for item in selected],
+            "items": public_items,
             "total": total, "page": page, "page_size": page_size,
             "total_chat_remaining": chat_remaining, "total_image_remaining": image_remaining,
         }

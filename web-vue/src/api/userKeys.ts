@@ -1,5 +1,11 @@
 import apiClient from './client'
 
+export interface UserKeyConcurrency {
+  current: number | null
+  label: string
+  tone: 'muted' | 'warning' | 'danger'
+}
+
 export interface UserKey {
   id: string
   name: string
@@ -12,6 +18,7 @@ export interface UserKey {
   chat_used: number
   image_used: number
   concurrency_limit: number
+  concurrency?: UserKeyConcurrency | null
   key_value?: string | null
   created_at?: string | null
   first_used_at?: string | null

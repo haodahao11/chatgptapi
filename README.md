@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v3.3.26-111827" alt="Version v3.3.26" />
+  <img src="https://img.shields.io/badge/version-v3.3.27-111827" alt="Version v3.3.27" />
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13" />
   <img src="https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white" alt="Vue 3" />
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 18" />
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.26">v3.3.26 Release</a>
+  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.27">v3.3.27 Release</a>
   · <a href="./CHANGELOG.md">更新说明</a>
   · <a href="./docs/README.md">维护文档</a>
 </p>
@@ -47,13 +47,13 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 安装时可选择 SQLite、本地 PostgreSQL 18 容器或已有 PostgreSQL URL。SQLite 无需额外配置；本地 PostgreSQL 由 Compose 自动启动并持久化。
 
-固定安装 `v3.3.26`：
+固定安装 `v3.3.27`：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.26/deploy/install.sh | sudo bash -s -- --branch v3.3.26
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.27/deploy/install.sh | sudo bash -s -- --branch v3.3.27
 ```
 
-已有 Compose 部署需要固定本版镜像时，在 `.env` 中设置 `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.26`，再执行 `docker compose pull app` 和 `docker compose up -d app`。请先确认该版本镜像已构建并推送完成；私有仓库或私有镜像需要具备相应读取权限。
+已有 Compose 部署需要固定本版镜像时，在 `.env` 中设置 `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.27`，再执行 `docker compose pull app` 和 `docker compose up -d app`。请先确认该版本镜像已构建并推送完成；私有仓库或私有镜像需要具备相应读取权限。
 
 ### Docker Compose
 
@@ -118,7 +118,13 @@ GIF 请求下载到非 GIF 内容时返回独立错误码 `image_output_format_m
 
 “系统设置 → 基础配置”可分别设置图片、日志的保留时长（小时）和清理间隔（分钟）；两项间隔默认 30 分钟，最少 1 分钟。保存清理策略后，对应类型立即按新策略执行一轮，后续按各自间隔调度，无需重启。CF 图床管理记录跟随图片保留时长和清理间隔，关联标签、缩略图缓存一并移除，图床原图保留。清理预览单独统计 CF 图床记录，不增加图床请求。
 
-## v3.3.26 更新
+## v3.3.27 更新
+
+- 用户密钥列表的并发列显示“当前占用 / 上限”，例如 `2 / 4`，达到上限显示 `4 / 4 · 已满`；不限并发显示“不限”。
+- 占用读取自实际准入使用的共享计数，包含排队、执行及待释放占位。数字是本次列表刷新的快照，点击“刷新密钥”更新；读取异常明确显示“读取失败”，不会误显示为零。
+- 复用已有分页请求，每页最多增加一次按主键批量只读查询；不增加 HTTP 请求、自动轮询、后台线程或计数写入。空页和全部不限并发时跳过计数查询。
+
+### v3.3.26 并发释放修复
 
 - 补齐普通调用与流式响应的用户 Key 并发清理，成功、异常、发送失败和连接取消均进入释放流程；只有释放确认后才标记清理完成。
 - 并发释放失败复用现有有界补偿执行器，按 1、2、4 秒退避重试；复用每 60 秒恢复调度，单次最多核对 128 个本实例占位，分批回收已结束请求的残留，不增加上游 API 请求。

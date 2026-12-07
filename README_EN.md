@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v3.3.26-111827" alt="Version v3.3.26" />
+  <img src="https://img.shields.io/badge/version-v3.3.27-111827" alt="Version v3.3.27" />
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13" />
   <img src="https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white" alt="Vue 3" />
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 18" />
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.26">v3.3.26 Release</a>
+  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.27">v3.3.27 Release</a>
   · <a href="./CHANGELOG.md">Changelog</a>
   · <a href="./docs/README.md">Documentation</a>
 </p>
@@ -43,13 +43,13 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 The installer lets you choose SQLite, a local PostgreSQL 18 container, or an existing PostgreSQL URL. SQLite requires no additional service. Local PostgreSQL is started and persisted automatically through Compose.
 
-To install the fixed `v3.3.26` release:
+To install the fixed `v3.3.27` release:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.26/deploy/install.sh | sudo bash -s -- --branch v3.3.26
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.27/deploy/install.sh | sudo bash -s -- --branch v3.3.27
 ```
 
-To pin an existing Compose deployment, set `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.26` in `.env`, then run `docker compose pull app` followed by `docker compose up -d app`. Wait until this image has finished building and publishing. Private source repositories and images require appropriate read permissions.
+To pin an existing Compose deployment, set `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.27` in `.env`, then run `docker compose pull app` followed by `docker compose up -d app`. Wait until this image has finished building and publishing. Private source repositories and images require appropriate read permissions.
 
 ### Docker Compose
 
@@ -116,7 +116,13 @@ GIF requests whose downloaded content is not GIF use the dedicated `image_output
 
 Settings → Basic configuration provides separate retention periods in hours and cleanup intervals in minutes for images and logs. Both intervals default to 30 minutes, with a minimum of 1 minute. Saving a cleanup policy triggers its cleanup once, then follows that category's interval without restarting. CF-hosted gallery records follow image retention and scheduling; cleanup removes their records, tags, and thumbnail caches while preserving the hosted originals. Previews count CF records separately without extra image-host requests.
 
-## Changes in v3.3.26
+## Changes in v3.3.27
+
+- The user-key concurrency column shows current occupancy and its limit, such as `2 / 4`, and marks a full key as `4 / 4 · 已满`. Unlimited keys display “不限”.
+- Occupancy comes from the shared admission counter and includes queued, running, and pending-release slots. It is a snapshot from the current list refresh; use Refresh keys to update it. Read failures are displayed explicitly instead of reporting zero.
+- The existing paginated request adds at most one primary-key batch read per page, with no extra HTTP requests, polling, background threads, or counter writes. Empty pages and pages containing only unlimited keys skip the counter query.
+
+### v3.3.26 concurrency release fixes
 
 - User-key concurrency cleanup now covers ordinary calls and streaming responses, including success, errors, send failures, and cancellation. Cleanup is marked complete only after release is confirmed.
 - Failed releases share the bounded settlement retry worker with 1, 2, and 4 second backoff. The existing 60-second recovery schedule checks up to 128 slots owned by this instance per pass and reclaims finished requests without extra upstream API calls.

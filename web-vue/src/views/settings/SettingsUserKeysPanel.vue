@@ -9,6 +9,9 @@
         <p class="mt-1 text-xs text-primary">
           额度汇总：对话 {{ totalChatRemaining }} · 画图 {{ totalImageRemaining }}
         </p>
+        <p class="mt-1 text-xs text-muted-foreground">
+          并发为本次刷新的占用快照，包含排队、执行和待释放占位；点击“刷新密钥”更新。
+        </p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <Input
@@ -91,7 +94,7 @@
         <thead class="bg-muted/40 text-xs text-muted-foreground"><tr>
           <th class="w-10 px-3 py-3"></th><th class="px-3 py-3">用户名</th><th class="px-3 py-3">Key</th>
           <th class="px-3 py-3">创建时间</th><th class="px-3 py-3">首次使用时间</th><th class="px-3 py-3">额度（对话 / 画图）</th>
-          <th class="px-3 py-3">并发</th><th class="px-3 py-3">状态</th><th class="px-3 py-3">操作</th>
+          <th class="whitespace-nowrap px-3 py-3">并发（占用 / 上限）</th><th class="px-3 py-3">状态</th><th class="px-3 py-3">操作</th>
         </tr></thead>
         <tbody class="divide-y divide-border">
       <tr v-for="item in userKeys" :key="item.id" :class="{ 'opacity-60': isExhausted(item) }">
@@ -101,7 +104,10 @@
         <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">{{ formatDateTime(item.created_at) }}</td>
         <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">{{ formatDateTime(item.first_used_at) }}</td>
         <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">{{ quotaText(item.chat_limit, item.chat_used) }} / {{ quotaText(item.image_limit, item.image_used) }}</td>
-        <td class="px-3 py-3 text-xs text-muted-foreground">{{ item.concurrency_limit || '不限' }}</td>
+        <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">
+          <StateBadge v-if="item.concurrency" :tone="item.concurrency.tone" size="xs" shape="rounded">{{ item.concurrency.label }}</StateBadge>
+          <span v-else>未采集</span>
+        </td>
         <td class="px-3 py-3"><StateBadge :tone="stateTone(item)" size="xs" shape="rounded">{{ stateLabel(item) }}</StateBadge></td>
         <td class="px-3 py-3"><div class="flex items-center gap-1.5">
           <Button v-if="item.key_value" size="xs" variant="outline" :disabled="userKeyBusy === item.id" @click="$emit('copy', item.key_value)">复制</Button>

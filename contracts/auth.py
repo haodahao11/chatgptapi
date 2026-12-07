@@ -91,6 +91,12 @@ class UserKeyImportRequest(_StrictModel):
     content: str = Field(min_length=1, max_length=2_000_000)
 
 
+class UserKeyConcurrencyView(_StrictModel):
+    current: int | None = Field(default=None, ge=0)
+    label: str
+    tone: Literal["muted", "warning", "danger"]
+
+
 class UserKeyView(_StrictModel):
     id: str
     name: str
@@ -103,6 +109,7 @@ class UserKeyView(_StrictModel):
     chat_used: int = 0
     image_used: int = 0
     concurrency_limit: int = 0
+    concurrency: UserKeyConcurrencyView | None = None
     key_value: str | None = None
     created_at: str | None = None
     first_used_at: str | None = None

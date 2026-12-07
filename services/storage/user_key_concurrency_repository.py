@@ -35,6 +35,16 @@ class UserKeyConcurrencyRepository:
         self.engine = initialize_application_database(self.database_url)
         self.Session = sessionmaker(bind=self.engine, expire_on_commit=False)
 
+    def active_counts(self, key_ids: list[str]) -> dict[str, int]:
+        """按主键批量读取当前页的并发占用，不加写锁或创建计数行。"""
+        if not key_ids:
+            return {}
+        with self.Session() as session:
+            rows = session.query(
+                UserKeyConcurrencyModel.key_id, UserKeyConcurrencyModel.active,
+            ).filter(UserKeyConcurrencyModel.key_id.in_(key_ids)).all()
+            return {key_id: int(active) for key_id, active in rows}
+
     def _lock(self, session: object) -> None:
         if self.engine.dialect.name == "sqlite":
             session.execute(text("BEGIN IMMEDIATE"))
