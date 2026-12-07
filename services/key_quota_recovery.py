@@ -6,6 +6,7 @@ import time
 import uuid
 from collections.abc import Callable
 
+from services.quota_settlement_retry import quota_settlement_retry
 from services.storage.base import StorageMutation, StorageRevisionConflictError
 from services.storage.user_key_concurrency_repository import InstanceLeaseLostError
 
@@ -49,6 +50,9 @@ class UserKeyRecovery:
         self._thread: threading.Thread | None = None
         self._recovery_thread: threading.Thread | None = None
         self._cursor = 0
+        self._slot_lock = threading.Lock()
+        self._active_slots: set[str] = set()
+        self._slot_cursor = ""
 
     def start(self) -> None:
         if self._thread is not None:
@@ -74,6 +78,36 @@ class UserKeyRecovery:
             "instance_id": self.assert_active(),
             "execution_state": "queued" if queued else "started",
         }
+
+    def acquire_concurrency(self, key_id: str, limit: int) -> str | None:
+        # 数据库占位和本机登记不可被对账穿插，防止刚接收的请求被误释放。
+        with self._slot_lock:
+            token = self.concurrency.acquire(key_id, limit, self.assert_active())
+            if token:
+                self._active_slots.add(token)
+            return token
+
+    def release_concurrency(self, token: str) -> bool:
+        if not token:
+            return True
+        if not token.startswith("user-key-slot:"):
+            raise ValueError("并发占位令牌无效")
+        with self._slot_lock:
+            self._active_slots.discard(token)
+
+        def release() -> bool:
+            self.concurrency.release(token)
+            return True
+
+        try:
+            return quota_settlement_retry.execute(("concurrency_release", token), release)
+        except Exception as exc:
+            # 业务已经结束，不能让清理故障覆盖返回结果；失败有补偿和定期对账。
+            logger.error({
+                "event": "key_concurrency_release_failed",
+                "slot_id": token, "error_type": type(exc).__name__,
+            })
+            return False
 
     def record_intent(
         self, key_id: str, reservation_id: str, actual: int, *, queued_only: bool = False,
@@ -238,6 +272,22 @@ class UserKeyRecovery:
             })
 
     def _recover_safely(self) -> None:
+        try:
+            # 每个实例都核对自身占位，不能被跨实例恢复锁的获胜者独占。
+            with self._slot_lock:
+                self._slot_cursor, released = self.concurrency.recover_finished_slots(
+                    self.assert_active(), self._active_slots, after=self._slot_cursor,
+                )
+            if released:
+                logger.info({
+                    "event": "key_concurrency_finished_recovered",
+                    "released_slots": released,
+                })
+        except Exception as exc:
+            logger.error({
+                "event": "key_concurrency_recovery_scan_failed",
+                "error_type": type(exc).__name__,
+            })
         try:
             self._recover()
         except Exception as exc:

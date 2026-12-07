@@ -1280,30 +1280,29 @@ class AuthService:
                 return
 
     def acquire_concurrency(self, identity: dict[str, object]) -> str | None:
-        """返回并发令牌（key_id）；超限返回 None。管理员绕过。并发计数共享于 Application Database。"""
+        """返回请求独占的并发令牌，仅真实超限返回 None；管理员绕过。"""
         if self._identity_is_admin(identity):
             return ""
         if not self._refresh_snapshot_if_due():
-            return None
+            raise self.AccessDenied("auth_unavailable", "密钥状态暂不可用，请稍后重试")
         with self._lock:
             index = self._find_identity_index_locked(identity)
             if index is None:
-                return None
+                raise self.AccessDenied("key_invalid", "密钥无效或已失效，请重新登录")
             item = self._items[index]
             limit = self._nonnegative_int(item.get("concurrency_limit", 0))
             key_id = self._clean(item.get("id"))
-        if limit <= 0 or not key_id:
+        if not key_id:
+            raise self.AccessDenied("key_invalid", "密钥无效或已失效，请重新登录")
+        if limit <= 0:
             return ""
         try:
-            owner = self.quota_recovery.assert_active()
-            return self._concurrency_repository.acquire(key_id, limit, owner)
+            return self.quota_recovery.acquire_concurrency(key_id, limit)
         except RuntimeError as exc:
             raise self.AccessDenied("auth_unavailable", "实例租约不可用，请稍后重试") from exc
 
-    def release_concurrency(self, token: str) -> None:
-        if not token or token == "":
-            return
-        self._concurrency_repository.release(token)
+    def release_concurrency(self, token: str) -> bool:
+        return self.quota_recovery.release_concurrency(token)
 
 
 auth_service = AuthService(config.get_storage_backend())

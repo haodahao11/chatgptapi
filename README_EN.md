@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v3.3.25-111827" alt="Version v3.3.25" />
+  <img src="https://img.shields.io/badge/version-v3.3.26-111827" alt="Version v3.3.26" />
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13" />
   <img src="https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white" alt="Vue 3" />
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 18" />
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.25">v3.3.25 Release</a>
+  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.26">v3.3.26 Release</a>
   · <a href="./CHANGELOG.md">Changelog</a>
   · <a href="./docs/README.md">Documentation</a>
 </p>
@@ -43,13 +43,13 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 The installer lets you choose SQLite, a local PostgreSQL 18 container, or an existing PostgreSQL URL. SQLite requires no additional service. Local PostgreSQL is started and persisted automatically through Compose.
 
-To install the fixed `v3.3.25` release:
+To install the fixed `v3.3.26` release:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.25/deploy/install.sh | sudo bash -s -- --branch v3.3.25
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.26/deploy/install.sh | sudo bash -s -- --branch v3.3.26
 ```
 
-To pin an existing Compose deployment, set `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.25` in `.env`, then run `docker compose pull app` followed by `docker compose up -d app`. Wait until this image has finished building and publishing. Private source repositories and images require appropriate read permissions.
+To pin an existing Compose deployment, set `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.26` in `.env`, then run `docker compose pull app` followed by `docker compose up -d app`. Wait until this image has finished building and publishing. Private source repositories and images require appropriate read permissions.
 
 ### Docker Compose
 
@@ -116,7 +116,13 @@ GIF requests whose downloaded content is not GIF use the dedicated `image_output
 
 Settings → Basic configuration provides separate retention periods in hours and cleanup intervals in minutes for images and logs. Both intervals default to 30 minutes, with a minimum of 1 minute. Saving a cleanup policy triggers its cleanup once, then follows that category's interval without restarting. CF-hosted gallery records follow image retention and scheduling; cleanup removes their records, tags, and thumbnail caches while preserving the hosted originals. Previews count CF records separately without extra image-host requests.
 
-## Changes in v3.3.25
+## Changes in v3.3.26
+
+- User-key concurrency cleanup now covers ordinary calls and streaming responses, including success, errors, send failures, and cancellation. Cleanup is marked complete only after release is confirmed.
+- Failed releases share the bounded settlement retry worker with 1, 2, and 4 second backoff. The existing 60-second recovery schedule checks up to 128 slots owned by this instance per pass and reclaims finished requests without extra upstream API calls.
+- Unavailable key state and missing keys return their own errors instead of reporting concurrency exhaustion. Slots owned by other live instances and legacy counters without request ownership are preserved to protect active requests.
+
+### Existing management and performance improvements
 
 - User keys have a dedicated navigation entry below accounts, with server-side pagination, filtering, quota summaries, cross-page bulk actions, TXT import/export, and in-memory ID/hash lookup indexes.
 - Image scheduling reserves quota budgets before upstream calls. Key settlement uses bounded retries and instance-lease recovery; known results settle actual usage while uncertain outcomes remain reserved for review.

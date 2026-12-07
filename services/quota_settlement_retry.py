@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 
 
 class QuotaSettlementRetry:
-    """仅补偿运行期间失败的额度结算，不承担重启恢复。"""
+    """共用有界执行器补偿运行期间的额度结算和并发释放，不承担重启恢复。"""
 
     def __init__(self) -> None:
         self._lock = Lock()
@@ -20,7 +20,7 @@ class QuotaSettlementRetry:
         self._pending: set[tuple[str, str]] = set()
 
     def start(self) -> None:
-        # 正常请求不启动线程；首次结算失败时才创建执行器。
+        # 正常请求不启动线程；首次结算或并发释放失败时才创建执行器。
         with self._lock:
             self._stop.clear()
 
@@ -50,19 +50,30 @@ class QuotaSettlementRetry:
                         )
                         if not queued:
                             slot.rollback()
-                            logger.error("用户密钥额度结算补偿入队失败")
+                            logger.error({
+                                "event": "key_operation_retry_enqueue_failed",
+                                "operation": self._operation(key), "reservation_id": key[1],
+                            })
                         else:
                             logger.warning({
                                 "event": "key_quota_settlement_retry_queued",
+                                "operation": self._operation(key),
                                 "reservation_id": key[1],
                                 "error_type": type(exc).__name__,
                             })
                     else:
-                        logger.error("用户密钥额度结算补偿队列已满")
+                        logger.error({
+                            "event": "key_operation_retry_queue_full",
+                            "operation": self._operation(key), "reservation_id": key[1],
+                        })
             raise
         finally:
             if not queued:
                 self._discard(key)
+
+    @staticmethod
+    def _operation(key: tuple[str, str]) -> str:
+        return "concurrency_release" if key[0] == "concurrency_release" else "quota_settlement"
 
     def _discard(self, key: tuple[str, str]) -> None:
         with self._lock:
@@ -77,6 +88,7 @@ class QuotaSettlementRetry:
     def _cancel(self, key: tuple[str, str]) -> None:
         logger.error({
             "event": "key_quota_settlement_retry_cancelled",
+            "operation": self._operation(key),
             "reservation_id": key[1],
         })
         self._discard(key)
@@ -92,16 +104,23 @@ class QuotaSettlementRetry:
                     if settle():
                         return
                 except (TypeError, ValueError):
-                    logger.error("用户密钥额度结算补偿遇到无效预占数据")
+                    logger.error({
+                        "event": "key_operation_retry_invalid",
+                        "operation": self._operation(key), "reservation_id": key[1],
+                    })
                     return
                 except Exception as exc:
                     error_type = type(exc).__name__
                     continue
                 # 明确无法结算（如预占已失效）时，继续重试没有意义。
-                logger.error("用户密钥额度结算补偿未获确认")
+                logger.error({
+                    "event": "key_operation_retry_unconfirmed",
+                    "operation": self._operation(key), "reservation_id": key[1],
+                })
                 return
             logger.error({
                 "event": "key_quota_settlement_retry_exhausted",
+                "operation": self._operation(key),
                 "reservation_id": key[1],
                 "error_type": error_type,
             })
@@ -118,7 +137,7 @@ class QuotaSettlementRetry:
         with self._lock:
             self._pending.clear()
         if pending:
-            logger.error("停止额度结算补偿时仍有 %s 个待处理预占", pending)
+            logger.error("停止密钥清理补偿时仍有 %s 个待处理操作", pending)
 
 
 quota_settlement_retry = QuotaSettlementRetry()

@@ -9,8 +9,10 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 from uuid import uuid4
 
+from anyio import CancelScope
 from fastapi import HTTPException
 from fastapi.concurrency import run_in_threadpool
+from starlette.background import BackgroundTask
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from services.call_record_service import CallRecordService
@@ -469,6 +471,19 @@ def _next_item(items):
         return False, None
 
 
+class _CallStreamingResponse(StreamingResponse):
+    """发送失败或连接取消也执行清理，避免跳过普通后台回调。"""
+
+    async def __call__(self, scope, receive, send) -> None:
+        completion, self.background = self.background, None
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if completion is not None:
+                with CancelScope(shield=True):
+                    await completion()
+
+
 @dataclass
 class LoggedCall:
     identity: dict[str, object]
@@ -485,14 +500,43 @@ class LoggedCall:
     on_success: Callable[[dict[str, object]], None] | None = field(default=None, repr=False)
     on_failure: Callable[[], None] | None = field(default=None, repr=False)
     on_progress: Callable[[], None] | None = field(default=None, repr=False)
+    on_complete: Callable[[], bool | None] | None = field(default=None, repr=False)
+    _quota_terminal: bool = field(default=False, init=False, repr=False)
+    _call_completed: bool = field(default=False, init=False, repr=False)
 
     def _release_quota_reservation(self) -> None:
-        if self.on_failure is None:
+        if self._quota_terminal:
             return
+        self._quota_terminal = True
         try:
-            self.on_failure()
+            if self.on_failure is not None:
+                self.on_failure()
         except Exception as exc:
             logger.error({"event": "quota_reservation_release_failed", "error": str(exc)})
+
+    def _notify_success(self, payload: dict[str, object]) -> None:
+        if self._quota_terminal:
+            return
+        self._quota_terminal = True
+        if self.on_success is not None:
+            try:
+                self.on_success(payload)
+            except Exception:
+                logger.error({"event": "call_quota_settlement_failed", "call_id": self.call_id})
+
+    def _notify_complete(self) -> None:
+        if self._call_completed:
+            return
+        if not self._quota_terminal:
+            self._release_quota_reservation()
+        if self.on_complete is not None:
+            try:
+                if self.on_complete() is False:
+                    return
+            except Exception:
+                logger.error({"event": "call_lifecycle_cleanup_failed", "call_id": self.call_id})
+                return
+        self._call_completed = True
 
     def _renew_quota_reservation(self) -> None:
         if self.on_progress is None:
@@ -556,10 +600,12 @@ class LoggedCall:
             self.log("调用失败", status="failed", error=_public_image_exception_message(exc), account_email=getattr(exc, "account_email", ""),
                      conversation_id=getattr(exc, "conversation_id", ""),
                      extra=_exception_log_fields(exc, image=image_request))
+            self._notify_complete()
             return _image_error_response(exc)
         except HTTPException as exc:
             self._release_quota_reservation()
             self.log("调用失败", status="failed", error=str(exc.detail))
+            self._notify_complete()
             raise
         except Exception as exc:
             self._release_quota_reservation()
@@ -567,6 +613,7 @@ class LoggedCall:
                 _public_image_exception_message(exc) if image_request else str(exc)
             ), account_email=getattr(exc, "account_email", ""),
                      extra=_exception_log_fields(exc, image=image_request))
+            self._notify_complete()
             if image_request:
                 return _image_error_response(exc)
             return _protocol_error_response(exc, 502, sse)
@@ -590,11 +637,14 @@ class LoggedCall:
                 conversation_id=str(result.get("_conversation_id") or ""),
                 extra=projected_extra or None,
             )
-            if projected_status in {"success", "partial_success"} and self.on_success is not None:
-                self.on_success({"result": result})
+            if projected_status in {"success", "partial_success"}:
+                self._notify_success({"result": result})
             elif projected_status not in {"success", "partial_success"}:
                 self._release_quota_reservation()
-            return _strip_internal_response_fields(result)
+            try:
+                return _strip_internal_response_fields(result)
+            finally:
+                self._notify_complete()
 
         if self.endpoint.startswith("/v1/images"):
             sender = lambda items: image_sse_stream(items, error_builder=_image_error_payload)
@@ -640,10 +690,12 @@ class LoggedCall:
             self.log("调用失败", status="failed", error=_public_image_exception_message(exc), account_email=getattr(exc, "account_email", ""),
                      conversation_id=getattr(exc, "conversation_id", ""),
                      extra=_exception_log_fields(exc, image=image_request))
+            self._notify_complete()
             return _image_error_response(exc)
         except HTTPException as exc:
             self._release_quota_reservation()
             self.log("调用失败", status="failed", error=str(exc.detail))
+            self._notify_complete()
             raise
         except Exception as exc:
             self._release_quota_reservation()
@@ -651,14 +703,21 @@ class LoggedCall:
                 _public_image_exception_message(exc) if image_request else str(exc)
             ), account_email=getattr(exc, "account_email", ""),
                      extra=_exception_log_fields(exc, image=image_request))
+            self._notify_complete()
             if image_request:
                 return _image_error_response(exc)
             return _protocol_error_response(exc, 502, sse)
         if not has_first:
             self._release_quota_reservation()
             self.log("流式调用结束")
-            return StreamingResponse(sender(()), media_type="text/event-stream")
-        return StreamingResponse(sender(self.stream(itertools.chain([first], result))), media_type="text/event-stream")
+            return _CallStreamingResponse(
+                sender(()), media_type="text/event-stream",
+                background=BackgroundTask(self._notify_complete),
+            )
+        return _CallStreamingResponse(
+            sender(self.stream(itertools.chain([first], result))), media_type="text/event-stream",
+            background=BackgroundTask(self._notify_complete),
+        )
 
     def _is_image_request(self) -> bool:
         if self.image_request or self.endpoint.startswith("/v1/images"):
@@ -748,34 +807,36 @@ class LoggedCall:
             self._release_quota_reservation()
             raise
         finally:
-            if not failed:
-                extra = dict(result_metrics)
-                if image_attempts:
-                    extra["image_attempts"] = image_attempts
-                if partial_failure:
-                    partial_error = partial_failure.get("error")
-                    if isinstance(partial_error, dict):
-                        extra["error_code"] = str(partial_error.get("code") or "upstream_error")
-                        partial_error_message = str(partial_error.get("message") or "部分图片生成失败")
+            try:
+                if not failed:
+                    extra = dict(result_metrics)
+                    if image_attempts:
+                        extra["image_attempts"] = image_attempts
+                    if partial_failure:
+                        partial_error = partial_failure.get("error")
+                        if isinstance(partial_error, dict):
+                            extra["error_code"] = str(partial_error.get("code") or "upstream_error")
+                            partial_error_message = str(partial_error.get("message") or "部分图片生成失败")
+                        else:
+                            partial_error_message = "部分图片生成失败"
+                        image_failure = partial_failure.get("image_failure")
+                        if isinstance(image_failure, dict) and image_failure:
+                            extra["image_failure"] = image_failure
+                        self.log(
+                            "调用部分成功",
+                            status="partial_success",
+                            error=partial_error_message,
+                            urls=urls,
+                            account_email=account_emails[0] if account_emails else "",
+                            conversation_id=conversation_ids[0] if conversation_ids else "",
+                            extra=extra,
+                        )
                     else:
-                        partial_error_message = "部分图片生成失败"
-                    image_failure = partial_failure.get("image_failure")
-                    if isinstance(image_failure, dict) and image_failure:
-                        extra["image_failure"] = image_failure
-                    self.log(
-                        "调用部分成功",
-                        status="partial_success",
-                        error=partial_error_message,
-                        urls=urls,
-                        account_email=account_emails[0] if account_emails else "",
-                        conversation_id=conversation_ids[0] if conversation_ids else "",
-                        extra=extra,
-                    )
-                else:
-                    self.log("流式调用结束", urls=urls, account_email=account_emails[0] if account_emails else "",
-                             conversation_id=conversation_ids[0] if conversation_ids else "", extra=extra)
-                if self.on_success is not None:
-                    self.on_success({"metrics": dict(extra)})
+                        self.log("流式调用结束", urls=urls, account_email=account_emails[0] if account_emails else "",
+                                 conversation_id=conversation_ids[0] if conversation_ids else "", extra=extra)
+                    self._notify_success({"metrics": dict(extra)})
+            finally:
+                self._notify_complete()
 
     def log(self, suffix: str, result: object = None, status: str = "success", error: str = "",
             urls: list[str] | None = None, account_email: str = "", conversation_id: str = "",

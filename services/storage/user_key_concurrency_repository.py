@@ -155,6 +155,27 @@ class UserKeyConcurrencyRepository:
             if slot is not None:
                 self._release_slot(session, slot)
 
+    def recover_finished_slots(
+        self, owner: str, active_tokens: set[str], *, after: str = "", limit: int = 128,
+    ) -> tuple[str, int]:
+        """仅回收本实例已结束的请求，分页扫描不触碰其他实例或旧版无归属计数。"""
+        if not owner or limit <= 0:
+            raise ValueError("并发恢复参数无效")
+        count = 0
+        with self._transaction() as session:
+            slots = session.query(Lease).filter(
+                Lease.name.startswith("user-key-slot:"),
+                Lease.owner_token == owner,
+                Lease.name > after,
+            ).order_by(Lease.name).limit(limit + 1).all()
+            batch = slots[:limit]
+            for slot in batch:
+                if slot.name not in active_tokens:
+                    self._release_slot(session, slot)
+                    count += 1
+            cursor = batch[-1].name if len(slots) > limit else ""
+        return cursor, count
+
     def recover_expired_slots(self, limit: int = 128) -> int:
         """分批释放过期实例的请求槽；没有归属的旧计数保持原样。"""
         count = 0
