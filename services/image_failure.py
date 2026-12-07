@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import json
+import math
+import re
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from typing import Any
 
 from curl_cffi.requests import exceptions as curl_exceptions
 
-from utils.helper import UpstreamHTTPError
+from utils.helper import UpstreamHTTPError, parse_retry_after
 
 
 @dataclass(frozen=True)
@@ -32,6 +36,10 @@ class ImageFailure:
     verify_account: bool = False
     raw_detail: Any = field(default=None, compare=False, repr=False)
     public_detail: str = field(default="", compare=False, repr=False)
+    # 仅在内存传递；账号恢复时间复用已有 restore_at，不扩展公开错误契约。
+    limited_at: float | None = field(default=None, compare=False)
+    restore_at: float | None = field(default=None, compare=False)
+    restore_source: str = field(default="", compare=False)
 
     @property
     def outcome(self) -> str:
@@ -241,6 +249,7 @@ def image_failure(
 IMAGE_TIMEOUT_PUBLIC_MESSAGE = "Image generation timed out. Please try again."
 IMAGE_TOOL_ERROR_PUBLIC_MESSAGE = "The image generation tool encountered an error. Please try again."
 IMAGE_QUOTA_PUBLIC_MESSAGE = "No image generation quota is currently available."
+IMAGE_RATE_LIMIT_PUBLIC_MESSAGE = "图片生成触发上游限流，请稍后重试。"
 
 _PUBLIC_RAW_DETAIL_CODES = frozenset({
     "content_policy_violation",
@@ -333,6 +342,8 @@ def public_image_error_message(
     failure: ImageFailure,
     error: BaseException | None = None,
 ) -> str:
+    if failure.code == "upstream_rate_limited":
+        return IMAGE_RATE_LIMIT_PUBLIC_MESSAGE
     if failure.code == "image_poll_timeout":
         return IMAGE_TIMEOUT_PUBLIC_MESSAGE
     if failure.code in {"image_stream_interrupted", "image_stream_timeout"}:
@@ -466,6 +477,36 @@ def structured_upstream_codes(value: Any) -> set[str]:
 QUOTA_CODES = {"insufficient_quota", "quota_exhausted", "image_quota_exhausted"}
 AUTH_CODES = {"invalid_access_token", "token_invalid", "token_invalidated", "token_revoked"}
 POLICY_CODES = {"content_policy_violation", "moderation_blocked", "safety_blocked"}
+_POLICY_REFUSAL_TEXT = re.compile(
+    r"(?:生成的图片|此(?:图片|图像)|该(?:图片|图像)).{0,60}(?:违反|触发).{0,100}(?:政策|防护|安全限制|内容限制)"
+    r"|(?:无法|不能|不允许).{0,30}(?:生成|创建|提供).{0,60}(?:违反.{0,20}(?:政策|安全)|不符合.{0,20}(?:政策|安全))"
+    r"|(?:image|request|content).{0,80}(?:violat(?:e[sd]?|ion)|against).{0,50}(?:policy|policies|guardrails)"
+    r"|(?:cannot|can't|unable to).{0,30}(?:generate|create).{0,80}(?:content policy|safety policy)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def confirmed_image_policy_failure(value: object, *, request_id: str = "") -> dict[str, str] | None:
+    """只接受终态上游的明确违规证据，不遍历提示词、历史消息或内部重试。"""
+    failure = value if isinstance(value, ImageFailure) else getattr(value, "failure", None)
+    if isinstance(failure, ImageFailure):
+        code = failure.code
+        reason = failure.public_detail or _safe_public_text(failure.raw_detail) or _safe_public_text(getattr(value, "raw_upstream_message", None))
+    elif isinstance(value, Mapping):
+        nested = value.get("_image_failure") or value.get("image_failure")
+        data = nested if isinstance(nested, Mapping) else value
+        code = str(data.get("failure_code") or data.get("error_code") or data.get("code") or "")
+        reason = _safe_public_text(data.get("raw_upstream_message") or data.get("public_detail") or data.get("message"))
+    else:
+        return None
+    if code not in POLICY_CODES and not (code == "upstream_text_reply" and _POLICY_REFUSAL_TEXT.search(reason)):
+        return None
+    from utils.diagnostics import scrub_diagnostic_value
+
+    return {
+        "code": "content_policy_violation", "reason": str(scrub_diagnostic_value(reason))[:500],
+        "request_id": request_id[:64],
+    }
 REVOKED_TOKEN_CODES = frozenset({"token_invalidated", "token_revoked"})
 REVOKED_TOKEN_MESSAGES = (
     "invalidated oauth token",
@@ -555,7 +596,137 @@ def _classify_structured_failure_codes(
     return None
 
 
+def _rate_limit_timestamp(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        timestamp = float(value)
+        if timestamp > 100_000_000_000:
+            timestamp /= 1000
+        if not math.isfinite(timestamp) or timestamp <= 0:
+            return None
+        datetime.fromtimestamp(timestamp, timezone.utc)
+        return timestamp
+    except (TypeError, ValueError, OverflowError, OSError):
+        pass
+    try:
+        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+        return parsed.timestamp() if parsed.tzinfo is not None else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+_IMAGE_RATE_LIMIT_TEXT = re.compile(
+    r"\b(?:you['’]re generating images too quickly|image generation rate limit(?: exceeded| reached)?|"
+    r"you(?:'ve| have) (?:hit|reached) (?:the |your )?image generation (?:rate )?limit)\b"
+    r"|(?:图片|图像)(?:生成)?(?:过于频繁|太快|触发.{0,6}速率限制)",
+    re.IGNORECASE,
+)
+_WAIT_DURATION = re.compile(
+    r"(?P<amount>\d+(?:\.\d+)?|an?|one|two|three|four|five|six|seven|eight|nine|ten|half(?: an?)?)"
+    r"\s*(?P<unit>seconds?|minutes?|hours?|days?)\b", re.IGNORECASE,
+)
+_CHINESE_WAIT_DURATION = re.compile(
+    r"(?P<amount>\d+(?:\.\d+)?|半|一|两|二|三|四|五|六|七|八|九|十)\s*(?P<unit>小时|分钟|秒)",
+)
+_DURATION_WORDS = {
+    "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4,
+    "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "half": 0.5, "half a": 0.5, "half an": 0.5,
+}
+
+
+def _tool_wait_seconds(text: str) -> int | None:
+    wait = re.search(
+        r"\b(?:wait(?:\s+for)?|try\s+again\s+in)\s+(?:(?:about|around|approximately)\s+)?",
+        text, re.IGNORECASE,
+    )
+    if wait is not None:
+        remaining = text[wait.end():wait.end() + 160].lower()
+        seconds = 0.0
+        while match := _WAIT_DURATION.match(remaining):
+            amount = match["amount"]
+            value = _DURATION_WORDS.get(amount)
+            if value is None:
+                value = float(amount)
+            seconds += value * {"second": 1, "minute": 60, "hour": 3600, "day": 86400}[
+                match["unit"].rstrip("s")
+            ]
+            remaining = re.sub(r"^[\s,]*(?:and\s+)?", "", remaining[match.end():])
+        if math.isfinite(seconds) and seconds > 0:
+            return math.ceil(seconds)
+    chinese = re.search(r"(?:等待|稍等|请在)\s*(?:大约|约)?\s*", text)
+    if chinese is not None:
+        remaining = text[chinese.end():chinese.end() + 160]
+        seconds = 0.0
+        words = {"半": 0.5, "一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+        while match := _CHINESE_WAIT_DURATION.match(remaining):
+            amount = match["amount"]
+            value = words.get(amount)
+            seconds += (float(amount) if value is None else value) * {"小时": 3600, "分钟": 60, "秒": 1}[match["unit"]]
+            remaining = re.sub(r"^[\s、，,]*(?:和|又)?\s*", "", remaining[match.end():])
+        if math.isfinite(seconds) and seconds > 0:
+            return math.ceil(seconds)
+    return None
+
+
+def _with_rate_limit_timing(
+    failure: ImageFailure, *, data: Any = None, observed_at: Any = None,
+    retry_after: int | None = None, tool_text: str = "",
+) -> ImageFailure:
+    if failure.code not in {"upstream_rate_limited", "image_quota_exhausted"} or not failure.verify_account:
+        return failure
+    observed = _rate_limit_timestamp(observed_at) or time.time()
+    candidates = [_mapping(data)]
+    candidates += [_mapping(candidates[0].get(key)) for key in ("error", "metadata")]
+    reset_at = None
+    source = "tool_text" if tool_text else ""
+    if retry_after is not None and retry_after >= 0:
+        try:
+            reset_at = _rate_limit_timestamp(observed + retry_after)
+        except OverflowError:
+            pass
+        if reset_at is not None:
+            source = "retry_after"
+    if reset_at is None:
+        for candidate in candidates:
+            for key in ("rate_limit_reset_at", "reset_at", "retry_at"):
+                reset_at = _rate_limit_timestamp(candidate.get(key))
+                if reset_at is not None:
+                    source = "upstream_reset"
+                    break
+            if reset_at is not None:
+                break
+    if reset_at is None:
+        for candidate in candidates:
+            delay = parse_retry_after(candidate.get("retry_after"), now=observed)
+            if delay is not None:
+                try:
+                    reset_at = _rate_limit_timestamp(observed + delay)
+                except OverflowError:
+                    pass
+                if reset_at is not None:
+                    source = "upstream_retry_after"
+                    break
+    if reset_at is None and tool_text:
+        delay = _tool_wait_seconds(tool_text)
+        if delay is not None:
+            reset_at = _rate_limit_timestamp(observed + delay)
+            source = "tool_text_estimate" if reset_at is not None else ""
+    return replace(
+        failure, limited_at=observed, restore_at=reset_at, restore_source=source,
+        retry_after=max(0, math.ceil(reset_at - observed)) if reset_at is not None else failure.retry_after,
+    )
+
+
 def classify_upstream_http_error(exc: UpstreamHTTPError) -> ImageFailure:
+    return _with_rate_limit_timing(
+        _classify_upstream_http_error(exc), data=exc.body,
+        observed_at=exc.observed_at, retry_after=exc.retry_after,
+    )
+
+
+def _classify_upstream_http_error(exc: UpstreamHTTPError) -> ImageFailure:
     codes = _structured_codes(exc.body)
     context = str(exc.context or "").strip().lower()
     context_path = context.split("?", 1)[0].rstrip("/")
@@ -788,7 +959,7 @@ def classify_upstream_message(value: Any) -> ImageFailure | None:
             failure = failure.with_public_detail(
                 response.get("error") or outer.get("error")
             )
-        return failure
+        return _with_rate_limit_timing(failure, data=response or outer)
     moderation = _mapping(outer.get("moderation_response"))
     message = _message(value)
     author = _mapping(message.get("author"))
@@ -820,6 +991,8 @@ def classify_upstream_message(value: Any) -> ImageFailure | None:
         has_text=bool(raw_detail),
         codes=codes,
         raw_detail=raw_detail or value,
+        message_created_at=message.get("create_time"),
+        rate_limit_data=message,
     )
 
 
@@ -842,6 +1015,14 @@ def merge_message_failure(
         winner = winner.with_raw_detail(other.raw_detail)
     if not winner.public_detail and other.public_detail:
         winner = winner.with_public_detail(other.public_detail)
+    if winner.code == other.code and other.restore_at is not None and (
+        winner.restore_at is None
+        or (winner.restore_source == "tool_text_estimate" and other.restore_source != "tool_text_estimate")
+    ):
+        winner = replace(
+            winner, limited_at=other.limited_at, restore_at=other.restore_at,
+            restore_source=other.restore_source, retry_after=other.retry_after,
+        )
     return winner
 
 
@@ -945,6 +1126,20 @@ def classify_conversation_failure(data: Any) -> ImageFailure | None:
 def extract_message_facts(value: Any) -> dict[str, Any]:
     facts: dict[str, Any] = {}
 
+    def record_rate_limit_data(item: Mapping[str, Any]) -> None:
+        selected = {
+            key: item[key] for key in ("retry_after", "rate_limit_reset_at", "reset_at", "retry_at")
+            if item.get(key) is not None
+        }
+        if selected:
+            facts.setdefault("rate_limit_data", {}).update(selected)
+        error = item.get("error")
+        if isinstance(error, Mapping):
+            facts.setdefault("rate_limit_data", {}).update({
+                key: error[key] for key in ("retry_after", "rate_limit_reset_at", "reset_at", "retry_at")
+                if error.get(key) is not None
+            })
+
     def add_codes(value: Any) -> None:
         candidates = _structured_codes(value)
         if isinstance(value, str) and value.strip():
@@ -956,6 +1151,12 @@ def extract_message_facts(value: Any) -> dict[str, Any]:
         if content.get("content_type") not in (None, ""):
             facts["content_type"] = str(content.get("content_type") or "").strip().lower()
         parts = content.get("parts")
+        if isinstance(parts, list) and facts.get("role") not in {"assistant", "user"}:
+            facts.setdefault("text_updates", []).append(("replace", "\n".join(
+                part for part in parts if isinstance(part, str)
+            )))
+        elif isinstance(content.get("text"), str) and facts.get("role") not in {"assistant", "user"}:
+            facts.setdefault("text_updates", []).append(("replace", content["text"]))
         if isinstance(parts, list) and any(
             isinstance(part, str) and bool(part.strip())
             for part in parts
@@ -965,6 +1166,7 @@ def extract_message_facts(value: Any) -> dict[str, Any]:
             facts["has_text"] = True
 
     def record_metadata(metadata: Mapping[str, Any]) -> None:
+        record_rate_limit_data(metadata)
         if metadata.get("is_error") is True or bool(metadata.get("error")):
             facts["is_error"] = True
         if metadata.get("blocked") is True:
@@ -985,6 +1187,9 @@ def extract_message_facts(value: Any) -> dict[str, Any]:
             content = _mapping(item.get("content"))
             metadata = _mapping(item.get("metadata"))
             if author or content:
+                created_at = _rate_limit_timestamp(item.get("create_time"))
+                if created_at is not None:
+                    facts["message_created_at"] = created_at
                 message_id = item.get("id") or item.get("message_id")
                 if isinstance(message_id, str) and message_id.strip():
                     facts["message_id"] = message_id.strip()
@@ -992,6 +1197,7 @@ def extract_message_facts(value: Any) -> dict[str, Any]:
                 facts["role"] = str(author.get("role") or "").strip().lower()
             record_content(content)
             record_metadata(metadata)
+            record_rate_limit_data(item)
             if item.get("status") not in (None, ""):
                 facts["status"] = str(item.get("status") or "").strip().lower()
             if isinstance(item.get("end_turn"), bool):
@@ -1023,13 +1229,27 @@ def extract_message_facts(value: Any) -> dict[str, Any]:
                 facts["message_id"] = patch_value.strip()
             elif path.endswith("/message/content/content_type") and isinstance(patch_value, str):
                 facts["content_type"] = patch_value.strip().lower()
-            elif path.endswith("/message/content/text") and isinstance(patch_value, str) and patch_value.strip():
-                facts["has_text"] = True
+            elif path.endswith("/message/content/text") and isinstance(patch_value, str):
+                if patch_value.strip():
+                    facts["has_text"] = True
+                facts.setdefault("text_updates", []).append((item.get("o"), patch_value))
             elif path.endswith("/message/content/parts") and isinstance(patch_value, list):
+                facts.setdefault("text_updates", []).append(("replace", "\n".join(
+                    part for part in patch_value if isinstance(part, str)
+                )))
                 if any(isinstance(part, str) and part.strip() for part in patch_value):
                     facts["has_text"] = True
-            elif "/message/content/parts/" in path and isinstance(patch_value, str) and patch_value.strip():
-                facts["has_text"] = True
+            elif "/message/content/parts/" in path and isinstance(patch_value, str):
+                if patch_value.strip():
+                    facts["has_text"] = True
+                if path.endswith("/message/content/parts/0"):
+                    facts.setdefault("text_updates", []).append((item.get("o"), patch_value))
+            elif path.endswith("/message/create_time"):
+                created_at = _rate_limit_timestamp(patch_value)
+                if created_at is not None:
+                    facts["message_created_at"] = created_at
+            elif path.rsplit("/", 1)[-1] in {"retry_after", "rate_limit_reset_at", "reset_at", "retry_at"} and "/message/" in path:
+                facts.setdefault("rate_limit_data", {})[path.rsplit("/", 1)[-1]] = patch_value
             elif path.endswith(("/message/status", "/message/metadata/status")) and isinstance(patch_value, str):
                 facts["status"] = patch_value.strip().lower()
             elif path.endswith("/message/end_turn") and isinstance(patch_value, bool):
@@ -1076,6 +1296,8 @@ def classify_message_facts(
     message_type: str = "",
     codes: Any = (),
     raw_detail: Any = None,
+    message_created_at: Any = None,
+    rate_limit_data: Any = None,
 ) -> ImageFailure | None:
     if has_image_output:
         return None
@@ -1095,7 +1317,24 @@ def classify_message_facts(
         raw_detail=raw_detail,
     )
     if structured_failure is not None:
-        return structured_failure
+        return _with_rate_limit_timing(
+            structured_failure, data=rate_limit_data, observed_at=message_created_at,
+            tool_text=(
+                raw_detail if normalized_role == "tool" and isinstance(raw_detail, str)
+                and _IMAGE_RATE_LIMIT_TEXT.search(raw_detail) else ""
+            ),
+        )
+
+    # 仅识别可信工具的明确终态限流，不匹配用户提示词或 assistant 的自由文本。
+    if (
+        normalized_role == "tool" and normalized_content_type == "text"
+        and (end_turn or is_terminal_message_status(normalized_status))
+        and isinstance(raw_detail, str) and _IMAGE_RATE_LIMIT_TEXT.search(raw_detail)
+    ):
+        return _with_rate_limit_timing(
+            image_failure("upstream_rate_limited", raw_detail=raw_detail),
+            data=rate_limit_data, observed_at=message_created_at, tool_text=raw_detail,
+        )
 
     if normalized_role == "assistant" and normalized_content_type == "text" and (
         end_turn or is_terminal_message_status(normalized_status)

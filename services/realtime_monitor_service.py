@@ -99,6 +99,11 @@ STAGE_LABELS = {
     "image_codex_response_done": "Codex 响应",
     "image_single_stream_done": "生成返回",
     "image_single_done": "单图完成",
+    "image_backend_closing": "清理上游连接",
+    "image_backend_closed": "上游连接已清理",
+    "image_workers_finishing": "等待剩余图片任务收尾",
+    "response_sending": "发送响应",
+    "response_closing": "请求收尾",
     "image_local_rejected": "本地拒绝/繁忙",
     "completed": "完成",
     "rate_limited": "限流",
@@ -107,6 +112,11 @@ STAGE_LABELS = {
 
 
 ACTIVE_STAGE_GROUPS = {
+    "image_backend_closing": "请求收尾",
+    "image_backend_closed": "请求收尾",
+    "image_workers_finishing": "请求收尾",
+    "response_sending": "发送响应",
+    "response_closing": "请求收尾",
     "handler_submitted": "等待入口",
     "handler_started": "等待入口",
     "stream_first_item": "等待入口",
@@ -248,6 +258,8 @@ class RealtimeMonitorService:
         with self._lock:
             record = self._active.get(call_id)
             if record is None:
+                return
+            if event in {"response_sending", "response_closing", "image_workers_finishing"} and record.get("stage") == event:
                 return
 
             if record.get("stage") != event:

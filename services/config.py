@@ -704,6 +704,16 @@ class ConfigStore:
         return bool(value)
 
     @property
+    def image_policy_violation_threshold(self) -> int:
+        self.reload_if_changed()
+        return normalize_integer_setting("image_policy_violation_threshold", self.data.get("image_policy_violation_threshold"))
+
+    @property
+    def image_policy_cooldown_minutes(self) -> int:
+        self.reload_if_changed()
+        return normalize_integer_setting("image_policy_cooldown_minutes", self.data.get("image_policy_cooldown_minutes"))
+
+    @property
     def image_remove_conversation_after_result(self) -> bool:
         self.reload_if_changed()
         return _normalize_bool(self.data.get("image_remove_conversation_after_result"), False)
@@ -847,6 +857,8 @@ class ConfigStore:
             data["image_resolution_4k_enabled"] = self.image_resolution_4k_enabled
             data["image_upscale_engine"] = self.image_upscale_engine
             data["image_max_account_attempts"] = self.image_max_account_attempts
+            data["image_policy_violation_threshold"] = self.image_policy_violation_threshold
+            data["image_policy_cooldown_minutes"] = self.image_policy_cooldown_minutes
             data["image_parallel_generation"] = self.image_parallel_generation
             data["image_remove_conversation_after_result"] = self.image_remove_conversation_after_result
             data["auto_remove_invalid_accounts"] = self.auto_remove_invalid_accounts

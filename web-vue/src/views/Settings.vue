@@ -87,6 +87,8 @@
             :settings="localSettings"
             :fields="settingsFields"
             :image-max-account-attempts-field="imageMaxAccountAttemptsField"
+            :image-policy-threshold-field="imagePolicyThresholdField"
+            :image-policy-cooldown-field="imagePolicyCooldownField"
             :image-settle-seconds-field="imageSettleSecondsField"
             @set-log-level="setLogLevel"
           />
@@ -593,6 +595,16 @@ const imageSettleSecondsField = useNumberSettingField(
     enabled: () => Boolean(localSettings.value?.image_settle_enabled),
   },
 )
+const imagePolicyThresholdField = useNumberSettingField(
+  () => localSettings.value?.image_policy_violation_threshold,
+  value => { if (localSettings.value) localSettings.value.image_policy_violation_threshold = value },
+  { integer: true, metadata: () => fieldMetadata('image_policy_violation_threshold') },
+)
+const imagePolicyCooldownField = useNumberSettingField(
+  () => localSettings.value?.image_policy_cooldown_minutes,
+  value => { if (localSettings.value) localSettings.value.image_policy_cooldown_minutes = value },
+  { integer: true, metadata: () => fieldMetadata('image_policy_cooldown_minutes') },
+)
 const genboxTimeoutSecondsField = useNumberSettingField(
   () => localSettings.value?.genbox_push.timeout_secs,
   (value) => { if (localSettings.value) localSettings.value.genbox_push.timeout_secs = value },
@@ -618,6 +630,8 @@ const numberSettingFields = [
   imageMaxNField,
   accountProcessingConcurrencyField,
   imageMaxAccountAttemptsField,
+  imagePolicyThresholdField,
+  imagePolicyCooldownField,
   imageSettleSecondsField,
   genboxTimeoutSecondsField,
 ]

@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v3.3.27-111827" alt="Version v3.3.27" />
+  <img src="https://img.shields.io/badge/version-v3.3.28-111827" alt="Version v3.3.28" />
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13" />
   <img src="https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white" alt="Vue 3" />
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 18" />
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.27">v3.3.27 Release</a>
+  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.28">v3.3.28 Release</a>
   · <a href="./CHANGELOG.md">更新说明</a>
   · <a href="./docs/README.md">维护文档</a>
 </p>
@@ -47,13 +47,13 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 安装时可选择 SQLite、本地 PostgreSQL 18 容器或已有 PostgreSQL URL。SQLite 无需额外配置；本地 PostgreSQL 由 Compose 自动启动并持久化。
 
-固定安装 `v3.3.27`：
+固定安装 `v3.3.28`：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.27/deploy/install.sh | sudo bash -s -- --branch v3.3.27
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.28/deploy/install.sh | sudo bash -s -- --branch v3.3.28
 ```
 
-已有 Compose 部署需要固定本版镜像时，在 `.env` 中设置 `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.27`，再执行 `docker compose pull app` 和 `docker compose up -d app`。请先确认该版本镜像已构建并推送完成；私有仓库或私有镜像需要具备相应读取权限。
+已有 Compose 部署需要固定本版镜像时，在 `.env` 中设置 `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.28`，再执行 `docker compose pull app` 和 `docker compose up -d app`。请先确认该版本镜像已构建并推送完成；私有仓库或私有镜像需要具备相应读取权限。
 
 ### Docker Compose
 
@@ -118,7 +118,15 @@ GIF 请求下载到非 GIF 内容时返回独立错误码 `image_output_format_m
 
 “系统设置 → 基础配置”可分别设置图片、日志的保留时长（小时）和清理间隔（分钟）；两项间隔默认 30 分钟，最少 1 分钟。保存清理策略后，对应类型立即按新策略执行一轮，后续按各自间隔调度，无需重启。CF 图床管理记录跟随图片保留时长和清理间隔，关联标签、缩略图缓存一并移除，图床原图保留。清理预览单独统计 CF 图床记录，不增加图床请求。
 
-## v3.3.27 更新
+## v3.3.28 更新
+
+- “系统设置 → 基础配置 → 用户 Key 违规冷却”支持保存触发次数和冷却分钟数，默认连续 3 次明确违规后限制图片调用 10 分钟；用户 Key 的独立开关默认关闭，支持单个及批量开启、关闭、解除冷却并清零。
+- 密钥列表展示违规次数、恢复时间和最近违规诊断。只统计最终明确的内容违规，普通故障不计数，成功出图清零；普通对话不受影响，不限并发的 Key 同样受冷却约束。冷却返回 `image_policy_cooldown`、剩余等待时间及 `Retry-After`，到期自然恢复。
+- 冷却计数与额度原子结算共用持久化写入，重复结算不重复累计，管理员解除后旧在途请求不会再次触发限制；复用管理接口返回状态，不新增前端轮询或后台解封任务。
+- 图片上游限流识别恢复时间和可信工具的等待提示，复用账号恢复字段；冷却窗口内跳过无效核验，到期通过现有预检确认恢复，避免误删暂时限流账号。
+- 图片流式调用补齐迭代器与连接收尾、响应发送超时和图片执行期限，保留已产出图片及实际用量；实时监控区分发送响应、连接清理和剩余任务收尾阶段，便于定位长时间占用。
+
+### v3.3.27 当前并发展示
 
 - 用户密钥列表的并发列显示“当前占用 / 上限”，例如 `2 / 4`，达到上限显示 `4 / 4 · 已满`；不限并发显示“不限”。
 - 占用读取自实际准入使用的共享计数，包含排队、执行及待释放占位。数字是本次列表刷新的快照，点击“刷新密钥”更新；读取异常明确显示“读取失败”，不会误显示为零。

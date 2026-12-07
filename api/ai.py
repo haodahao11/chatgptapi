@@ -17,7 +17,7 @@ from services.editable_file_task_service import (
     EditableFileTaskQueueFullError,
     editable_file_task_service,
 )
-from services.log_service import LoggedCall
+from services.log_service import LoggedCall, image_result_metrics
 from services.protocol import (
     anthropic_v1_messages,
     openai_v1_chat_complete,
@@ -151,7 +151,7 @@ def create_router() -> APIRouter:
                 count += 1
         return count
 
-    def make_success_callback(kind: str, quota_reservation):
+    def make_success_callback(kind: str, quota_reservation, call: LoggedCall):
         def callback(payload: dict[str, object]) -> None:
             if kind == "chat":
                 quota_reservation.settle(1)
@@ -160,11 +160,13 @@ def create_router() -> APIRouter:
             if "result" in payload:
                 count = _result_image_count(payload.get("result"))
             if count <= 0:
-                metrics = payload.get("metrics") or {}
+                metrics = payload.get("metrics")
+                if not isinstance(metrics, dict):
+                    metrics = image_result_metrics(payload.get("result"))
                 images = (metrics or {}).get("result_images") if isinstance(metrics, dict) else None
                 if isinstance(images, list):
                     count = len(images)
-            quota_reservation.settle(count)
+            quota_reservation.settle(count, policy_failure=call.image_policy_failure)
         return callback
 
     async def run_reserved_call(
@@ -186,14 +188,16 @@ def create_router() -> APIRouter:
         except BaseException:
             call._notify_complete()
             raise
-        call.on_success = make_success_callback(kind, quota_reservation)
-        call.on_failure = quota_reservation.release
+        call.on_success = make_success_callback(kind, quota_reservation, call)
+        call.on_failure = lambda: quota_reservation.settle(
+            0, policy_failure=call.image_policy_failure if kind == "image" else None,
+        )
         call.on_progress = quota_reservation.renew
         try:
             return await call.run(handler, *args, sse=sse)
         except BaseException:
             try:
-                quota_reservation.release()
+                call._release_quota_reservation()
             finally:
                 call._notify_complete()
             raise

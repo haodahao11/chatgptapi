@@ -60,9 +60,10 @@ class QuotaReservation:
         self._lock = Lock()
         self._resolved = bypass or completed
         self._actual_units: int | None = None
+        self._policy_failure: dict | None = None
         self._last_renewed_at = monotonic()
 
-    def settle(self, actual_units: int) -> bool:
+    def settle(self, actual_units: int, *, policy_failure: dict | None = None) -> bool:
         actual = max(0, int(actual_units or 0))
         with self._lock:
             if self._resolved:
@@ -70,9 +71,11 @@ class QuotaReservation:
             # 一旦开始结算，后续清理只能补偿同一结果，不能误退成功用量。
             if self._actual_units is None:
                 self._actual_units = actual
+                self._policy_failure = dict(policy_failure) if policy_failure else None
             try:
                 resolved = self._service._resolve_quota_reservation(
-                    self._key_id, self.reservation_id, self._kind, self._actual_units
+                    self._key_id, self.reservation_id, self._kind, self._actual_units,
+                    policy_failure=self._policy_failure,
                 )
             except Exception:
                 logger.error("用户密钥额度预占结算失败，已尝试安排补偿")
@@ -124,6 +127,88 @@ class AuthService:
     @staticmethod
     def _default_name(role: object) -> str:
         return "管理员密钥" if str(role or "").strip().lower() == "admin" else "普通用户"
+
+    @classmethod
+    def _image_cooldown_fields(cls, raw: dict[str, object]) -> dict[str, object]:
+        state = raw.get("image_cooldown_state")
+        state = state if isinstance(state, dict) else {}
+        return {
+            "image_cooldown_enabled": bool(raw.get("image_cooldown_enabled", False)),
+            "image_policy_epoch": cls._clean(raw.get("image_policy_epoch")),
+            "image_cooldown_state": {
+                "violations": cls._nonnegative_int(state.get("violations")),
+                "blocked_until": min(253402300799, cls._nonnegative_int(state.get("blocked_until"))),
+                "triggered_at": cls._clean(state.get("triggered_at")),
+                "last_failure_code": cls._clean(state.get("last_failure_code")),
+                "last_failure_reason": cls._clean(state.get("last_failure_reason"))[:500],
+                "last_request_id": cls._clean(state.get("last_request_id")),
+            },
+        }
+
+    @classmethod
+    def _image_cooldown_view(cls, item: dict[str, object]) -> dict[str, object]:
+        state = cls._image_cooldown_fields(item)["image_cooldown_state"]
+        enabled = bool(item.get("image_cooldown_enabled"))
+        until = state["blocked_until"]
+        cooling = enabled and until > datetime.now(timezone.utc).timestamp()
+        expired = bool(until) and not cooling
+        return {
+            "status": "off" if not enabled else "cooling" if cooling else "monitoring",
+            "label": "未开启" if not enabled else "冷却中" if cooling else "监测中",
+            "tone": "muted" if not enabled else "danger" if cooling else "warning",
+            "violations": state["violations"] if enabled and not expired else 0,
+            "blocked_until": datetime.fromtimestamp(until, timezone.utc).isoformat() if cooling else None,
+            "last_failure_code": state["last_failure_code"],
+            "last_failure_reason": state["last_failure_reason"],
+            "last_request_id": state["last_request_id"],
+            "triggered_at": state["triggered_at"] or None,
+            "can_clear": enabled and (cooling or (not expired and state["violations"] > 0)),
+        }
+
+    def _check_image_cooldown_locked(self, item: dict[str, object], kind: str) -> None:
+        if kind != "image" or not item.get("image_cooldown_enabled"):
+            return
+        state = self._image_cooldown_fields(item)["image_cooldown_state"]
+        until = state["blocked_until"]
+        remaining = until - datetime.now(timezone.utc).timestamp()
+        if remaining > 0:
+            raise self.AccessDenied(
+                "image_policy_cooldown",
+                f"由于连续生成不合规，将限制您调用{max(1, (int(remaining) + 59) // 60)}分钟！",
+                retry_after=max(1, int(remaining) + 1),
+                blocked_until=datetime.fromtimestamp(until, timezone.utc).isoformat(),
+            )
+
+    def _apply_image_policy_settlement(
+        self, item: dict[str, object], reservation: dict[str, object], actual: int, request_id: str,
+    ) -> None:
+        # 与额度结算共享 CAS；预占被移除后无法重复累计，无需额外查询或定时解封。
+        if (reservation.get("kind") != "image" or not item.get("image_cooldown_enabled")
+                or reservation.get("image_policy_epoch") != item.get("image_policy_epoch")):
+            return
+        state = self._image_cooldown_fields(item)["image_cooldown_state"]
+        now = int(datetime.now(timezone.utc).timestamp())
+        if state["blocked_until"] > now:
+            return
+        if state["blocked_until"]:
+            state = {}
+        if actual > 0:
+            state["violations"] = 0
+            state["blocked_until"] = 0
+        else:
+            failure = reservation.get("image_policy_failure")
+            if not isinstance(failure, dict):
+                return
+            state["violations"] = self._nonnegative_int(state.get("violations")) + 1
+            state["last_failure_code"] = "content_policy_violation"
+            state["last_failure_reason"] = self._clean(failure.get("reason"))[:500]
+            state["last_request_id"] = self._clean(failure.get("request_id")) or request_id
+            if state["violations"] >= config.image_policy_violation_threshold:
+                state["triggered_at"] = _now_iso()
+                state["blocked_until"] = now + config.image_policy_cooldown_minutes * 60
+                # 同一批已在途请求不延长冷却，也不会在到期后重新触发。
+                item["image_policy_epoch"] = uuid.uuid4().hex
+        item["image_cooldown_state"] = state
 
     def _normalize_quota_reservations(self, value: object) -> dict[str, dict[str, object]]:
         if not isinstance(value, dict):
@@ -204,6 +289,7 @@ class AuthService:
             "enabled": bool(raw.get("enabled", True)),
             "allow_chat": bool(raw.get("allow_chat", True)),
             "allow_image": bool(raw.get("allow_image", True)),
+            **self._image_cooldown_fields(raw),
             "chat_limit": self._nonnegative_int(raw.get("chat_limit", 0)),
             "image_limit": self._nonnegative_int(raw.get("image_limit", 0)),
             "chat_used": self._nonnegative_int(raw.get("chat_used", 0)),
@@ -344,6 +430,8 @@ class AuthService:
             "enabled": bool(item.get("enabled", True)),
             "allow_chat": bool(item.get("allow_chat", True)),
             "allow_image": bool(item.get("allow_image", True)),
+            "image_cooldown_enabled": bool(item.get("image_cooldown_enabled", False)),
+            "image_cooldown": AuthService._image_cooldown_view(item),
             "chat_limit": chat_limit,
             "image_limit": image_limit,
             "chat_used": chat_used,
@@ -521,6 +609,7 @@ class AuthService:
         chat_limit: int = 0,
         image_limit: int = 0,
         concurrency_limit: int = 0,
+        image_cooldown_enabled: bool = False,
     ) -> tuple[dict[str, object], str]:
         normalized_name = self._build_name_locked(name, role="user")
         while True:
@@ -548,6 +637,9 @@ class AuthService:
             "enabled": True,
             "allow_chat": bool(allow_chat),
             "allow_image": bool(allow_image),
+            "image_cooldown_enabled": bool(image_cooldown_enabled),
+            "image_policy_epoch": uuid.uuid4().hex,
+            "image_cooldown_state": {},
             "chat_limit": max(0, int(chat_limit)),
             "image_limit": max(0, int(image_limit)),
             "chat_used": 0,
@@ -571,6 +663,7 @@ class AuthService:
         chat_limit: int = 0,
         image_limit: int = 0,
         concurrency_limit: int = 0,
+        image_cooldown_enabled: bool = False,
     ) -> tuple[list[dict[str, object]], list[str]]:
         if role != "user":
             raise ValueError("批量创建仅支持普通用户密钥")
@@ -590,6 +683,7 @@ class AuthService:
                         chat_limit=chat_limit,
                         image_limit=image_limit,
                         concurrency_limit=concurrency_limit,
+                        image_cooldown_enabled=image_cooldown_enabled,
                     )
                     items.append(item)
                     raw_keys.append(raw_key)
@@ -738,6 +832,15 @@ class AuthService:
 
     def _apply_updates_locked(self, item: dict[str, object], updates: dict[str, object], *, exclude_id: str = "") -> dict[str, object]:
         next_item = dict(item)
+        if updates.get("image_cooldown_enabled") is not None:
+            enabled = bool(updates["image_cooldown_enabled"])
+            if enabled != bool(item.get("image_cooldown_enabled", False)):
+                next_item["image_cooldown_state"] = {}
+                next_item["image_policy_epoch"] = uuid.uuid4().hex
+            next_item["image_cooldown_enabled"] = enabled
+        if updates.get("clear_image_cooldown"):
+            next_item["image_cooldown_state"] = {}
+            next_item["image_policy_epoch"] = uuid.uuid4().hex
         next_role = "admin" if str(next_item.get("role") or "").strip().lower() == "admin" else "user"
         if "name" in updates and updates.get("name") is not None:
             next_item["name"] = self._build_name_locked(
@@ -913,9 +1016,11 @@ class AuthService:
         return None
 
     class AccessDenied(RuntimeError):
-        def __init__(self, code: str, message: str):
+        def __init__(self, code: str, message: str, *, retry_after: int | None = None, blocked_until: str = ""):
             self.code = code
             self.message = message
+            self.retry_after = retry_after
+            self.blocked_until = blocked_until
             super().__init__(message)
 
     @staticmethod
@@ -927,6 +1032,37 @@ class AuthService:
         if not item_id:
             return None
         return self._find_item_index_locked(item_id)
+
+    def check_image_cooldown(self, identity: dict[str, object]) -> None:
+        """排队任务启动时只核验冷却，不能把其自身额度预占当成额度耗尽。"""
+        if self._identity_is_admin(identity):
+            return
+        try:
+            item = self.storage.load_auth_key(self._clean(identity.get("id")))
+        except Exception as exc:
+            raise self.AccessDenied("auth_unavailable", "密钥状态暂不可用，请稍后重试") from exc
+        if item is None:
+            raise self.AccessDenied("key_invalid", "密钥无效或已失效，请重新登录")
+        if not item.get("enabled", True):
+            raise self.AccessDenied("key_disabled", "密钥已禁用")
+        self._check_image_cooldown_locked(item, "image")
+
+    def image_cooldown_notice(self, identity: dict[str, object]) -> dict[str, object] | None:
+        """只读取本进程刚结算的快照，用于第三次拒绝后立即提示；不能用于鉴权。"""
+        if self._identity_is_admin(identity):
+            return None
+        with self._lock:
+            index = self._find_identity_index_locked(identity)
+            if index is None:
+                return None
+            try:
+                self._check_image_cooldown_locked(self._items[index], "image")
+            except self.AccessDenied as exc:
+                return {
+                    "message": exc.message, "code": exc.code, "type": "rate_limit_error",
+                    "retry_after": exc.retry_after, "blocked_until": exc.blocked_until,
+                }
+        return None
 
     def check_access(self, identity: dict[str, object], kind: str) -> dict[str, object]:
         """检查权限与剩余额度；管理员主密钥绕过。kind: chat/image。"""
@@ -955,6 +1091,7 @@ class AuthService:
             raise ValueError("kind must be chat or image")
         if not bool(item.get("enabled", True)):
             raise self.AccessDenied("key_disabled", "密钥已禁用")
+        self._check_image_cooldown_locked(item, kind)
         allow_field = "allow_chat" if kind == "chat" else "allow_image"
         label = "对话" if kind == "chat" else "画图"
         if not bool(item.get(allow_field, True)):
@@ -1092,6 +1229,7 @@ class AuthService:
                 next_item["_quota_resolutions"] = resolutions
                 reservations[token] = {
                     "kind": kind, "units": amount, "created_at": _now_iso(), **metadata,
+                    **({"image_policy_epoch": item.get("image_policy_epoch")} if item.get("image_cooldown_enabled") else {}),
                 }
                 next_item["_quota_reservations"] = reservations
                 try:
@@ -1121,12 +1259,15 @@ class AuthService:
         return reservation
 
     def _resolve_quota_reservation(
-        self, key_id: str, reservation_id: str, kind: str, actual_units: int
+        self, key_id: str, reservation_id: str, kind: str, actual_units: int,
+        *, policy_failure: dict | None = None,
     ) -> bool:
         actual = max(0, int(actual_units or 0))
 
         def settle() -> bool:
-            recorded = self.quota_recovery.record_intent(key_id, reservation_id, actual)
+            recorded = self.quota_recovery.record_intent(
+                key_id, reservation_id, actual, policy_failure=policy_failure,
+            )
             return self._resolve_quota_reservation_once(key_id, reservation_id, kind, recorded)
 
         return quota_settlement_retry.execute(
@@ -1166,6 +1307,7 @@ class AuthService:
                 next_reservations = dict(reservations)
                 next_reservations.pop(reservation_id, None)
                 next_item["_quota_reservations"] = next_reservations
+                self._apply_image_policy_settlement(next_item, reservation, actual_units, reservation_id)
                 resolutions[reservation_id] = {
                     "kind": kind,
                     "state": "settled" if actual_units > 0 else "released",

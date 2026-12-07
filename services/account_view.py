@@ -189,7 +189,10 @@ def _status(
     elif category == "abnormal":
         reason_code, reason = "credentials_unavailable", "AT 已失效，且没有可用 RT，账号无法参与调度"
     elif backend_category == "limited":
-        reason_code, reason = "image_quota_exhausted", "远程确认图片额度已用完"
+        if account.get("last_remote_check_event") == "image_rate_limited":
+            reason_code, reason = "upstream_rate_limited", "上游图片生成触发限流，预计恢复时间到达后核验；对话仍可使用"
+        else:
+            reason_code, reason = "image_quota_exhausted", "远程确认图片额度已用完"
     elif remote_result == "pending":
         reason_code, reason = "verification_pending", "正在核验账号状态"
     elif remote_result == "error" or raw_error:

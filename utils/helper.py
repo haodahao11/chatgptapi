@@ -2,12 +2,16 @@ import base64
 import binascii
 import hashlib
 import json
+import math
 import mimetypes
 import queue
 import re
 import threading
 import time
 import uuid
+from concurrent.futures import TimeoutError as FutureTimeoutError
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Callable, Iterator
 from urllib.parse import urlparse
@@ -312,6 +316,25 @@ def is_image_chat_request(body: dict[str, object]) -> bool:
 _UPSTREAM_BODY_LOG_LIMIT = 500
 
 
+def parse_retry_after(value: Any, *, now: float | None = None) -> int | None:
+    """解析 Retry-After 的秒数或 HTTP 日期；无效值保持未知。"""
+    raw = str(value if value is not None else "").strip()
+    if not raw:
+        return None
+    if raw.isascii() and raw.isdigit():
+        try:
+            return int(raw)
+        except ValueError:
+            return None
+    try:
+        parsed = parsedate_to_datetime(raw)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return max(0, math.ceil(parsed.timestamp() - (time.time() if now is None else now)))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 class UpstreamHTTPError(RuntimeError):
     """Raised when an upstream HTTP call returns a non-2xx status.
 
@@ -333,6 +356,7 @@ class UpstreamHTTPError(RuntimeError):
         self.status_code = status_code
         self.body = body
         self.retry_after = retry_after
+        self.observed_at = time.time()
         self.credential_scope = (
             credential_scope
             if credential_scope in {"account", "signed_asset", "public"}
@@ -364,11 +388,7 @@ def ensure_ok(
     except Exception:
         pass
     retry_after_header = response.headers.get("Retry-After") if hasattr(response, "headers") else None
-    retry_after: int | None = None
-    if retry_after_header is not None:
-        ra_str = str(retry_after_header).strip()
-        if ra_str.isdigit():
-            retry_after = int(ra_str)
+    retry_after = parse_retry_after(retry_after_header)
     raise UpstreamHTTPError(
         context,
         response.status_code,
@@ -382,10 +402,11 @@ def _stream_error_payload(
     exc: Exception,
     error_builder: Callable[[Exception], dict[str, Any]] | None,
 ) -> dict[str, Any]:
-    if hasattr(exc, "to_openai_error"):
-        return exc.to_openai_error()
+    # 显式投影优先，图片响应才能附带刚触发的 Key 冷却提示。
     if error_builder is not None:
         return error_builder(exc)
+    if hasattr(exc, "to_openai_error"):
+        return exc.to_openai_error()
     return {"error": {"message": str(exc), "type": exc.__class__.__name__}}
 
 
@@ -393,8 +414,8 @@ def sse_json_stream(
     items,
     error_builder: Callable[[Exception], dict[str, Any]] | None = None,
 ) -> Iterator[str]:
-    yield ": stream-open\n\n"
     try:
+        yield ": stream-open\n\n"
         for item in items:
             yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
     except Exception as exc:
@@ -405,6 +426,8 @@ def sse_json_stream(
         })
         error = _stream_error_payload(exc, error_builder)
         yield f"data: {json.dumps(error, ensure_ascii=False)}\n\n"
+    finally:
+        close_iterator(items)
     yield "data: [DONE]\n\n"
 
 
@@ -426,6 +449,8 @@ def image_sse_stream(
         error = _stream_error_payload(exc, error_builder)
         yield "event: error\n"
         yield f"data: {json.dumps(error, ensure_ascii=False)}\n\n"
+    finally:
+        close_iterator(items)
 
 
 def anthropic_sse_stream(items) -> Iterator[str]:
@@ -443,6 +468,62 @@ def anthropic_sse_stream(items) -> Iterator[str]:
         error = {"type": "error", "error": {"type": exc.__class__.__name__, "message": str(exc)}}
         yield "event: error\n"
         yield f"data: {json.dumps(error, ensure_ascii=False)}\n\n"
+    finally:
+        close_iterator(items)
+
+
+def close_iterator(items) -> None:
+    """显式传递关闭，避免外层响应结束后内层生成器继续持有资源。"""
+    close = getattr(items, "close", None)
+    if close is not None:
+        close()
+
+
+def prepend_stream_item(first, items):
+    """首项预读后仍保留内层迭代器的关闭语义。"""
+    try:
+        yield first
+        yield from items
+    finally:
+        close_iterator(items)
+
+
+def close_sse_response(response, timeout_secs: float = 5.0) -> None:
+    """限时等待上游流退出；仍在执行的 curl 由原工作线程结束后回收。"""
+    if getattr(response, "_stream_closed", False):
+        return
+    quit_now = getattr(response, "quit_now", None)
+    if quit_now is not None:
+        quit_now.set()
+    task = getattr(response, "stream_task", None)
+    if task is None:
+        response.close()
+        return
+
+    curl = getattr(response, "curl", None)
+
+    def finish_close(_task=None) -> None:
+        if curl is not None:
+            try:
+                curl.close()
+            except Exception as exc:
+                logger.warning({"event": "upstream_stream_cleanup_failed",
+                                "error_type": type(exc).__name__})
+
+    try:
+        task.result(timeout=max(0.0, timeout_secs))
+    except FutureTimeoutError:
+        if not task.done():
+            response._stream_closed = True
+            task.add_done_callback(finish_close)
+            logger.warning({"event": "upstream_stream_cleanup_deferred",
+                            "wait_secs": timeout_secs})
+            return
+    except Exception as exc:
+        logger.warning({"event": "upstream_stream_cleanup_failed",
+                        "error_type": type(exc).__name__})
+    response._stream_closed = True
+    finish_close()
 
 
 def _format_timeout_secs(value: float) -> str:
@@ -477,29 +558,10 @@ def iter_sse_payloads(
             raise _timeout_error()
 
     def _abort_stream_nonblocking() -> None:
-        """Cancel curl_cffi streaming without waiting for its stream task.
-
-        curl_cffi's Response.iter_content() blocks on an internal queue.get()
-        without a timeout. Calling response.close() from a watchdog can block on
-        stream_task.result(), so enforce our own deadline and only signal/close
-        the underlying curl handle here.
-        """
+        """只发出停止信号，避免等待线程或跨线程关闭仍在执行的 curl 句柄。"""
         nonlocal aborted
         aborted = True
-        try:
-            if getattr(response, "quit_now", None):
-                response.quit_now.set()
-        except Exception:
-            pass
-        try:
-            if getattr(response, "curl", None):
-                response.curl.close()
-        except Exception:
-            pass
-        try:
-            response._stream_closed = True
-        except Exception:
-            pass
+        close_sse_response(response, timeout_secs=0.0)
 
     def _iter_chunks() -> Iterator[bytes]:
         stream_queue = getattr(response, "queue", None)
@@ -517,7 +579,7 @@ def iter_sse_payloads(
                 continue
             if isinstance(chunk, RequestException):
                 try:
-                    response.close()
+                    close_sse_response(response)
                 except Exception:
                     pass
                 raise chunk
@@ -591,7 +653,8 @@ def iter_sse_payloads(
     finally:
         if not aborted:
             try:
-                response.close()
+                remaining = _remaining_secs()
+                close_sse_response(response, min(5.0, max(0.0, remaining)) if remaining is not None else 5.0)
             except Exception:
                 pass
 

@@ -43,7 +43,7 @@ from services.image_failure import (
 from services.protocol.reasoning import normalize_thinking_effort
 from services.proxy_service import ProxyRuntimeProfile, proxy_settings
 from utils.file_names import sanitize_public_filename
-from utils.helper import UpstreamHTTPError, ensure_ok, iter_sse_payloads, new_uuid, split_image_model
+from utils.helper import UpstreamHTTPError, ensure_ok, iter_sse_payloads, new_uuid, parse_retry_after, split_image_model
 from utils.diagnostics import diagnostic_excerpt
 from utils.log import logger
 from utils.pow import build_legacy_requirements_token, build_proof_token, parse_pow_resources
@@ -795,7 +795,7 @@ class OpenAIBackendAPI:
         except Exception:
             pass
         retry_after_header = response.headers.get("Retry-After") if hasattr(response, "headers") else None
-        retry_after = int(retry_after_header) if str(retry_after_header or "").strip().isdigit() else None
+        retry_after = parse_retry_after(retry_after_header)
         raise UpstreamHTTPError(path, int(response.status_code), body, retry_after)
 
     def _mark_revoked_token_if_needed(self, exc: UpstreamHTTPError) -> None:
@@ -1553,7 +1553,7 @@ class OpenAIBackendAPI:
                 pass
             self._log_codex_response_failure(path, error.code, error.headers, payload, body)
             retry_after_header = error.headers.get("Retry-After") if error.headers else None
-            retry_after = int(retry_after_header) if str(retry_after_header or "").isdigit() else None
+            retry_after = parse_retry_after(retry_after_header)
             raise UpstreamHTTPError(path, error.code, body, retry_after=retry_after) from error
 
     def _prepare_image_conversation(self, prompt: str, requirements: ChatRequirements, model: str) -> str:

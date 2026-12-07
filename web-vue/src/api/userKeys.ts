@@ -6,6 +6,19 @@ export interface UserKeyConcurrency {
   tone: 'muted' | 'warning' | 'danger'
 }
 
+export interface UserKeyImageCooldown {
+  status: 'off' | 'monitoring' | 'cooling'
+  label: string
+  tone: 'muted' | 'warning' | 'danger'
+  violations: number
+  blocked_until: string | null
+  last_failure_code: string
+  last_failure_reason: string
+  last_request_id: string
+  triggered_at: string | null
+  can_clear: boolean
+}
+
 export interface UserKey {
   id: string
   name: string
@@ -13,6 +26,8 @@ export interface UserKey {
   enabled: boolean
   allow_chat: boolean
   allow_image: boolean
+  image_cooldown_enabled: boolean
+  image_cooldown?: UserKeyImageCooldown | null
   chat_limit: number
   image_limit: number
   chat_used: number
@@ -53,6 +68,7 @@ export interface UserKeyCreatePayload {
   count: number
   allow_chat: boolean
   allow_image: boolean
+  image_cooldown_enabled: boolean
   chat_limit: number
   image_limit: number
   concurrency_limit: number
@@ -69,6 +85,8 @@ export interface UserKeyUpdatePayload {
   key?: string
   allow_chat?: boolean
   allow_image?: boolean
+  image_cooldown_enabled?: boolean
+  clear_image_cooldown?: boolean
   chat_limit?: number
   image_limit?: number
   concurrency_limit?: number

@@ -39,6 +39,11 @@
         @batch-disable="setUserKeysEnabled(false)"
         @batch-edit="openUserKeyBatchEditModal"
         @batch-delete="deleteSelectedUserKeys"
+        @cooldown-toggle="item => updateImageCooldown(item, { image_cooldown_enabled: !item.image_cooldown_enabled })"
+        @cooldown-clear="item => updateImageCooldown(item, { clear_image_cooldown: true })"
+        @batch-cooldown-enable="updateImageCooldown(null, { image_cooldown_enabled: true })"
+        @batch-cooldown-disable="updateImageCooldown(null, { image_cooldown_enabled: false })"
+        @batch-cooldown-clear="updateImageCooldown(null, { clear_image_cooldown: true })"
       />
     </PagePanel>
     <SettingsUserKeyModals
@@ -74,6 +79,7 @@ const {
   openBatchEditModal: openUserKeyBatchEditModal, closeUserKeyModal, loadUserKeys,
   createUserKey, updateUserKey, batchUpdateUserKeys, toggleUserKey,
   setSelectedEnabled: setUserKeysEnabled, deleteUserKey, deleteSelectedUserKeys,
+  updateImageCooldown,
   toggleSelectItem: toggleUserKeySelect, toggleSelectAll: toggleUserKeySelectAll,
   exportUserKeys, importUserKeys,
 } = userKeysRuntime

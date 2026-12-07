@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
@@ -75,23 +76,26 @@ class ImageAccountSelectionError(RuntimeError):
     """图片账号调度失败。
 
     这是“本次请求为什么没拿到账号”的错误，不等同于账号持久状态。
-    账号是否限流/异常仍由远程配额确认或鉴权结果决定。
+    账号限流由远程配额或明确的上游冷却时间确认，异常由鉴权结果决定。
     """
 
-    # 控制流只认两个 pool outcomes；deadline_exceeded is request-scoped and
+    # 额度耗尽、明确冷却和暂不可用分别返回；deadline_exceeded is request-scoped and
     # never changes a persisted Upstream Account state.
     #   quota_exhausted -> 远程确认额度耗尽，告诉客户端别重试（429）
-    #   unavailable     -> 其它一切（没号/全忙/预检失败/上游波动），可重试（503）
+    #   rate_limited    -> 明确的图片冷却窗口（429），附带剩余等待秒数
+    #   unavailable     -> 没号/全忙/预检失败/上游波动，可重试（503）
     DEFAULTS: dict[str, tuple[int, str, str]] = {
         "quota_exhausted": (429, "insufficient_quota", "insufficient_quota"),
+        "rate_limited": (429, "rate_limit_error", "upstream_rate_limited"),
         "unavailable": (503, "server_error", "no_available_account"),
         "deadline_exceeded": (503, "server_error", "task_interrupted"),
     }
 
-    def __init__(self, kind: str, message: str = "") -> None:
+    def __init__(self, kind: str, message: str = "", *, retry_after: int | None = None) -> None:
         defaults = self.DEFAULTS.get(kind, self.DEFAULTS["unavailable"])
         self.kind = kind if kind in self.DEFAULTS else "unavailable"
         self.status_code, self.error_type, self.code = defaults
+        self.retry_after = retry_after
         detail = message or self.kind.replace("_", " ")
         super().__init__(f"image_account_selection:{self.kind}; {detail}")
 
@@ -606,6 +610,22 @@ class AccountService:
                 merged[field] = deepcopy(local[field])
             else:
                 merged.pop(field, None)
+        if (
+            cls._has_timed_image_rate_limit(remote) and not cls._image_recheck_due(remote)
+            and local.get("status") not in {"异常", "禁用"}
+            and (
+                (local.get("last_remote_check_result") == "ok"
+                 and local.get("last_remote_checked_at") != baseline.get("last_remote_checked_at"))
+                or cls._has_timed_image_rate_limit(local)
+            )
+        ):
+            local_reset = cls._parse_time(local.get("restore_at")) if cls._has_timed_image_rate_limit(local) else None
+            remote_reset = cls._parse_time(remote.get("restore_at"))
+            if local_reset is None or (remote_reset is not None and remote_reset > local_reset):
+                # 另一个进程刚确认的冷却不能被较早开始的配额核验覆盖。
+                for key in ("status", "restore_at", "last_remote_check_event",
+                            "last_remote_check_error", "last_remote_check_error_at"):
+                    merged[key] = deepcopy(remote.get(key))
         return merged
 
     @staticmethod
@@ -893,13 +913,34 @@ class AccountService:
         )
 
     @classmethod
-    def _is_image_account_available(cls, account: dict) -> bool:
-        if not cls._is_account_selectable(account, allow_limited=False):
+    def _has_timed_image_rate_limit(cls, account: dict) -> bool:
+        return bool(
+            account.get("status") == "限流"
+            and account.get("last_remote_check_event") == "image_rate_limited"
+            and cls._parse_time(account.get("restore_at")) is not None
+        )
+
+    @classmethod
+    def _image_recheck_due(cls, account: dict) -> bool:
+        restore_at = cls._parse_time(account.get("restore_at"))
+        return restore_at is None or restore_at <= datetime.now(timezone.utc)
+
+    @classmethod
+    def _is_image_account_available(cls, account: dict, *, allow_due_recheck: bool = False) -> bool:
+        due = bool(
+            allow_due_recheck and account.get("status") == "限流"
+            and cls._parse_time(account.get("restore_at")) is not None
+            and cls._image_recheck_due(account)
+        )
+        if not cls._is_account_selectable(account, allow_limited=due):
             return False
+        if due:
+            # 到期仅允许进入已有远程预检，不能直接提交生成。
+            return True
         if bool(account.get("image_quota_unknown")):
             return True
         # quota 是展示/预估值，不能作为持久调度开关。
-        # 只有远程确认后写入的“限流”状态才代表图片额度耗尽；否则 quota=0 也要允许进入预检，
+        # 未被确认限流时，quota=0 也要允许进入预检；明确的限流窗口到期后仅放行复核，
         # 避免本地扣减或额度重置不同步时把账号锁死在候选池外。
         return account.get("status") == "正常" or int(account.get("quota") or 0) > 0
 
@@ -1105,7 +1146,7 @@ class AccountService:
         )
         if normalized["status"] == "正常" and (not has_confirmed_quota or normalized["quota"] == 0):
             normalized["image_quota_unknown"] = True
-        elif normalized["status"] == "限流":
+        elif normalized["status"] == "限流" and not self._has_timed_image_rate_limit(normalized):
             normalized["quota"] = 0
             normalized["image_quota_unknown"] = False
         normalized["limits_progress"] = limits_progress
@@ -1962,7 +2003,7 @@ class AccountService:
         tokens = [
             token
             for item in self._accounts.values()
-            if self._is_image_account_available(item)
+            if self._is_image_account_available(item, allow_due_recheck=True)
                and self._account_matches_plan_type(item, plan_type)
                and self._account_matches_any_plan_type(item, plan_types)
                and self._account_matches_source_type(item, source_type)
@@ -2004,6 +2045,8 @@ class AccountService:
         return (
             *cls._credential_generation(str(account.get("access_token") or ""), account),
             str(account.get("last_remote_checked_at") or ""),
+            str(account.get("status") or ""),
+            str(account.get("restore_at") or ""),
         )
 
     def _image_budget_locked(self, account: dict) -> _ImageQuotaBudget | None:
@@ -2019,7 +2062,7 @@ class AccountService:
         budget = self._image_budget_locked(account)
         inflight = int(self._image_inflight.get(access_token, 0))
         if budget is not None:
-            fresh = not budget.invalidated and (
+            fresh = account.get("status") != "限流" and not budget.invalidated and (
                 now - budget.checked_at < self._IMAGE_PREFLIGHT_CACHE_SECONDS
                 or (
                     inflight > 0
@@ -2046,7 +2089,8 @@ class AccountService:
         now = time.monotonic()
         budget = self._image_budget_locked(account)
         if budget is not None and (
-            budget.invalidated
+            account.get("status") == "限流"
+            or budget.invalidated
             or (
                 now - budget.checked_at >= self._IMAGE_PREFLIGHT_CACHE_SECONDS
                 and not (
@@ -2174,11 +2218,11 @@ class AccountService:
             plan_types: set[str] | tuple[str, ...] | None,
             excluded_tokens: set[str] | None,
     ) -> "ImageAccountSelectionError":
-        """没有任何 ready 候选时区分两种成因。
+        """没有 ready 候选时，区分额度耗尽、明确冷却和暂不可用。
 
         这是“初筛阶段”的判据：只看本地缓存状态，此时还没走远程预检，
-        不存在“预检失败”这一维度。匹配账号全部为“限流”（限流只由远程确认写入）
-        -> 额度耗尽（429）；否则一律归为可重试的 unavailable（503）。
+        不存在“预检失败”这一维度。匹配账号全部限流时，优先返回明确冷却及剩余时间；
+        其余全部限流才返回额度耗尽（429），其他情况返回 unavailable（503）。
 
         注意：get_available_access_token 里的 429 判据更严
         （额外要求 not saw_unavailable_failure），因为那是“预检阶段”，
@@ -2188,6 +2232,7 @@ class AccountService:
         excluded = set(excluded_tokens or set())
         matched = 0
         limited = 0
+        timed_limits: list[datetime] = []
         for item in self._accounts.values():
             token = item.get("access_token") or ""
             if not token or token in excluded:
@@ -2201,7 +2246,17 @@ class AccountService:
             matched += 1
             if str(item.get("status") or "") == "限流":
                 limited += 1
+                if self._has_timed_image_rate_limit(item):
+                    restore_at = self._parse_time(item.get("restore_at"))
+                    if restore_at is not None:
+                        timed_limits.append(restore_at)
         if matched > 0 and limited == matched:
+            if timed_limits:
+                remaining = (min(timed_limits) - datetime.now(timezone.utc)).total_seconds()
+                return ImageAccountSelectionError(
+                    "rate_limited", "匹配账号处于图片限流冷却窗口，到期后核验恢复",
+                    retry_after=max(0, math.ceil(remaining)),
+                )
             return ImageAccountSelectionError(
                 "quota_exhausted",
                 "all matched image accounts are remote-confirmed quota exhausted",
@@ -2415,7 +2470,7 @@ class AccountService:
             access_token = self._resolve_access_token_locked(access_token)
             account = self._accounts.get(access_token) or {}
             if image_reservation_id:
-                if not self._is_image_account_available(account):
+                if not self._is_image_account_available(account, allow_due_recheck=True):
                     return ""
                 if not self._can_reserve_image_locked(access_token, time.monotonic()):
                     return ""
@@ -2687,6 +2742,7 @@ class AccountService:
                 token
                 for item in self._accounts.values()
                 if item.get("status") == "限流"
+                   and self._image_recheck_due(item)
                    and item.get("last_remote_check_result") != "pending"
                    and (token := item.get("access_token") or "")
             ]
@@ -2728,6 +2784,7 @@ class AccountService:
             for item in self._accounts.values()
             if remove_rate_limited
                and item.get("status") == "限流"
+               and not self._has_timed_image_rate_limit(item)
                and (token := item.get("access_token") or "")
         ]
         return invalid_tokens, rate_limited_tokens
@@ -3746,13 +3803,33 @@ class AccountService:
             and "restore_at" not in updates
         ):
             merged["restore_at"] = None
+        if (
+            preserve_disabled and self._has_timed_image_rate_limit(current)
+            and not self._image_recheck_due(current)
+            and updates.get("last_remote_check_result") == "ok"
+            and merged.get("status") in {"正常", "限流"}
+        ):
+            # 配额接口有余额不能否定工具给出的速率窗口；冷却结束后才允许复核恢复。
+            remote_reset = self._parse_time(updates.get("restore_at"))
+            current_reset = self._parse_time(current.get("restore_at"))
+            if updates.get("status") == "限流" and remote_reset and current_reset:
+                merged["restore_at"] = max(remote_reset, current_reset).isoformat()
+            else:
+                merged["restore_at"] = current.get("restore_at")
+            merged["status"] = "限流"
+            merged["last_remote_check_event"] = "image_rate_limited"
+            merged["last_remote_check_error"] = current.get("last_remote_check_error")
+            merged["last_remote_check_error_at"] = current.get("last_remote_check_error_at")
 
         account = self._normalize_account(merged)
         if account is None:
             return None, None
         if account.get("status") == "异常" and config.auto_remove_invalid_accounts:
             return account, "自动移除异常账号"
-        if account.get("status") == "限流" and config.auto_remove_rate_limited_accounts:
+        if (
+            account.get("status") == "限流" and config.auto_remove_rate_limited_accounts
+            and not self._has_timed_image_rate_limit(account)
+        ):
             return account, "自动移除额度耗尽账号"
         return account, None
 
@@ -4118,7 +4195,9 @@ class AccountService:
                 "last_remote_check_attempt_at": now,
                 "last_remote_check_error": None,
                 "last_remote_check_error_at": None,
-                "last_remote_check_event": event,
+                "last_remote_check_event": (
+                    "image_rate_limit_recheck" if event == "image_rate_limited" else event
+                ),
                 "last_remote_check_result": "ok",
                 "pending_auth_remove_invalid": None,
                 "pending_auth_scope": None,
@@ -4175,7 +4254,9 @@ class AccountService:
             next_item["last_remote_check_attempt_at"] = now
             next_item["last_remote_check_error"] = str(error or "remote check failed")
             next_item["last_remote_check_error_at"] = now
-            next_item["last_remote_check_event"] = event
+            next_item["last_remote_check_event"] = (
+                "image_rate_limited" if self._has_timed_image_rate_limit(current) else event
+            )
             current_result = str(current.get("last_remote_check_result") or "")
             next_item["last_remote_check_result"] = (
                 "invalid" if current_result == "invalid" else "error"
@@ -4335,8 +4416,9 @@ class AccountService:
                 )
         return removed
 
-    @staticmethod
+    @classmethod
     def _mark_remote_check_pending(
+        cls,
         account: dict,
         event: str,
         now: str,
@@ -4350,7 +4432,9 @@ class AccountService:
             else ""
         )
         account["last_remote_check_result"] = "pending"
-        account["last_remote_check_event"] = event
+        account["last_remote_check_event"] = (
+            "image_rate_limited" if cls._has_timed_image_rate_limit(account) else event
+        )
         account["last_remote_check_attempt_at"] = now
         account["last_remote_check_error"] = None
         account["last_remote_check_error_at"] = None
@@ -4855,7 +4939,7 @@ class AccountService:
                             # 下一次调度会进入远程预检，由 get_user_info 的结果决定是否写入“限流”。
                             next_item["image_quota_unknown"] = True
                             next_item["last_quota_estimated_empty_at"] = now.isoformat()
-                    if next_item.get("status") == "限流":
+                    if next_item.get("status") == "限流" and not self._has_timed_image_rate_limit(next_item):
                         # 上游已经消耗图片额度，说明远程额度已恢复。
                         next_item["status"] = "正常"
                         next_item["image_quota_unknown"] = True
@@ -4867,13 +4951,39 @@ class AccountService:
                     and next_item.get("status") not in {"异常", "禁用"}
                 ):
                     next_item["fail"] = int(next_item.get("fail") or 0) + 1
-                    self._mark_remote_check_pending(
-                        next_item,
-                        "image_failure",
-                        now.isoformat(),
-                        scope="image",
-                    )
-                    should_verify_after_failure = True
+                    if failure.code == "upstream_rate_limited" and failure.restore_at is not None:
+                        verification_pending = next_item.get("last_remote_check_result") == "pending"
+                        reset = datetime.fromtimestamp(failure.restore_at, timezone.utc)
+                        previous_reset = self._parse_time(next_item.get("restore_at"))
+                        if self._has_timed_image_rate_limit(next_item) and previous_reset is not None:
+                            reset = max(reset, previous_reset)
+                        next_item["status"] = "限流"
+                        next_item["restore_at"] = reset.isoformat()
+                        next_item["last_remote_check_event"] = "image_rate_limited"
+                        next_item["last_remote_check_attempt_at"] = datetime.fromtimestamp(
+                            failure.limited_at or now.timestamp(), timezone.utc,
+                        ).isoformat()
+                        if not verification_pending:
+                            next_item["last_remote_check_result"] = "error"
+                        source = "工具文本估计" if failure.restore_source == "tool_text_estimate" else "上游明确时间"
+                        next_item["last_remote_check_error"] = (
+                            f"图片限流；{source}，到期后核验恢复。{failure.raw_detail or ''}"
+                        )
+                        next_item["last_remote_check_error_at"] = now.isoformat()
+                        if not verification_pending:
+                            next_item["pending_auth_scope"] = None
+                            next_item["pending_auth_remove_invalid"] = None
+                        budget = self._image_budget_locked(next_item)
+                        if budget is not None:
+                            budget.invalidated = True
+                    elif (
+                        not self._has_timed_image_rate_limit(next_item)
+                        or failure.code == "auth_invalid"
+                    ):
+                        self._mark_remote_check_pending(
+                            next_item, "image_failure", now.isoformat(), scope="image",
+                        )
+                        should_verify_after_failure = True
                 account = self._normalize_account(next_item)
                 if account is None:
                     return None

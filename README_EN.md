@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v3.3.27-111827" alt="Version v3.3.27" />
+  <img src="https://img.shields.io/badge/version-v3.3.28-111827" alt="Version v3.3.28" />
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13" />
   <img src="https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white" alt="Vue 3" />
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 18" />
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.27">v3.3.27 Release</a>
+  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.28">v3.3.28 Release</a>
   · <a href="./CHANGELOG.md">Changelog</a>
   · <a href="./docs/README.md">Documentation</a>
 </p>
@@ -43,13 +43,13 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 The installer lets you choose SQLite, a local PostgreSQL 18 container, or an existing PostgreSQL URL. SQLite requires no additional service. Local PostgreSQL is started and persisted automatically through Compose.
 
-To install the fixed `v3.3.27` release:
+To install the fixed `v3.3.28` release:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.27/deploy/install.sh | sudo bash -s -- --branch v3.3.27
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.28/deploy/install.sh | sudo bash -s -- --branch v3.3.28
 ```
 
-To pin an existing Compose deployment, set `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.27` in `.env`, then run `docker compose pull app` followed by `docker compose up -d app`. Wait until this image has finished building and publishing. Private source repositories and images require appropriate read permissions.
+To pin an existing Compose deployment, set `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.28` in `.env`, then run `docker compose pull app` followed by `docker compose up -d app`. Wait until this image has finished building and publishing. Private source repositories and images require appropriate read permissions.
 
 ### Docker Compose
 
@@ -116,7 +116,15 @@ GIF requests whose downloaded content is not GIF use the dedicated `image_output
 
 Settings → Basic configuration provides separate retention periods in hours and cleanup intervals in minutes for images and logs. Both intervals default to 30 minutes, with a minimum of 1 minute. Saving a cleanup policy triggers its cleanup once, then follows that category's interval without restarting. CF-hosted gallery records follow image retention and scheduling; cleanup removes their records, tags, and thumbnail caches while preserving the hosted originals. Previews count CF records separately without extra image-host requests.
 
-## Changes in v3.3.27
+## Changes in v3.3.28
+
+- Settings → Basic configuration supports a user-key image-policy threshold and cooldown duration, defaulting to 3 confirmed violations and 10 minutes. The per-key switch defaults to off; individual and bulk controls can enable, disable, or clear it.
+- Key rows display violation counts, recovery time, and recent diagnostics. Only confirmed terminal policy violations count; ordinary failures are ignored and successful images reset the count. Text chat remains available, including for keys with unlimited concurrency. Cooldown errors expose `image_policy_cooldown`, remaining wait time, and `Retry-After`; access resumes when the deadline expires.
+- Policy state shares atomic quota settlement writes. Duplicate settlement cannot double-count, and old in-flight requests cannot retrigger a cleared cooldown. Management actions reuse existing response data without extra polling or unlock workers.
+- Upstream image rate limits retain recovery times and trusted tool wait estimates in existing account state. Checks skip active cooldown windows and use the existing preflight after expiry, preserving temporarily limited accounts.
+- Image streams close iterators and connections, bound response sending and execution, and preserve generated images and actual usage. Monitoring distinguishes response delivery, connection cleanup, and remaining image workers to help locate long-running requests.
+
+### v3.3.27 current concurrency display
 
 - The user-key concurrency column shows current occupancy and its limit, such as `2 / 4`, and marks a full key as `4 / 4 · 已满`. Unlimited keys display “不限”.
 - Occupancy comes from the shared admission counter and includes queued, running, and pending-release slots. It is a snapshot from the current list refresh; use Refresh keys to update it. Read failures are displayed explicitly instead of reporting zero.

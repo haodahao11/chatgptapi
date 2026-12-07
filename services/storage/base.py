@@ -131,6 +131,10 @@ class StorageBackend(ABC):
         return self.load_auth_keys_snapshot().items
 
     @abstractmethod
+    def load_auth_key(self, key_id: str) -> dict[str, Any] | None:
+        """按索引读取单个 Key，供调用前的跨进程冷却核验使用。"""
+
+    @abstractmethod
     def replace_auth_keys(
         self,
         auth_keys: Sequence[dict[str, Any]],

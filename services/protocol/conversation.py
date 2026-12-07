@@ -7,6 +7,7 @@ import io
 import json
 import re
 import time
+import threading
 import traceback
 from concurrent.futures import (
     ThreadPoolExecutor,
@@ -50,6 +51,7 @@ from services.openai_backend_api import OpenAIBackendAPI
 from services.proxy_service import ImageEgressDeadlineError, proxy_settings
 from services.realtime_monitor_service import realtime_monitor_service
 from utils.helper import (
+    close_iterator,
     IMAGE_MODELS,
     UpstreamHTTPError,
     extract_image_from_message_content,
@@ -1102,6 +1104,9 @@ class ConversationRequest:
     trace_image_perf: bool = False
     monitor_attempt: int = 0
     deadline_monotonic: float = 0.0
+    slot_result_callback: Callable | None = field(default=None, repr=False)
+    execution_callback: Callable[[int], None] | None = field(default=None, repr=False)
+    cancel_event: threading.Event | None = field(default=None, repr=False)
     final_text: str = ""
     # 图片输出格式；缺省 None 保持既有 PNG 链路提示词不变。
     output_format: str | None = None
@@ -1737,6 +1742,10 @@ def update_conversation_state(
     message_id = str(facts.get("message_id") or "").strip()
     current_message_id = str(state.message_facts.get("message_id") or "").strip()
     should_update_facts = False
+    if role == "user":
+        # 用户回显及其后续补丁不能继承工具消息的限流证据。
+        state.message_facts = {"role": "user"}
+        return
     if role in {"assistant", "tool"}:
         if (
             (current_role and current_role != role)
@@ -1748,7 +1757,17 @@ def update_conversation_state(
         should_update_facts = True
     if should_update_facts:
         accumulated_codes = set(state.message_facts.get("codes") or ())
-        state.message_facts.update(facts)
+        timing = {**state.message_facts.get("rate_limit_data", {}), **facts.get("rate_limit_data", {})}
+        state.message_facts.update({key: value for key, value in facts.items() if key != "text_updates"})
+        state.message_facts.setdefault("message_created_at", time.time())
+        if timing:
+            state.message_facts["rate_limit_data"] = timing
+        if state.message_facts.get("role") == "tool":
+            for operation, text in facts.get("text_updates", ()):
+                if operation == "replace":
+                    state.message_facts["tool_text"] = text
+                elif operation == "append":
+                    state.message_facts["tool_text"] = str(state.message_facts.get("tool_text") or "") + text
         incoming_codes = set(facts.get("codes") or ())
         if accumulated_codes or incoming_codes:
             state.message_facts["codes"] = accumulated_codes.union(incoming_codes)
@@ -1794,7 +1813,12 @@ def update_conversation_state(
         async_task_type=str(state.message_facts.get("async_task_type") or ""),
         message_type=str(state.message_facts.get("message_type") or ""),
         codes=state.message_facts.get("codes") or (),
-        raw_detail=message_text or state.raw_text,
+        raw_detail=(
+            str(state.message_facts.get("tool_text") or "")
+            if current_role == "tool" else message_text or state.raw_text
+        ),
+        message_created_at=state.message_facts.get("message_created_at"),
+        rate_limit_data=state.message_facts.get("rate_limit_data"),
     )
     if (
         candidate_failure is not None
@@ -2714,7 +2738,10 @@ def stream_image_outputs(
             failure=terminal_failure,
         )
         return
-    if not conversation_id and not file_ids and (sediment_ids or should_poll_for_image or stream_failure is not None):
+    if not conversation_id and not file_ids and (
+        sediment_ids or should_poll_for_image
+        or (stream_failure is not None and stream_failure.code != "upstream_rate_limited")
+    ):
         conversation_id = _recover_image_conversation_id(
             backend,
             request,
@@ -3088,6 +3115,7 @@ def _generate_single_image_attempts(
         nonlocal retry_token, fallback_retry_pending, retry_error, pending_switch_attempt_index
         if (
             failure.code == "task_interrupted"
+            or (request.cancel_event is not None and request.cancel_event.is_set())
             or (
                 request.deadline_monotonic > 0
                 and time.monotonic() >= request.deadline_monotonic
@@ -3109,6 +3137,10 @@ def _generate_single_image_attempts(
 
     while True:
         request.monitor_attempt = len(image_attempts) + 1
+        if request.cancel_event is not None and request.cancel_event.is_set():
+            if retry_token:
+                account_service.release_image_slot(token, reservation_id=reservation_id, quota_consumed=None)
+            raise ImageGenerationError("图片响应已关闭，停止继续尝试", failure=image_failure("task_interrupted"))
         account_wait_started = time.perf_counter()
         stream_started = 0.0
         try:
@@ -3153,7 +3185,7 @@ def _generate_single_image_attempts(
                 raise attach_attempts(retry_error) from exc
             raise ImageGenerationError(
                 str(exc) or "image generation failed",
-                failure=image_failure(exc.code, raw_detail=str(exc)),
+                failure=image_failure(exc.code, retry_after=exc.retry_after, raw_detail=str(exc)),
                 account_email=account_email,
                 image_attempts=image_attempts,
             ) from exc
@@ -3201,6 +3233,10 @@ def _generate_single_image_attempts(
             elif quota_consumed is None and (
                 backend is None or not backend.image_generation_submitted
                 or (failure is not None and failure.outcome == "text")
+                or (
+                    failure is not None and failure.code == "upstream_rate_limited"
+                    and failure.restore_source in {"tool_text", "tool_text_estimate"}
+                )
             ):
                 quota_consumed = False
             try:
@@ -3567,6 +3603,8 @@ def _generate_single_image_attempts(
             _cleanup_image_conversations_after_success(backend, outputs)
             finalize_image_slot(True)
             attach_attempts_to_outputs(outputs)
+            if request.slot_result_callback is not None:
+                request.slot_result_callback(index, outputs)
             if request.trace_image_perf:
                 result_images = image_output_metadata([
                     item for output in outputs if output.kind == "result" for item in output.data
@@ -3723,6 +3761,8 @@ def _generate_single_image_attempts(
             if any(output.kind == "result" and output.data for output in outputs):
                 finalize_image_slot(True)
                 attach_attempts(image_error)
+                if request.slot_result_callback is not None:
+                    request.slot_result_callback(index, outputs)
                 outputs.append(ImageOutput(
                     kind="message",
                     model=request.model,
@@ -3770,7 +3810,9 @@ def _generate_single_image_attempts(
             if egress_acquired and backend is not None:
                 proxy_settings.release_image_egress(backend.proxy_profile)
             if backend is not None:
+                _monitor_image_stage(request, "image_backend_closing", index=index, total=total)
                 backend.close()
+                _monitor_image_stage(request, "image_backend_closed", index=index, total=total)
 
 
 def _select_image_pool_error(errors: dict[int, Exception]) -> Exception | None:
@@ -3838,6 +3880,8 @@ def stream_image_outputs_with_pool(request: ConversationRequest) -> Iterator[Ima
         request.deadline_monotonic = (
             time.monotonic() + max(0.001, float(config.image_request_timeout_secs))
         )
+    if request.cancel_event is None:
+        request.cancel_event = threading.Event()
 
     if _image_output_format(request.output_format) == "svg":
         errors: dict[int, Exception] = {}
@@ -3855,6 +3899,8 @@ def stream_image_outputs_with_pool(request: ConversationRequest) -> Iterator[Ima
                 continue
             if any(output.kind == "result" and output.data for output in outputs):
                 succeeded = True
+                if request.slot_result_callback is not None:
+                    request.slot_result_callback(index, outputs)
             for output in outputs:
                 yield output
         if succeeded:
@@ -3969,7 +4015,16 @@ def stream_image_outputs_with_pool(request: ConversationRequest) -> Iterator[Ima
 
     try:
         for index in range(1, request.n + 1):
-            future = executor.submit(_generate_single_image, replace(request), index, request.n)
+            if request.execution_callback is not None:
+                request.execution_callback(1)
+            try:
+                future = executor.submit(_generate_single_image, replace(request), index, request.n)
+            except BaseException:
+                if request.execution_callback is not None:
+                    request.execution_callback(-1)
+                raise
+            if request.execution_callback is not None:
+                future.add_done_callback(lambda _: request.execution_callback(-1))
             futures[future] = index
 
         # yield 结果：按完成顺序立即输出，不再等所有图片都结束后才返回成功结果。
@@ -3994,6 +4049,7 @@ def stream_image_outputs_with_pool(request: ConversationRequest) -> Iterator[Ima
                     failure=image_failure("task_interrupted"),
                 )
     finally:
+        request.cancel_event.set()
         for future in futures:
             if not future.done():
                 future.cancel()
@@ -4046,52 +4102,55 @@ def stream_image_chunks(
     usage_builder: Callable[[list[dict[str, Any]]], dict[str, Any]] | None = None,
     partial_images: object = 0,
 ) -> Iterator[dict[str, Any]]:
-    prefix = str(event_prefix or "image_generation").strip() or "image_generation"
-    has_completed_image = False
-    # ChatGPT Web only gives us final image bytes here. Emitting those bytes as a
-    # synthetic partial_image makes some clients display the same image twice.
-    for output in outputs:
-        if output.kind == "result":
-            for item_index, item in enumerate(output.data):
-                if not isinstance(item, dict):
-                    continue
-                b64_json = str(item.get("b64_json") or "").strip()
-                if not b64_json:
-                    continue
-                completed: dict[str, Any] = {"b64_json": b64_json}
-                if usage_builder:
-                    usage = usage_builder([item])
-                    if usage:
-                        completed["usage"] = usage
-                completed_payload = _image_stream_payload(output, f"{prefix}.completed", completed)
-                completed_payload["_image_metadata"] = image_output_metadata([item])
-                if output.image_urls:
-                    completed_payload["_image_urls"] = list(output.image_urls)
-                yield completed_payload
-                has_completed_image = True
-        elif output.kind == "message" and output.text:
-            if has_completed_image and output.failure is not None:
-                partial_payload = _image_stream_payload(
-                    output,
-                    f"{prefix}.partial_success",
-                    {
-                        "partial_success": True,
-                        "warning": "部分图片生成失败，已返回可用图片；失败详情已记录。",
-                        "error": {
-                            "message": public_image_error_message(output.failure),
-                            "type": "image_generation_error",
-                            "code": output.failure.code,
+    try:
+        prefix = str(event_prefix or "image_generation").strip() or "image_generation"
+        has_completed_image = False
+        # ChatGPT Web only gives us final image bytes here. Emitting those bytes as a
+        # synthetic partial_image makes some clients display the same image twice.
+        for output in outputs:
+            if output.kind == "result":
+                for item_index, item in enumerate(output.data):
+                    if not isinstance(item, dict):
+                        continue
+                    b64_json = str(item.get("b64_json") or "").strip()
+                    if not b64_json:
+                        continue
+                    completed: dict[str, Any] = {"b64_json": b64_json}
+                    if usage_builder:
+                        usage = usage_builder([item])
+                        if usage:
+                            completed["usage"] = usage
+                    completed_payload = _image_stream_payload(output, f"{prefix}.completed", completed)
+                    completed_payload["_image_metadata"] = image_output_metadata([item])
+                    if output.image_urls:
+                        completed_payload["_image_urls"] = list(output.image_urls)
+                    yield completed_payload
+                    has_completed_image = True
+            elif output.kind == "message" and output.text:
+                if has_completed_image and output.failure is not None:
+                    partial_payload = _image_stream_payload(
+                        output,
+                        f"{prefix}.partial_success",
+                        {
+                            "partial_success": True,
+                            "warning": "部分图片生成失败，已返回可用图片；失败详情已记录。",
+                            "error": {
+                                "message": public_image_error_message(output.failure),
+                                "type": "image_generation_error",
+                                "code": output.failure.code,
+                            },
                         },
-                    },
-                )
-                partial_payload["_image_failure"] = output.failure.diagnostic_fields()
-                yield partial_payload
-            else:
-                yield _image_stream_payload(
-                    output,
-                    f"{prefix}.failed",
-                    {"error": {"message": output.text, "type": "image_generation_error"}},
-                )
+                    )
+                    partial_payload["_image_failure"] = output.failure.diagnostic_fields()
+                    yield partial_payload
+                else:
+                    yield _image_stream_payload(
+                        output,
+                        f"{prefix}.failed",
+                        {"error": {"message": output.text, "type": "image_generation_error"}},
+                    )
+    finally:
+        close_iterator(outputs)
 
 
 def collect_image_outputs(

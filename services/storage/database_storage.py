@@ -158,6 +158,11 @@ class DatabaseStorageBackend(StorageBackend):
     def load_accounts_snapshot(self) -> StorageSnapshot:
         return self._load_snapshot("accounts")
 
+    def load_auth_key(self, key_id: str) -> dict[str, Any] | None:
+        with self.Session() as session:
+            row = session.query(AuthKeyModel.data).filter(AuthKeyModel.key_id == key_id).one_or_none()
+            return self._deserialize(row.data) if row is not None else None
+
     def load_auth_keys_snapshot(self) -> StorageSnapshot:
         return self._load_snapshot("auth_keys")
 

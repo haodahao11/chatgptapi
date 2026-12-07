@@ -41,6 +41,18 @@
       </FormField>
     </FormSection>
 
+    <FormSection title="用户 Key 违规冷却">
+      <p class="text-xs text-muted-foreground">只限制图片调用。需在用户密钥页面为对应 Key 开启，默认关闭；普通故障不计数，成功生成图片后清零。修改规则后保存生效，已触发的恢复时间保持不变。</p>
+      <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <FormField label="连续违规触发次数">
+          <SettingsNumberInput :field="imagePolicyThresholdField" />
+        </FormField>
+        <FormField label="冷却时长（分钟）">
+          <SettingsNumberInput :field="imagePolicyCooldownField" />
+        </FormField>
+      </div>
+    </FormSection>
+
     <FormSection title="图片确认">
       <div class="settings-check-grid settings-check-grid--single">
         <div class="settings-check-item">
@@ -168,6 +180,8 @@ const props = defineProps<{
   settings: Settings
   fields: SettingsFields
   imageMaxAccountAttemptsField: NumberSettingField
+  imagePolicyThresholdField: NumberSettingField
+  imagePolicyCooldownField: NumberSettingField
   imageSettleSecondsField: NumberSettingField
 }>()
 

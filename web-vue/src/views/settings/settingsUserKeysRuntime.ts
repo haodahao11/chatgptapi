@@ -14,6 +14,7 @@ export type UserKeyForm = {
   count: number
   allow_chat: boolean
   allow_image: boolean
+  image_cooldown_enabled: boolean
   chat_limit: number
   image_limit: number
   concurrency_limit: number
@@ -31,6 +32,7 @@ function createUserKeyForm(): UserKeyForm {
     count: 1,
     allow_chat: true,
     allow_image: true,
+    image_cooldown_enabled: false,
     chat_limit: 0,
     image_limit: 0,
     concurrency_limit: 0,
@@ -143,6 +145,7 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
       count: 1,
       allow_chat: item.allow_chat,
       allow_image: item.allow_image,
+      image_cooldown_enabled: item.image_cooldown_enabled,
       chat_limit: item.chat_limit,
       image_limit: item.image_limit,
       concurrency_limit: item.concurrency_limit,
@@ -230,6 +233,7 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
     return {
       allow_chat: form.allow_chat,
       allow_image: form.allow_image,
+      image_cooldown_enabled: form.image_cooldown_enabled,
       chat_limit: form.chat_limit,
       image_limit: form.image_limit,
       concurrency_limit: form.concurrency_limit,
@@ -244,6 +248,7 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
         count: userKeyForm.value.count,
         allow_chat: userKeyForm.value.allow_chat,
         allow_image: userKeyForm.value.allow_image,
+        image_cooldown_enabled: userKeyForm.value.image_cooldown_enabled,
         chat_limit: userKeyForm.value.chat_limit,
         image_limit: userKeyForm.value.image_limit,
         concurrency_limit: userKeyForm.value.concurrency_limit,
@@ -330,6 +335,29 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
       toast.success(enabled ? `已启用 ${response.items.length} 条` : `已禁用 ${response.items.length} 条`)
     } catch (error) {
       toast.error(errorMessage(error, '批量修改失败'))
+    } finally {
+      userKeyBusy.value = ''
+    }
+  }
+
+  async function updateImageCooldown(item: UserKey | null, updates: UserKeyUpdatePayload) {
+    if (userKeyBusy.value || (!item && !selectedCount.value)) return
+    userKeyBusy.value = item?.id || 'batch'
+    try {
+      const response = item
+        ? await userKeysApi.update(item.id, updates)
+        : await userKeysApi.batchUpdate({ ...selectionPayload(), updates })
+      const changed = 'item' in response ? [response.item] : response.items
+      const byId = new Map(changed.map(value => [value.id, value]))
+      // 操作响应已包含新状态，只合并当前页，避免再请求一次列表。
+      userKeys.value = userKeys.value.map(value => {
+        const next = byId.get(value.id)
+        return next ? { ...value, ...next, key_value: value.key_value, concurrency: value.concurrency } : value
+      })
+      if (!item) resetSelection()
+      toast.success(updates.clear_image_cooldown ? '已解除冷却并清零违规次数' : '违规冷却开关已更新')
+    } catch (error) {
+      toast.error(errorMessage(error, '更新违规冷却失败'))
     } finally {
       userKeyBusy.value = ''
     }
@@ -495,6 +523,7 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
     batchUpdateUserKeys,
     toggleUserKey,
     setSelectedEnabled,
+    updateImageCooldown,
     deleteUserKey,
     deleteSelectedUserKeys,
     toggleSelectAll,

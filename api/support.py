@@ -37,14 +37,16 @@ def require_identity(authorization: str | None) -> dict[str, object]:
 
 def auth_access_http_error(exc: AuthService.AccessDenied) -> HTTPException:
     status_code = (
-        429 if exc.code in {"quota_exhausted", "concurrency_exceeded"}
+        429 if exc.code in {"quota_exhausted", "concurrency_exceeded", "image_policy_cooldown"}
         else 503 if exc.code == "auth_unavailable"
         else 403
     )
-    return HTTPException(
-        status_code=status_code,
-        detail={"error": exc.message, "code": exc.code},
-    )
+    detail = {"error": exc.message, "code": exc.code}
+    headers = None
+    if exc.code == "image_policy_cooldown":
+        detail.update({"retry_after": exc.retry_after, "blocked_until": exc.blocked_until})
+        headers = {"Retry-After": str(exc.retry_after)}
+    return HTTPException(status_code=status_code, detail=detail, headers=headers)
 
 
 def require_auth_key(authorization: str | None) -> None:

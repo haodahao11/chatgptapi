@@ -24,6 +24,7 @@ from services.image_failure import (
     ImageGenerationError,
     ImagePollTimeoutError,
     classify_image_exception,
+    confirmed_image_policy_failure,
     image_failure,
     public_image_error_message,
 )
@@ -162,6 +163,12 @@ def _normalize_task_failure(
     fallback: str,
 ) -> tuple[str, str, dict[str, Any]]:
     raw_error = str(exc).strip() or fallback
+    if isinstance(exc, auth_service.AccessDenied) and exc.code == "image_policy_cooldown":
+        return exc.message, raw_error, {
+            "error_code": exc.code, "status_code": 429, "public_error": exc.message,
+            "failure_retry_after": exc.retry_after, "failure_scope": "key",
+            "failure_retryable": False, "error_message_version": TASK_ERROR_MESSAGE_VERSION,
+        }
     details = exception_diagnostic_fields(exc)
     failure = classify_image_exception(exc)
     if "raw_error" not in details and not hasattr(exc, "raw_error"):
@@ -957,11 +964,16 @@ class ImageTaskService:
                 elif upstream_succeeded:
                     reservation_resolved = quota_reservation.settle(actual_image_count)
                 else:
-                    reservation_resolved = quota_reservation.release()
+                    reservation_resolved = quota_reservation.settle(
+                        0, policy_failure=confirmed_image_policy_failure(exc, request_id=call_id),
+                    )
             except Exception:
                 reservation_resolved = False
             perf_timings["handler_exec_ms"] = int((time.perf_counter() - handler_started) * 1000)
             public_error, raw_error, error_details = _normalize_task_failure(exc, "image task failed")
+            if confirmed_image_policy_failure(exc) and (notice := auth_service.image_cooldown_notice(identity)):
+                public_error = str(notice["message"])
+                error_details["public_error"] = public_error
             account_email = _clean(getattr(exc, "account_email", ""))
             conversation_id = _clean(getattr(exc, "conversation_id", ""))
             duration_ms = int((time.time() - started) * 1000)
@@ -1459,10 +1471,15 @@ class ImageTaskService:
                 elif upstream_succeeded:
                     reservation_resolved = quota_reservation.settle(actual_image_count)
                 else:
-                    reservation_resolved = quota_reservation.release()
+                    reservation_resolved = quota_reservation.settle(
+                        0, policy_failure=confirmed_image_policy_failure(exc, request_id=call_id),
+                    )
             except Exception:
                 reservation_resolved = False
             public_error, raw_error, error_details = _normalize_task_failure(exc, "resume poll failed")
+            if confirmed_image_policy_failure(exc) and (notice := auth_service.image_cooldown_notice(identity)):
+                public_error = str(notice["message"])
+                error_details["public_error"] = public_error
             if error_details.get("error_code") == "image_poll_timeout" and conversation_id:
                 error_details["can_resume_poll"] = True
             duration_ms = int((time.time() - started) * 1000)

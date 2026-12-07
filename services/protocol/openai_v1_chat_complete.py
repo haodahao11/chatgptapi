@@ -32,7 +32,7 @@ from services.protocol.web_search_tool import (
     search_query_from_messages,
     text_with_url_citations,
 )
-from utils.helper import build_chat_image_markdown_content, extract_chat_image, extract_chat_prompt, is_image_chat_request, parse_image_count
+from utils.helper import close_iterator, build_chat_image_markdown_content, extract_chat_image, extract_chat_prompt, is_image_chat_request, parse_image_count
 from utils.image_tokens import (
     chat_usage_from_image_usage,
     count_image_inputs_tokens,
@@ -277,6 +277,9 @@ def image_chat_response(body: dict[str, Any]) -> dict[str, Any]:
         message_as_error=True,
         call_id=str(body.get("_call_id") or ""),
         trace_image_perf=bool(body.get("_trace_image_perf")),
+        deadline_monotonic=float(body.get("_image_deadline_monotonic") or 0),
+        slot_result_callback=body.get("_image_slot_result_callback"),
+        execution_callback=body.get("_image_execution_callback"),
     )))
     response = completion_response(model, image_result_content(result), int(result.get("created") or 0) or None)
     usage = image_usage(
@@ -311,48 +314,54 @@ def image_chat_events(body: dict[str, Any]) -> Iterator[dict[str, Any]]:
         message_as_error=True,
         call_id=str(body.get("_call_id") or ""),
         trace_image_perf=bool(body.get("_trace_image_perf")),
+        deadline_monotonic=float(body.get("_image_deadline_monotonic") or 0),
+        slot_result_callback=body.get("_image_slot_result_callback"),
+        execution_callback=body.get("_image_execution_callback"),
     ))
     yield from stream_image_chat_completion(image_outputs, model)
 
 
 def stream_image_chat_completion(image_outputs: Iterable[ImageOutput], model: str) -> Iterator[dict[str, Any]]:
-    completion_id = f"chatcmpl-{uuid.uuid4().hex}"
-    created = int(time.time())
-    sent_role = False
-    sent_text = ""
-    for output in image_outputs:
-        content = ""
-        if output.kind == "progress":
-            content = output.text
-            sent_text += content
-        elif output.kind == "result":
-            content = build_chat_image_markdown_content({"data": output.data})
-        elif output.kind == "message":
-            content = output.text[len(sent_text):] if output.text.startswith(sent_text) else output.text
-        if not content:
-            continue
+    try:
+        completion_id = f"chatcmpl-{uuid.uuid4().hex}"
+        created = int(time.time())
+        sent_role = False
+        sent_text = ""
+        for output in image_outputs:
+            content = ""
+            if output.kind == "progress":
+                content = output.text
+                sent_text += content
+            elif output.kind == "result":
+                content = build_chat_image_markdown_content({"data": output.data})
+            elif output.kind == "message":
+                content = output.text[len(sent_text):] if output.text.startswith(sent_text) else output.text
+            if not content:
+                continue
+            if not sent_role:
+                sent_role = True
+                yield _with_log_metadata(
+                    completion_chunk(model, {"role": "assistant", "content": content}, None, completion_id, created),
+                    output.account_email,
+                    output.conversation_id,
+                    output.image_urls,
+                    output.image_attempts,
+                    output.data if output.kind == "result" else None,
+                )
+            else:
+                yield _with_log_metadata(
+                    completion_chunk(model, {"content": content}, None, completion_id, created),
+                    output.account_email,
+                    output.conversation_id,
+                    output.image_urls,
+                    output.image_attempts,
+                    output.data if output.kind == "result" else None,
+                )
         if not sent_role:
-            sent_role = True
-            yield _with_log_metadata(
-                completion_chunk(model, {"role": "assistant", "content": content}, None, completion_id, created),
-                output.account_email,
-                output.conversation_id,
-                output.image_urls,
-                output.image_attempts,
-                output.data if output.kind == "result" else None,
-            )
-        else:
-            yield _with_log_metadata(
-                completion_chunk(model, {"content": content}, None, completion_id, created),
-                output.account_email,
-                output.conversation_id,
-                output.image_urls,
-                output.image_attempts,
-                output.data if output.kind == "result" else None,
-            )
-    if not sent_role:
-        yield completion_chunk(model, {"role": "assistant", "content": ""}, None, completion_id, created)
-    yield completion_chunk(model, {}, "stop", completion_id, created)
+            yield completion_chunk(model, {"role": "assistant", "content": ""}, None, completion_id, created)
+        yield completion_chunk(model, {}, "stop", completion_id, created)
+    finally:
+        close_iterator(image_outputs)
 
 
 def text_completion_response(model: str, messages: list[dict[str, Any]], thinking_effort: str) -> dict[str, Any]:

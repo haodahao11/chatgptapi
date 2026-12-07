@@ -33,6 +33,14 @@ def recovery_metadata(reservation: dict) -> dict:
         result["recovery_state"] = "needs_review"
     if reservation.get("execution_state") in {"queued", "started"}:
         result["execution_state"] = reservation["execution_state"]
+    if isinstance(reservation.get("image_policy_epoch"), str):
+        result["image_policy_epoch"] = reservation["image_policy_epoch"]
+    failure = reservation.get("image_policy_failure")
+    if isinstance(failure, dict) and failure.get("code") == "content_policy_violation":
+        result["image_policy_failure"] = {
+            "code": "content_policy_violation", "reason": str(failure.get("reason") or "")[:500],
+            "request_id": str(failure.get("request_id") or "")[:64],
+        }
     return result
 
 
@@ -111,6 +119,7 @@ class UserKeyRecovery:
 
     def record_intent(
         self, key_id: str, reservation_id: str, actual: int, *, queued_only: bool = False,
+        policy_failure: dict | None = None,
     ) -> int | None:
         """先持久化实际数量，再允许扣量；第一份结算意图不可被退款覆盖。"""
         for _ in range(4):
@@ -125,6 +134,8 @@ class UserKeyRecovery:
             if queued_only and reservation.get("execution_state") != "queued":
                 return None
             reservations[reservation_id] = {**reservation, "settlement_units": actual}
+            if actual == 0 and policy_failure is not None:
+                reservations[reservation_id]["image_policy_failure"] = policy_failure
             reservations[reservation_id].pop("recovery_state", None)
             updated = {**item, self.field: reservations}
             try:
@@ -168,6 +179,7 @@ class UserKeyRecovery:
     def recover_task(
         self, key_id: str, reservation_id: str, known_units: int | None,
         *, confirmed_result: bool = False,
+        policy_failure: dict | None = None,
     ) -> bool:
         """任务状态只作为已保存结果的补充证据，不能推断未知请求应退款。"""
         snapshot = self.storage.load_auth_keys_snapshot()
@@ -179,7 +191,7 @@ class UserKeyRecovery:
         if owner and owner in self.concurrency.live_instances():
             # 图片已保存的终态可先补齐意图，仍不触碰存活实例的占位。
             if confirmed_result and known_units is not None:
-                self.record_intent(key_id, reservation_id, known_units)
+                self.record_intent(key_id, reservation_id, known_units, policy_failure=policy_failure)
             return False
         actual = reservation.get("settlement_units", known_units)
         if actual is None:
@@ -188,6 +200,8 @@ class UserKeyRecovery:
                 "reservation_id": reservation_id,
             })
             return False
+        if "settlement_units" not in reservation and policy_failure is not None:
+            actual = self.record_intent(key_id, reservation_id, actual, policy_failure=policy_failure)
         return self.settle(key_id, reservation_id, str(reservation.get("kind")), actual)
 
     def _recover(self) -> None:

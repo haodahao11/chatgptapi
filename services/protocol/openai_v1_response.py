@@ -31,7 +31,7 @@ from services.protocol.web_search_tool import (
     search_query_from_messages,
     text_with_url_citations,
 )
-from utils.helper import extract_image_from_message_content, extract_response_prompt, has_response_image_generation_tool
+from utils.helper import close_iterator, extract_image_from_message_content, extract_response_prompt, has_response_image_generation_tool
 from utils.image_tokens import (
     count_image_content_tokens,
     count_image_output_items_tokens,
@@ -382,65 +382,68 @@ def stream_image_response(
     size: object = None,
     quality: str = "auto",
 ) -> Iterator[dict[str, Any]]:
-    response_id = f"resp_{uuid.uuid4().hex}"
-    created = int(time.time())
-    yield response_created(response_id, model, created)
-    for output in image_outputs:
-        if output.kind == "message":
-            text = output.text
-            item = text_output_item(text)
-            usage = token_usage(
-                input_text_tokens=count_text_tokens(prompt, model),
-                input_image_tokens=input_image_tokens,
-                output_text_tokens=count_text_tokens(text, model),
-            )
-            yield _with_log_metadata(
-                {"type": "response.output_text.delta", "item_id": item["id"], "output_index": 0, "content_index": 0, "delta": text},
-                output.account_email,
-                output.conversation_id,
-                image_attempts=output.image_attempts,
-            )
-            yield _with_log_metadata(
-                {"type": "response.output_text.done", "item_id": item["id"], "output_index": 0, "content_index": 0, "text": text},
-                output.account_email,
-                output.conversation_id,
-                image_attempts=output.image_attempts,
-            )
-            yield _with_log_metadata(
-                {"type": "response.output_item.done", "output_index": 0, "item": item},
-                output.account_email,
-                output.conversation_id,
-                image_attempts=output.image_attempts,
-            )
-            completed = response_completed(response_id, model, created, [item], usage)
-            _with_log_metadata(completed, output.account_email, output.conversation_id, image_attempts=output.image_attempts)
-            _with_log_metadata(completed["response"], output.account_email, output.conversation_id, image_attempts=output.image_attempts)
-            yield completed
-            return
-        if output.kind != "result":
-            continue
-        items = image_output_items(prompt, output.data)
-        if items:
-            usage = image_usage(
-                input_text_tokens=count_text_tokens(prompt, model),
-                input_image_tokens=input_image_tokens,
-                output_tokens=count_image_output_items_tokens(output.data, size, quality),
-            )
-            for output_index, item in enumerate(items):
+    try:
+        response_id = f"resp_{uuid.uuid4().hex}"
+        created = int(time.time())
+        yield response_created(response_id, model, created)
+        for output in image_outputs:
+            if output.kind == "message":
+                text = output.text
+                item = text_output_item(text)
+                usage = token_usage(
+                    input_text_tokens=count_text_tokens(prompt, model),
+                    input_image_tokens=input_image_tokens,
+                    output_text_tokens=count_text_tokens(text, model),
+                )
                 yield _with_log_metadata(
-                    {"type": "response.output_item.done", "output_index": output_index, "item": item},
+                    {"type": "response.output_text.delta", "item_id": item["id"], "output_index": 0, "content_index": 0, "delta": text},
                     output.account_email,
                     output.conversation_id,
-                    output.image_urls,
-                    output.image_attempts,
+                    image_attempts=output.image_attempts,
                 )
-            completed = response_completed(response_id, model, created, items, usage)
-            _with_log_metadata(completed, output.account_email, output.conversation_id, output.image_urls, output.image_attempts)
-            _with_log_metadata(completed["response"], output.account_email, output.conversation_id, output.image_urls, output.image_attempts)
-            completed["response"]["_image_metadata"] = image_output_metadata(output.data)
-            yield completed
-            return
-    raise RuntimeError("image generation failed")
+                yield _with_log_metadata(
+                    {"type": "response.output_text.done", "item_id": item["id"], "output_index": 0, "content_index": 0, "text": text},
+                    output.account_email,
+                    output.conversation_id,
+                    image_attempts=output.image_attempts,
+                )
+                yield _with_log_metadata(
+                    {"type": "response.output_item.done", "output_index": 0, "item": item},
+                    output.account_email,
+                    output.conversation_id,
+                    image_attempts=output.image_attempts,
+                )
+                completed = response_completed(response_id, model, created, [item], usage)
+                _with_log_metadata(completed, output.account_email, output.conversation_id, image_attempts=output.image_attempts)
+                _with_log_metadata(completed["response"], output.account_email, output.conversation_id, image_attempts=output.image_attempts)
+                yield completed
+                return
+            if output.kind != "result":
+                continue
+            items = image_output_items(prompt, output.data)
+            if items:
+                usage = image_usage(
+                    input_text_tokens=count_text_tokens(prompt, model),
+                    input_image_tokens=input_image_tokens,
+                    output_tokens=count_image_output_items_tokens(output.data, size, quality),
+                )
+                for output_index, item in enumerate(items):
+                    yield _with_log_metadata(
+                        {"type": "response.output_item.done", "output_index": output_index, "item": item},
+                        output.account_email,
+                        output.conversation_id,
+                        output.image_urls,
+                        output.image_attempts,
+                    )
+                completed = response_completed(response_id, model, created, items, usage)
+                _with_log_metadata(completed, output.account_email, output.conversation_id, output.image_urls, output.image_attempts)
+                _with_log_metadata(completed["response"], output.account_email, output.conversation_id, output.image_urls, output.image_attempts)
+                completed["response"]["_image_metadata"] = image_output_metadata(output.data)
+                yield completed
+                return
+        raise RuntimeError("image generation failed")
+    finally:
+        close_iterator(image_outputs)
 
 
 def collect_response(events: Iterable[dict[str, Any]]) -> dict[str, Any]:
@@ -500,6 +503,9 @@ def response_events(body: dict[str, Any]) -> Iterator[dict[str, Any]]:
         message_as_error=True,
         call_id=str(body.get("_call_id") or ""),
         trace_image_perf=bool(body.get("_trace_image_perf")),
+        deadline_monotonic=float(body.get("_image_deadline_monotonic") or 0),
+        slot_result_callback=body.get("_image_slot_result_callback"),
+        execution_callback=body.get("_image_execution_callback"),
     ))
     yield from stream_image_response(image_outputs, prompt, model, input_image_tokens, tool.get("size"), str(tool.get("quality") or "auto"))
 

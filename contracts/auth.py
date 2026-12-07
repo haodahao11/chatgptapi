@@ -71,6 +71,7 @@ class UserKeyCreateRequest(_StrictModel):
     count: int = Field(default=1, ge=1, le=100)
     allow_chat: bool = True
     allow_image: bool = True
+    image_cooldown_enabled: bool = False
     chat_limit: int = Field(default=0, ge=0)
     image_limit: int = Field(default=0, ge=0)
     concurrency_limit: int = Field(default=0, ge=0, le=100)
@@ -82,6 +83,8 @@ class UserKeyUpdateRequest(_StrictModel):
     key: str | None = None
     allow_chat: bool | None = None
     allow_image: bool | None = None
+    image_cooldown_enabled: bool | None = None
+    clear_image_cooldown: bool | None = None
     chat_limit: int | None = Field(default=None, ge=0)
     image_limit: int | None = Field(default=None, ge=0)
     concurrency_limit: int | None = Field(default=None, ge=0, le=100)
@@ -97,6 +100,19 @@ class UserKeyConcurrencyView(_StrictModel):
     tone: Literal["muted", "warning", "danger"]
 
 
+class UserKeyImageCooldownView(_StrictModel):
+    status: Literal["off", "monitoring", "cooling"]
+    label: str
+    tone: Literal["muted", "warning", "danger"]
+    violations: int = 0
+    blocked_until: str | None = None
+    last_failure_code: str = ""
+    last_failure_reason: str = ""
+    last_request_id: str = ""
+    triggered_at: str | None = None
+    can_clear: bool = False
+
+
 class UserKeyView(_StrictModel):
     id: str
     name: str
@@ -104,6 +120,8 @@ class UserKeyView(_StrictModel):
     enabled: bool
     allow_chat: bool = True
     allow_image: bool = True
+    image_cooldown_enabled: bool = False
+    image_cooldown: UserKeyImageCooldownView | None = None
     chat_limit: int = 0
     image_limit: int = 0
     chat_used: int = 0
