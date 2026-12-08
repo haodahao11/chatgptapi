@@ -12,6 +12,7 @@ from typing import Any
 from curl_cffi.requests import exceptions as curl_exceptions
 
 from utils.helper import UpstreamHTTPError, parse_retry_after
+from utils.timezone import BEIJING_TZ
 
 
 @dataclass(frozen=True)

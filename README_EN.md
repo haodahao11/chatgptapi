@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v3.3.29-111827" alt="Version v3.3.29" />
+  <img src="https://img.shields.io/badge/version-v3.3.31-111827" alt="Version v3.3.31" />
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13" />
   <img src="https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white" alt="Vue 3" />
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 18" />
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.29">v3.3.29 Release</a>
+  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.31">v3.3.31 Release</a>
   · <a href="./CHANGELOG.md">Changelog</a>
   · <a href="./docs/README.md">Documentation</a>
 </p>
@@ -116,6 +116,21 @@ GIF requests whose downloaded content is not GIF use the dedicated `image_output
 
 Settings → Basic configuration provides separate retention periods in hours and cleanup intervals in minutes for images and logs. Both intervals default to 30 minutes, with a minimum of 1 minute. Saving a cleanup policy triggers its cleanup once, then follows that category's interval without restarting. CF-hosted gallery records follow image retention and scheduling; cleanup removes their records, tags, and thumbnail caches while preserving the hosted originals. Previews count CF records separately without extra image-host requests.
 
+## Changes in v3.3.31
+
+- Fix image-quota recovery-time parsing when upstream messages include a Beijing-local “today / tomorrow / day after tomorrow” time. Importing the missing timezone constant prevents a `NameError` and the resulting HTTP 500.
+
+## Changes in v3.3.30
+
+- The Accounts page adds a “Chat / files” status column with file-upload cooldown and expected recovery time. File-upload cooldown skips the account only for conversations with attachments; ordinary chat and image generation remain available. Attachment upload throttling switches accounts up to the configured maximum attempt count.
+- When upstream explicitly reports exhausted image quota and a recovery time, the account image quota is set to zero and marked limited; the existing quota recheck flow confirms recovery after the deadline.
+- If file-upload throttling has no parseable recovery time, use a 15-hour first fallback and 9-hour subsequent fallback. A parseable upstream recovery time takes precedence.
+
+## Changes in v3.3.29
+
+- Settings → Basic configuration adds a global user-key image-policy cooldown switch, enabled by default. The violation threshold and cooldown duration remain centrally configured instead of being toggled per key.
+- When disabled, violation counting and image-call blocking stop for all keys, and the violation column is hidden. When enabled, the column shows “Not violating” or “Violating”; administrators can clear a single key's violation from its status switch or clear selected keys in bulk.
+
 ## Changes in v3.3.28
 
 - Settings → Basic configuration supports a user-key image-policy threshold and cooldown duration, defaulting to 3 confirmed violations and 10 minutes. The per-key switch defaults to off; individual and bulk controls can enable, disable, or clear it.
@@ -123,11 +138,6 @@ Settings → Basic configuration provides separate retention periods in hours an
 - Policy state shares atomic quota settlement writes. Duplicate settlement cannot double-count, and old in-flight requests cannot retrigger a cleared cooldown. Management actions reuse existing response data without extra polling or unlock workers.
 - Upstream image rate limits retain recovery times and trusted tool wait estimates in existing account state. Checks skip active cooldown windows and use the existing preflight after expiry, preserving temporarily limited accounts.
 - Image streams close iterators and connections, bound response sending and execution, and preserve generated images and actual usage. Monitoring distinguishes response delivery, connection cleanup, and remaining image workers to help locate long-running requests.
-
-## Changes in v3.3.29
-
-- Settings → Basic configuration adds a global user-key image-policy cooldown switch, enabled by default. The violation threshold and cooldown duration remain centrally configured instead of being toggled per key.
-- When disabled, violation counting and image-call blocking stop for all keys, and the violation column is hidden. When enabled, the column shows “Not violating” or “Violating”; administrators can clear a single key's violation from its status switch or clear selected keys in bulk.
 
 ### v3.3.27 current concurrency display
 
