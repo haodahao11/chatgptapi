@@ -42,7 +42,18 @@
     </FormSection>
 
     <FormSection title="用户 Key 违规冷却">
-      <p class="text-xs text-muted-foreground">只限制图片调用。需在用户密钥页面为对应 Key 开启，默认关闭；普通故障不计数，成功生成图片后清零。修改规则后保存生效，已触发的恢复时间保持不变。</p>
+      <div class="settings-check-grid settings-check-grid--single mb-3">
+        <div class="settings-check-item">
+          <div class="settings-check-control">
+            <Checkbox
+              v-model="settings.image_policy_cooldown_enabled"
+              :disabled="fieldReadOnly('image_policy_cooldown_enabled')"
+            >启用用户 Key 违规冷却</Checkbox>
+            <HelpTip text="默认开启，统一对所有用户 Key 生效。关闭后停止违规计数和图片调用拦截，用户 Key 页面会隐藏违规冷却列；再次开启后保留尚未到期的冷却状态。" />
+          </div>
+        </div>
+      </div>
+      <p class="text-xs text-muted-foreground">只限制图片调用；普通故障不计数，成功生成图片后清零。修改规则后保存生效，已触发的恢复时间保持不变。</p>
       <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
         <FormField label="连续违规触发次数">
           <SettingsNumberInput :field="imagePolicyThresholdField" />

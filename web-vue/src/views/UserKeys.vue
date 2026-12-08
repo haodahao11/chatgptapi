@@ -15,6 +15,7 @@
         :page-count="pageCount"
         :total-chat-remaining="userKeyTotalChatRemaining"
         :total-image-remaining="userKeyTotalImageRemaining"
+        :image-policy-cooldown-enabled="imagePolicyCooldownEnabled"
         :user-keys-loading="userKeysLoading"
         :user-keys-error="userKeysError"
         :user-key-busy="userKeyBusy"
@@ -39,10 +40,7 @@
         @batch-disable="setUserKeysEnabled(false)"
         @batch-edit="openUserKeyBatchEditModal"
         @batch-delete="deleteSelectedUserKeys"
-        @cooldown-toggle="item => updateImageCooldown(item, { image_cooldown_enabled: !item.image_cooldown_enabled })"
         @cooldown-clear="item => updateImageCooldown(item, { clear_image_cooldown: true })"
-        @batch-cooldown-enable="updateImageCooldown(null, { image_cooldown_enabled: true })"
-        @batch-cooldown-disable="updateImageCooldown(null, { image_cooldown_enabled: false })"
         @batch-cooldown-clear="updateImageCooldown(null, { clear_image_cooldown: true })"
       />
     </PagePanel>
@@ -74,6 +72,7 @@ const {
   userKeys, userKeyKeyword, selectedIds: userKeySelectedIds, selectAll: userKeySelectAll,
   selectedCount, createdDate, statusFilter, currentPage, pageSize, total, pageCount, setPage,
   totalChatRemaining: userKeyTotalChatRemaining, totalImageRemaining: userKeyTotalImageRemaining,
+  imagePolicyCooldownEnabled,
   userKeysLoading, userKeysError, userKeyBusy, userKeyModal, editingUserKey, newUserKeys, userKeyForm,
   copyUserKey, copyAllNewUserKeys, openUserKeyCreateModal, openUserKeyEditModal,
   openBatchEditModal: openUserKeyBatchEditModal, closeUserKeyModal, loadUserKeys,

@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v3.3.28-111827" alt="Version v3.3.28" />
+  <img src="https://img.shields.io/badge/version-v3.3.29-111827" alt="Version v3.3.29" />
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13" />
   <img src="https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white" alt="Vue 3" />
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 18" />
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.28">v3.3.28 Release</a>
+  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.29">v3.3.29 Release</a>
   · <a href="./CHANGELOG.md">更新说明</a>
   · <a href="./docs/README.md">维护文档</a>
 </p>
@@ -47,13 +47,13 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 安装时可选择 SQLite、本地 PostgreSQL 18 容器或已有 PostgreSQL URL。SQLite 无需额外配置；本地 PostgreSQL 由 Compose 自动启动并持久化。
 
-固定安装 `v3.3.28`：
+固定安装 `v3.3.29`：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.28/deploy/install.sh | sudo bash -s -- --branch v3.3.28
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.29/deploy/install.sh | sudo bash -s -- --branch v3.3.29
 ```
 
-已有 Compose 部署需要固定本版镜像时，在 `.env` 中设置 `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.28`，再执行 `docker compose pull app` 和 `docker compose up -d app`。请先确认该版本镜像已构建并推送完成；私有仓库或私有镜像需要具备相应读取权限。
+已有 Compose 部署需要固定本版镜像时，在 `.env` 中设置 `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.29`，再执行 `docker compose pull app` 和 `docker compose up -d app`。请先确认该版本镜像已构建并推送完成；私有仓库或私有镜像需要具备相应读取权限。
 
 ### Docker Compose
 
@@ -125,6 +125,11 @@ GIF 请求下载到非 GIF 内容时返回独立错误码 `image_output_format_m
 - 冷却计数与额度原子结算共用持久化写入，重复结算不重复累计，管理员解除后旧在途请求不会再次触发限制；复用管理接口返回状态，不新增前端轮询或后台解封任务。
 - 图片上游限流识别恢复时间和可信工具的等待提示，复用账号恢复字段；冷却窗口内跳过无效核验，到期通过现有预检确认恢复，避免误删暂时限流账号。
 - 图片流式调用补齐迭代器与连接收尾、响应发送超时和图片执行期限，保留已产出图片及实际用量；实时监控区分发送响应、连接清理和剩余任务收尾阶段，便于定位长时间占用。
+
+## v3.3.29 更新
+
+- “系统设置 → 基础配置 → 用户 Key 违规冷却”增加总开关，默认开启；连续违规触发次数和冷却时长继续由系统统一配置，不再由每个 Key 单独启停。
+- 总开关关闭时，所有 Key 停止违规累计和图片调用拦截，Key 页面隐藏违规状态列；开启时状态显示为“未违规”或“违规中”，管理员可通过状态开关单独解除，也可批量解除。
 
 ### v3.3.27 当前并发展示
 

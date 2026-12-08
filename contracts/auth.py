@@ -101,7 +101,7 @@ class UserKeyConcurrencyView(_StrictModel):
 
 
 class UserKeyImageCooldownView(_StrictModel):
-    status: Literal["off", "monitoring", "cooling"]
+    status: Literal["normal", "violating"]
     label: str
     tone: Literal["muted", "warning", "danger"]
     violations: int = 0
@@ -120,7 +120,6 @@ class UserKeyView(_StrictModel):
     enabled: bool
     allow_chat: bool = True
     allow_image: bool = True
-    image_cooldown_enabled: bool = False
     image_cooldown: UserKeyImageCooldownView | None = None
     chat_limit: int = 0
     image_limit: int = 0
@@ -156,6 +155,7 @@ class UserKeyPageView(UserKeyListView):
     page_size: int
     total_chat_remaining: int
     total_image_remaining: int
+    image_policy_cooldown_enabled: bool = True
 
 
 class UserKeyFilter(_StrictModel):

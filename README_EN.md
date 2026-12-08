@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v3.3.28-111827" alt="Version v3.3.28" />
+  <img src="https://img.shields.io/badge/version-v3.3.29-111827" alt="Version v3.3.29" />
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13" />
   <img src="https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white" alt="Vue 3" />
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 18" />
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.28">v3.3.28 Release</a>
+  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.29">v3.3.29 Release</a>
   · <a href="./CHANGELOG.md">Changelog</a>
   · <a href="./docs/README.md">Documentation</a>
 </p>
@@ -43,13 +43,13 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 The installer lets you choose SQLite, a local PostgreSQL 18 container, or an existing PostgreSQL URL. SQLite requires no additional service. Local PostgreSQL is started and persisted automatically through Compose.
 
-To install the fixed `v3.3.28` release:
+To install the fixed `v3.3.29` release:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.28/deploy/install.sh | sudo bash -s -- --branch v3.3.28
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.29/deploy/install.sh | sudo bash -s -- --branch v3.3.29
 ```
 
-To pin an existing Compose deployment, set `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.28` in `.env`, then run `docker compose pull app` followed by `docker compose up -d app`. Wait until this image has finished building and publishing. Private source repositories and images require appropriate read permissions.
+To pin an existing Compose deployment, set `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.29` in `.env`, then run `docker compose pull app` followed by `docker compose up -d app`. Wait until this image has finished building and publishing. Private source repositories and images require appropriate read permissions.
 
 ### Docker Compose
 
@@ -123,6 +123,11 @@ Settings → Basic configuration provides separate retention periods in hours an
 - Policy state shares atomic quota settlement writes. Duplicate settlement cannot double-count, and old in-flight requests cannot retrigger a cleared cooldown. Management actions reuse existing response data without extra polling or unlock workers.
 - Upstream image rate limits retain recovery times and trusted tool wait estimates in existing account state. Checks skip active cooldown windows and use the existing preflight after expiry, preserving temporarily limited accounts.
 - Image streams close iterators and connections, bound response sending and execution, and preserve generated images and actual usage. Monitoring distinguishes response delivery, connection cleanup, and remaining image workers to help locate long-running requests.
+
+## Changes in v3.3.29
+
+- Settings → Basic configuration adds a global user-key image-policy cooldown switch, enabled by default. The violation threshold and cooldown duration remain centrally configured instead of being toggled per key.
+- When disabled, violation counting and image-call blocking stop for all keys, and the violation column is hidden. When enabled, the column shows “Not violating” or “Violating”; administrators can clear a single key's violation from its status switch or clear selected keys in bulk.
 
 ### v3.3.27 current concurrency display
 

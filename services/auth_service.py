@@ -148,14 +148,14 @@ class AuthService:
     @classmethod
     def _image_cooldown_view(cls, item: dict[str, object]) -> dict[str, object]:
         state = cls._image_cooldown_fields(item)["image_cooldown_state"]
-        enabled = bool(item.get("image_cooldown_enabled"))
+        enabled = config.image_policy_cooldown_enabled
         until = state["blocked_until"]
         cooling = enabled and until > datetime.now(timezone.utc).timestamp()
         expired = bool(until) and not cooling
         return {
-            "status": "off" if not enabled else "cooling" if cooling else "monitoring",
-            "label": "未开启" if not enabled else "冷却中" if cooling else "监测中",
-            "tone": "muted" if not enabled else "danger" if cooling else "warning",
+            "status": "violating" if cooling else "normal",
+            "label": "违规中" if cooling else "未违规",
+            "tone": "danger" if cooling else "muted",
             "violations": state["violations"] if enabled and not expired else 0,
             "blocked_until": datetime.fromtimestamp(until, timezone.utc).isoformat() if cooling else None,
             "last_failure_code": state["last_failure_code"],
@@ -166,7 +166,7 @@ class AuthService:
         }
 
     def _check_image_cooldown_locked(self, item: dict[str, object], kind: str) -> None:
-        if kind != "image" or not item.get("image_cooldown_enabled"):
+        if kind != "image" or not config.image_policy_cooldown_enabled:
             return
         state = self._image_cooldown_fields(item)["image_cooldown_state"]
         until = state["blocked_until"]
@@ -183,8 +183,9 @@ class AuthService:
         self, item: dict[str, object], reservation: dict[str, object], actual: int, request_id: str,
     ) -> None:
         # 与额度结算共享 CAS；预占被移除后无法重复累计，无需额外查询或定时解封。
-        if (reservation.get("kind") != "image" or not item.get("image_cooldown_enabled")
-                or reservation.get("image_policy_epoch") != item.get("image_policy_epoch")):
+        reservation_epoch = reservation.get("image_policy_epoch")
+        if (reservation.get("kind") != "image" or not config.image_policy_cooldown_enabled
+                or not reservation_epoch or reservation_epoch != item.get("image_policy_epoch")):
             return
         state = self._image_cooldown_fields(item)["image_cooldown_state"]
         now = int(datetime.now(timezone.utc).timestamp())
@@ -430,7 +431,6 @@ class AuthService:
             "enabled": bool(item.get("enabled", True)),
             "allow_chat": bool(item.get("allow_chat", True)),
             "allow_image": bool(item.get("allow_image", True)),
-            "image_cooldown_enabled": bool(item.get("image_cooldown_enabled", False)),
             "image_cooldown": AuthService._image_cooldown_view(item),
             "chat_limit": chat_limit,
             "image_limit": image_limit,
@@ -549,6 +549,7 @@ class AuthService:
             "items": public_items,
             "total": total, "page": page, "page_size": page_size,
             "total_chat_remaining": chat_remaining, "total_image_remaining": image_remaining,
+            "image_policy_cooldown_enabled": config.image_policy_cooldown_enabled,
         }
 
     def _has_key_hash_locked(self, key_hash: str, *, exclude_id: str = "") -> bool:
@@ -832,12 +833,6 @@ class AuthService:
 
     def _apply_updates_locked(self, item: dict[str, object], updates: dict[str, object], *, exclude_id: str = "") -> dict[str, object]:
         next_item = dict(item)
-        if updates.get("image_cooldown_enabled") is not None:
-            enabled = bool(updates["image_cooldown_enabled"])
-            if enabled != bool(item.get("image_cooldown_enabled", False)):
-                next_item["image_cooldown_state"] = {}
-                next_item["image_policy_epoch"] = uuid.uuid4().hex
-            next_item["image_cooldown_enabled"] = enabled
         if updates.get("clear_image_cooldown"):
             next_item["image_cooldown_state"] = {}
             next_item["image_policy_epoch"] = uuid.uuid4().hex
@@ -1229,7 +1224,7 @@ class AuthService:
                 next_item["_quota_resolutions"] = resolutions
                 reservations[token] = {
                     "kind": kind, "units": amount, "created_at": _now_iso(), **metadata,
-                    **({"image_policy_epoch": item.get("image_policy_epoch")} if item.get("image_cooldown_enabled") else {}),
+                    **({"image_policy_epoch": item.get("image_policy_epoch")} if config.image_policy_cooldown_enabled else {}),
                 }
                 next_item["_quota_reservations"] = reservations
                 try:

@@ -69,6 +69,7 @@ _MANAGED_TOP_LEVEL_FIELDS = (
     "image_resolution_4k_enabled",
     "image_upscale_engine",
     "image_max_account_attempts",
+    "image_policy_cooldown_enabled",
     "image_policy_violation_threshold",
     "image_policy_cooldown_minutes",
     "image_remove_conversation_after_result",
@@ -267,6 +268,7 @@ _FIELD_SPECS: dict[str, dict[str, Any]] = {
     "image_resolution_4k_enabled": _field_metadata(False),
     "image_upscale_engine": _field_metadata("sharp_lanczos3", options=("sharp_lanczos3", "pillow_lanczos")),
     "image_max_account_attempts": _numeric_field_metadata("image_max_account_attempts"),
+    "image_policy_cooldown_enabled": _field_metadata(True),
     "image_policy_violation_threshold": _numeric_field_metadata("image_policy_violation_threshold"),
     "image_policy_cooldown_minutes": _numeric_field_metadata("image_policy_cooldown_minutes"),
     "image_remove_conversation_after_result": _field_metadata(False),
@@ -574,6 +576,7 @@ class SettingsManagementService:
                 "image_max_account_attempts",
                 effective.get("image_max_account_attempts"),
             ),
+            image_policy_cooldown_enabled=_bool(effective.get("image_policy_cooldown_enabled"), True),
             image_policy_violation_threshold=normalize_integer_setting(
                 "image_policy_violation_threshold", effective.get("image_policy_violation_threshold"),
             ),

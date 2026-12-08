@@ -74,9 +74,7 @@
         <Button size="xs" variant="outline" :disabled="userKeysLoading || Boolean(userKeyBusy) || !selectedCount" @click="$emit('batch-disable')">批量禁用</Button>
         <Button size="xs" variant="outline" :disabled="userKeysLoading || Boolean(userKeyBusy) || !selectedCount" @click="$emit('batch-edit')">批量修改</Button>
         <Button size="xs" variant="outline" root-class="text-rose-600" :disabled="userKeysLoading || Boolean(userKeyBusy) || !selectedCount" @click="$emit('batch-delete')">批量删除</Button>
-        <Button size="xs" variant="outline" :disabled="userKeysLoading || Boolean(userKeyBusy) || !selectedCount" @click="$emit('batch-cooldown-enable')">开启违规冷却</Button>
-        <Button size="xs" variant="outline" :disabled="userKeysLoading || Boolean(userKeyBusy) || !selectedCount" @click="$emit('batch-cooldown-disable')">关闭违规冷却</Button>
-        <Button size="xs" variant="outline" :disabled="userKeysLoading || Boolean(userKeyBusy) || !selectedCount" @click="$emit('batch-cooldown-clear')">批量解除冷却</Button>
+        <Button v-if="imagePolicyCooldownEnabled" size="xs" variant="outline" :disabled="userKeysLoading || Boolean(userKeyBusy) || !selectedCount" @click="$emit('batch-cooldown-clear')">批量解除违规</Button>
       </div>
     </div>
 
@@ -97,7 +95,7 @@
         <thead class="bg-muted/40 text-xs text-muted-foreground"><tr>
           <th class="w-10 px-3 py-3"></th><th class="px-3 py-3">用户名</th><th class="px-3 py-3">Key</th>
           <th class="px-3 py-3">创建时间</th><th class="px-3 py-3">首次使用时间</th><th class="px-3 py-3">额度（对话 / 画图）</th>
-          <th class="whitespace-nowrap px-3 py-3">并发（占用 / 上限）</th><th class="px-3 py-3">违规冷却</th><th class="px-3 py-3">状态</th><th class="px-3 py-3">操作</th>
+          <th class="whitespace-nowrap px-3 py-3">并发（占用 / 上限）</th><th v-if="imagePolicyCooldownEnabled" class="px-3 py-3">违规冷却</th><th class="px-3 py-3">状态</th><th class="px-3 py-3">操作</th>
         </tr></thead>
         <tbody class="divide-y divide-border">
       <tr v-for="item in userKeys" :key="item.id" :class="{ 'opacity-60': isExhausted(item) }">
@@ -111,19 +109,19 @@
           <StateBadge v-if="item.concurrency" :tone="item.concurrency.tone" size="xs" shape="rounded">{{ item.concurrency.label }}</StateBadge>
           <span v-else>未采集</span>
         </td>
-            <td class="min-w-48 px-3 py-3">
+            <td v-if="imagePolicyCooldownEnabled" class="min-w-48 px-3 py-3">
               <div class="flex items-center gap-2">
                 <button
-                  type="button" role="switch" :aria-checked="item.image_cooldown_enabled"
+                  type="button" role="switch" :aria-checked="item.image_cooldown?.status === 'violating'"
                   :aria-label="'违规冷却：' + (item.name || item.id)"
-                  :disabled="Boolean(userKeyBusy) || userKeysLoading"
+                  :disabled="Boolean(userKeyBusy) || userKeysLoading || item.image_cooldown?.status !== 'violating'"
                   class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50"
-                  :class="item.image_cooldown_enabled ? 'bg-primary' : 'bg-muted-foreground/40'"
-                  @click="$emit('cooldown-toggle', item)"
-                ><span class="h-4 w-4 rounded-full bg-white shadow transition-transform" :class="item.image_cooldown_enabled ? 'translate-x-[18px]' : 'translate-x-0.5'" /></button>
-                <StateBadge :tone="item.image_cooldown?.tone || 'muted'" size="xs" shape="rounded">{{ item.image_cooldown?.label || '未开启' }}</StateBadge>
+                  :class="item.image_cooldown?.status === 'violating' ? 'bg-rose-600' : 'bg-muted-foreground/40'"
+                  @click="$emit('cooldown-clear', item)"
+                ><span class="h-4 w-4 rounded-full bg-white shadow transition-transform" :class="item.image_cooldown?.status === 'violating' ? 'translate-x-[18px]' : 'translate-x-0.5'" /></button>
+                <StateBadge :tone="item.image_cooldown?.tone || 'muted'" size="xs" shape="rounded">{{ item.image_cooldown?.label || '未违规' }}</StateBadge>
               </div>
-              <div v-if="item.image_cooldown_enabled && item.image_cooldown" class="mt-1 text-xs text-muted-foreground">
+              <div v-if="item.image_cooldown?.status === 'violating'" class="mt-1 text-xs text-muted-foreground">
                 <div>连续违规 {{ item.image_cooldown.violations }} 次</div>
                 <div v-if="item.image_cooldown.blocked_until">恢复：{{ formatDateTime(item.image_cooldown.blocked_until) }}</div>
                 <details v-if="item.image_cooldown.last_failure_code" class="mt-1 max-w-72">
@@ -132,7 +130,6 @@
                   <p v-if="item.image_cooldown.triggered_at">触发：{{ formatDateTime(item.image_cooldown.triggered_at) }}</p>
                   <p class="break-all">请求：{{ item.image_cooldown.last_request_id }}</p>
                 </details>
-                <Button v-if="item.image_cooldown.can_clear" size="xs" variant="outline" class="mt-1" :disabled="Boolean(userKeyBusy)" @click="$emit('cooldown-clear', item)">解除冷却 / 清零</Button>
               </div>
             </td>
             <td class="px-3 py-3"><StateBadge :tone="stateTone(item)" size="xs" shape="rounded">{{ stateLabel(item) }}</StateBadge></td>
@@ -195,10 +192,7 @@ const emit = defineEmits<{
   'batch-disable': []
   'batch-edit': []
   'batch-delete': []
-  'cooldown-toggle': [item: UserKey]
   'cooldown-clear': [item: UserKey]
-  'batch-cooldown-enable': []
-  'batch-cooldown-disable': []
   'batch-cooldown-clear': []
 }>()
 
@@ -216,6 +210,7 @@ defineProps<{
   pageCount: number
   totalChatRemaining: number
   totalImageRemaining: number
+  imagePolicyCooldownEnabled: boolean
   userKeysLoading: boolean
   userKeysError: string
   userKeyBusy: string

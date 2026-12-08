@@ -14,7 +14,6 @@ export type UserKeyForm = {
   count: number
   allow_chat: boolean
   allow_image: boolean
-  image_cooldown_enabled: boolean
   chat_limit: number
   image_limit: number
   concurrency_limit: number
@@ -32,7 +31,6 @@ function createUserKeyForm(): UserKeyForm {
     count: 1,
     allow_chat: true,
     allow_image: true,
-    image_cooldown_enabled: false,
     chat_limit: 0,
     image_limit: 0,
     concurrency_limit: 0,
@@ -52,6 +50,7 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
   const total = ref(0)
   const totalChatRemaining = ref(0)
   const totalImageRemaining = ref(0)
+  const imagePolicyCooldownEnabled = ref(true)
   const loadedFilter = ref<UserKeyFilter | null>(null)
   const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
   const selectedCount = computed(() => allMatchingSelected.value
@@ -145,7 +144,6 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
       count: 1,
       allow_chat: item.allow_chat,
       allow_image: item.allow_image,
-      image_cooldown_enabled: item.image_cooldown_enabled,
       chat_limit: item.chat_limit,
       image_limit: item.image_limit,
       concurrency_limit: item.concurrency_limit,
@@ -204,6 +202,7 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
           currentPage.value = response.page
           totalChatRemaining.value = response.total_chat_remaining
           totalImageRemaining.value = response.total_image_remaining
+          imagePolicyCooldownEnabled.value = response.image_policy_cooldown_enabled
         },
         onError: (message) => {
           toast.error(message)
@@ -233,7 +232,6 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
     return {
       allow_chat: form.allow_chat,
       allow_image: form.allow_image,
-      image_cooldown_enabled: form.image_cooldown_enabled,
       chat_limit: form.chat_limit,
       image_limit: form.image_limit,
       concurrency_limit: form.concurrency_limit,
@@ -248,7 +246,6 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
         count: userKeyForm.value.count,
         allow_chat: userKeyForm.value.allow_chat,
         allow_image: userKeyForm.value.allow_image,
-        image_cooldown_enabled: userKeyForm.value.image_cooldown_enabled,
         chat_limit: userKeyForm.value.chat_limit,
         image_limit: userKeyForm.value.image_limit,
         concurrency_limit: userKeyForm.value.concurrency_limit,
@@ -355,7 +352,7 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
         return next ? { ...value, ...next, key_value: value.key_value, concurrency: value.concurrency } : value
       })
       if (!item) resetSelection()
-      toast.success(updates.clear_image_cooldown ? '已解除冷却并清零违规次数' : '违规冷却开关已更新')
+      toast.success(updates.clear_image_cooldown ? '已解除违规并清零计数' : '用户密钥已更新')
     } catch (error) {
       toast.error(errorMessage(error, '更新违规冷却失败'))
     } finally {
@@ -502,6 +499,7 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
     selectedKeys,
     totalChatRemaining,
     totalImageRemaining,
+    imagePolicyCooldownEnabled,
     userKeysLoaded,
     userKeysLoading,
     userKeysError,

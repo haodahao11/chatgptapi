@@ -41,10 +41,6 @@
       <FormField label="并发限制（0 表示不限，所有接口合计）">
         <Input v-model.number="form.concurrency_limit" block type="number" min="0" max="100" />
       </FormField>
-      <FormField label="违规冷却（仅限制图片调用）">
-        <Checkbox :model-value="form.image_cooldown_enabled" @update:model-value="value => form.image_cooldown_enabled = Boolean(value)">开启连续违规冷却</Checkbox>
-        <p class="mt-1 text-xs text-muted-foreground">默认关闭。次数和时长使用系统设置；关闭时解除冷却并清零。</p>
-      </FormField>
     </ModalBody>
     <ModalFooter :bordered="false">
       <Button size="sm" variant="outline" :disabled="busy === 'create'" @click="$emit('close')">取消</Button>
@@ -95,10 +91,6 @@
       </FormField>
       <FormField label="并发限制（0 表示不限，所有接口合计）">
         <Input v-model.number="form.concurrency_limit" block type="number" min="0" max="100" />
-      </FormField>
-      <FormField label="违规冷却（仅限制图片调用）">
-        <Checkbox :model-value="form.image_cooldown_enabled" @update:model-value="value => form.image_cooldown_enabled = Boolean(value)">开启连续违规冷却</Checkbox>
-        <p class="mt-1 text-xs text-muted-foreground">关闭时解除冷却并清零；次数和时长使用系统设置。</p>
       </FormField>
     </ModalBody>
     <ModalFooter :bordered="false">
