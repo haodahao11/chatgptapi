@@ -1995,12 +1995,26 @@ def stream_text_deltas(backend: OpenAIBackendAPI, request: ConversationRequest) 
     attempted_tokens: set[str] = set()
     acquired_tokens: set[str] = set()
     token = getattr(backend, "access_token", "")
+    requires_file_upload = _request_has_local_file_upload(request.messages)
+    max_account_attempts = max(1, int(config.image_max_account_attempts or 1))
     if token:
         acquired_tokens.add(token)
     emitted = False
     final_text = ""
     auth_failures = 0
     try:
+        if token and requires_file_upload and not account_service.is_file_upload_available(
+            account_service.get_account(token) or {},
+        ):
+            account_service.release_text_account(token)
+            acquired_tokens.discard(token)
+            attempted_tokens.add(token)
+            token = account_service.get_text_access_token(
+                attempted_tokens, require_file_upload=True,
+            )
+            if not token:
+                raise RuntimeError("没有文件上传可用的账号")
+            acquired_tokens.add(token)
         while True:
             if token and token in attempted_tokens:
                 raise RuntimeError("no available text account")
@@ -2040,6 +2054,27 @@ def stream_text_deltas(backend: OpenAIBackendAPI, request: ConversationRequest) 
                 account_service.mark_text_used(token)
                 return
             except Exception as exc:
+                failure = classify_image_exception(exc)
+                if (
+                    requires_file_upload
+                    and failure.code == "file_upload_throttled"
+                    and not emitted
+                ):
+                    account_service.record_file_upload_throttled(
+                        token,
+                        limited_at=failure.limited_at,
+                        restore_at=failure.restore_at,
+                    )
+                    account_service.release_text_account(token)
+                    acquired_tokens.discard(token)
+                    if len(attempted_tokens) < max_account_attempts:
+                        next_token = account_service.get_text_access_token(
+                            attempted_tokens, require_file_upload=True,
+                        )
+                        if next_token:
+                            token = next_token
+                            acquired_tokens.add(token)
+                            continue
                 auth_failure = bool(token and _is_account_auth_failure(exc))
                 if auth_failure:
                     try:
@@ -2103,6 +2138,27 @@ def _is_account_auth_failure(exc: Exception) -> bool:
         return False
     setattr(exc, "failure", failure)
     return True
+
+
+def _request_has_local_file_upload(messages: list[dict[str, Any]] | None) -> bool:
+    for message in messages or []:
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            kind = str(part.get("type") or "").strip().lower()
+            inner = part.get("file") if isinstance(part.get("file"), dict) else {}
+            file_id = str(inner.get("file_id") or inner.get("id") or part.get("id") or part.get("file_id") or "")
+            if kind == "attachment" and file_id.startswith("att_"):
+                return True
+            if kind in {"file", "input_file", "document"} and (
+                file_id.startswith("att_")
+                or any(key in part or key in inner for key in ("file_data", "data", "base64"))
+            ):
+                return True
+    return False
 
 
 def _get_detailed_failure_from_tasks(

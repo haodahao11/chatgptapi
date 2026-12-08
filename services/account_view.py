@@ -322,6 +322,14 @@ def account_row(
     proxy, proxy_mode, proxy_group_id, proxy_label = _proxy(account)
     quota_unknown = bool(account.get("image_quota_unknown"))
     quota_remaining = max(0, int(account.get("quota") or 0))
+    file_upload_restore_at = _timestamp_seconds(account.get("file_upload_restore_at"))
+    file_upload_limited = bool(
+        account.get("file_upload_limited_at")
+        and (
+            file_upload_restore_at is None
+            or file_upload_restore_at > int(datetime.now(timezone.utc).timestamp())
+        )
+    )
     concurrency = effective_account_concurrency(account)
     if unlimited_quota:
         quota_state = "unlimited"
@@ -369,6 +377,8 @@ def account_row(
         "quota_state": quota_state,
         "quota_label": quota_label,
         "quota_reset_at": _timestamp_seconds(account.get("restore_at")),
+        "file_upload_limited": file_upload_limited,
+        "file_upload_restore_at": file_upload_restore_at,
         "concurrency": concurrency,
         "group_id": _text(account.get("group_id")),
         "group_name": group_name,

@@ -127,7 +127,7 @@
         loading-title="正在加载账号"
         loading-description="读取账号列表、分组和分页状态。"
         :show-empty="!loading && visibleAccounts.length === 0"
-        :empty-colspan="12"
+        :empty-colspan="13"
         :scroll-class="isWorkspaceLayout ? 'max-h-[min(36rem,60dvh)] lg:max-h-none' : ''"
         table-class="min-w-[1120px] w-full"
         head-class="tracking-[0.16em]"
@@ -151,6 +151,7 @@
               <th class="py-2.5 pr-5">账户信息</th>
               <th class="py-2.5 pr-5">创建时间</th>
               <th class="py-2.5 pr-5">图片额度</th>
+              <th class="py-2.5 pr-5">对话/文件</th>
               <th class="py-2.5 pr-5">恢复时间</th>
               <th class="py-2.5 pr-5">成功 / 失败</th>
               <th class="py-2.5 pr-3 text-right">操作</th>

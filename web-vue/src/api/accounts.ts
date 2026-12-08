@@ -77,6 +77,8 @@ export interface Account {
   quota_state: AccountQuotaState
   quota_label: string
   quota_reset_at?: number | null
+  file_upload_limited: boolean
+  file_upload_restore_at?: number | null
   concurrency: number
   group_id: string
   group_name: string

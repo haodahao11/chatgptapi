@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v3.3.29-111827" alt="Version v3.3.29" />
+  <img src="https://img.shields.io/badge/version-v3.3.30-111827" alt="Version v3.3.30" />
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13" />
   <img src="https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white" alt="Vue 3" />
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 18" />
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.29">v3.3.29 Release</a>
+  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.30">v3.3.30 Release</a>
   · <a href="./CHANGELOG.md">更新说明</a>
   · <a href="./docs/README.md">维护文档</a>
 </p>
@@ -47,13 +47,13 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 安装时可选择 SQLite、本地 PostgreSQL 18 容器或已有 PostgreSQL URL。SQLite 无需额外配置；本地 PostgreSQL 由 Compose 自动启动并持久化。
 
-固定安装 `v3.3.29`：
+固定安装 `v3.3.30`：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.29/deploy/install.sh | sudo bash -s -- --branch v3.3.29
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.30/deploy/install.sh | sudo bash -s -- --branch v3.3.30
 ```
 
-已有 Compose 部署需要固定本版镜像时，在 `.env` 中设置 `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.29`，再执行 `docker compose pull app` 和 `docker compose up -d app`。请先确认该版本镜像已构建并推送完成；私有仓库或私有镜像需要具备相应读取权限。
+已有 Compose 部署需要固定本版镜像时，在 `.env` 中设置 `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.30`，再执行 `docker compose pull app` 和 `docker compose up -d app`。请先确认该版本镜像已构建并推送完成；私有仓库或私有镜像需要具备相应读取权限。
 
 ### Docker Compose
 
@@ -125,6 +125,12 @@ GIF 请求下载到非 GIF 内容时返回独立错误码 `image_output_format_m
 - 冷却计数与额度原子结算共用持久化写入，重复结算不重复累计，管理员解除后旧在途请求不会再次触发限制；复用管理接口返回状态，不新增前端轮询或后台解封任务。
 - 图片上游限流识别恢复时间和可信工具的等待提示，复用账号恢复字段；冷却窗口内跳过无效核验，到期通过现有预检确认恢复，避免误删暂时限流账号。
 - 图片流式调用补齐迭代器与连接收尾、响应发送超时和图片执行期限，保留已产出图片及实际用量；实时监控区分发送响应、连接清理和剩余任务收尾阶段，便于定位长时间占用。
+
+## v3.3.30 更新
+
+- 账号管理增加“对话/文件”状态列，显示文件上传是否受限及预计恢复时间。文件上传冷却只影响带附件的对话，普通对话和图片生成仍可使用该账号；附件上传限流后按最大尝试账号数切换。
+- 上游明确提示图片额度不足及恢复时间时，账号图片额度立即记为 0 并进入限流状态；到期后通过现有额度复核流程确认恢复。
+- 文件上传限流未提供恢复时间时，首次采用 15 小时兜底，后续采用 9 小时兜底；上游给出可解析恢复时间时优先采用上游时间。
 
 ## v3.3.29 更新
 

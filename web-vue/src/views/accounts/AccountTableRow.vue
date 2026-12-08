@@ -50,6 +50,12 @@
     <td class="py-3 pr-5 align-middle">
       <QuotaBadge :account="item" />
     </td>
+    <td class="py-3 pr-5 align-middle text-xs">
+      <span v-if="item.file_upload_limited" class="text-amber-600">
+        文件受限<span v-if="item.file_upload_restore_at"> · {{ new Date(item.file_upload_restore_at * 1000).toLocaleString() }} 恢复</span>
+      </span>
+      <span v-else class="text-emerald-600">文件可用</span>
+    </td>
     <td class="py-3 pr-5 align-middle text-xs text-muted-foreground">
       {{ accountRestoreText(item) }}
     </td>

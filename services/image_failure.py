@@ -6,7 +6,7 @@ import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from curl_cffi.requests import exceptions as curl_exceptions
@@ -622,6 +622,11 @@ _IMAGE_RATE_LIMIT_TEXT = re.compile(
     r"|(?:图片|图像)(?:生成)?(?:过于频繁|太快|触发.{0,6}速率限制)",
     re.IGNORECASE,
 )
+_IMAGE_QUOTA_EXHAUSTED_TEXT = re.compile(
+    r"(?=.*(?:图片|图像|image))(?=.*(?:额度不足|额度耗尽|没有额度|已无额度|"
+    r"insufficient\s+(?:image\s+)?quota|(?:image\s+)?quota\s+(?:is\s+)?exhausted))",
+    re.IGNORECASE | re.DOTALL,
+)
 _WAIT_DURATION = re.compile(
     r"(?P<amount>\d+(?:\.\d+)?|an?|one|two|three|four|five|six|seven|eight|nine|ten|half(?: an?)?)"
     r"\s*(?P<unit>seconds?|minutes?|hours?|days?)\b", re.IGNORECASE,
@@ -638,7 +643,7 @@ _DURATION_WORDS = {
 
 def _tool_wait_seconds(text: str) -> int | None:
     wait = re.search(
-        r"\b(?:wait(?:\s+for)?|try\s+again\s+in)\s+(?:(?:about|around|approximately)\s+)?",
+        r"\b(?:wait(?:\s+for)?|try\s+again\s+in|retry\s+in)\s+(?:(?:about|around|approximately)\s+)?",
         text, re.IGNORECASE,
     )
     if wait is not None:
@@ -655,7 +660,7 @@ def _tool_wait_seconds(text: str) -> int | None:
             remaining = re.sub(r"^[\s,]*(?:and\s+)?", "", remaining[match.end():])
         if math.isfinite(seconds) and seconds > 0:
             return math.ceil(seconds)
-    chinese = re.search(r"(?:等待|稍等|请在)\s*(?:大约|约)?\s*", text)
+    chinese = re.search(r"(?:等待|稍等|请(?:在)?|重试)\s*(?:大约|约)?\s*", text)
     if chinese is not None:
         remaining = text[chinese.end():chinese.end() + 160]
         seconds = 0.0
@@ -670,11 +675,48 @@ def _tool_wait_seconds(text: str) -> int | None:
     return None
 
 
+def _tool_restore_timestamp(text: str, observed: float) -> float | None:
+    match = re.search(
+        r"(?P<day>今天|明天|后天)\s*(?P<hour>\d{1,2})[:：](?P<minute>\d{2})"
+        r"(?:[:：](?P<second>\d{2}))?\s*后",
+        text,
+    )
+    if match is None:
+        return None
+    hour = int(match["hour"])
+    minute = int(match["minute"])
+    second = int(match["second"] or 0)
+    if hour > 23 or minute > 59 or second > 59:
+        return None
+    local_now = datetime.fromtimestamp(observed, BEIJING_TZ)
+    day_offset = {"今天": 0, "明天": 1, "后天": 2}[match["day"]]
+    target_day = local_now.date() + timedelta(days=day_offset)
+    reset_at = datetime(
+        target_day.year, target_day.month, target_day.day,
+        hour, minute, second, tzinfo=BEIJING_TZ,
+    )
+    return reset_at.timestamp() if reset_at.timestamp() > observed else None
+
+
+def classify_image_quota_message(
+    text: str, *, observed_at: Any = None,
+) -> ImageFailure | None:
+    """只将明确包含图片额度耗尽及可解析恢复时间的上游文本分类为额度限流。"""
+    if not _IMAGE_QUOTA_EXHAUSTED_TEXT.search(text):
+        return None
+    failure = _with_rate_limit_timing(
+        image_failure("image_quota_exhausted", raw_detail=text),
+        observed_at=observed_at,
+        tool_text=text,
+    )
+    return failure if failure.restore_at is not None else None
+
+
 def _with_rate_limit_timing(
     failure: ImageFailure, *, data: Any = None, observed_at: Any = None,
     retry_after: int | None = None, tool_text: str = "",
 ) -> ImageFailure:
-    if failure.code not in {"upstream_rate_limited", "image_quota_exhausted"} or not failure.verify_account:
+    if failure.code not in {"upstream_rate_limited", "image_quota_exhausted", "file_upload_throttled"} or not failure.verify_account:
         return failure
     observed = _rate_limit_timestamp(observed_at) or time.time()
     candidates = [_mapping(data)]
@@ -708,11 +750,17 @@ def _with_rate_limit_timing(
                 if reset_at is not None:
                     source = "upstream_retry_after"
                     break
+    if reset_at is None and failure.code == "file_upload_throttled" and data is not None:
+        tool_text = json.dumps(data, ensure_ascii=False, default=str)
     if reset_at is None and tool_text:
-        delay = _tool_wait_seconds(tool_text)
-        if delay is not None:
-            reset_at = _rate_limit_timestamp(observed + delay)
-            source = "tool_text_estimate" if reset_at is not None else ""
+        reset_at = _tool_restore_timestamp(tool_text, observed)
+        if reset_at is not None:
+            source = "tool_text_estimate"
+        else:
+            delay = _tool_wait_seconds(tool_text)
+            if delay is not None:
+                reset_at = _rate_limit_timestamp(observed + delay)
+                source = "tool_text_estimate" if reset_at is not None else ""
     return replace(
         failure, limited_at=observed, restore_at=reset_at, restore_source=source,
         retry_after=max(0, math.ceil(reset_at - observed)) if reset_at is not None else failure.retry_after,
@@ -1316,6 +1364,16 @@ def classify_message_facts(
         (*structured_codes, normalized_status),
         raw_detail=raw_detail,
     )
+    is_terminal_assistant = (
+        normalized_role == "assistant"
+        and (end_turn or is_terminal_message_status(normalized_status))
+    )
+    if (normalized_role == "tool" or is_terminal_assistant) and isinstance(raw_detail, str):
+        quota_failure = classify_image_quota_message(
+            raw_detail, observed_at=message_created_at,
+        )
+        if quota_failure is not None:
+            return quota_failure
     if structured_failure is not None:
         return _with_rate_limit_timing(
             structured_failure, data=rate_limit_data, observed_at=message_created_at,

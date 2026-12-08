@@ -140,6 +140,7 @@ class AccountService:
     _POOL_HEALTH_REFRESH_BATCH_SIZE = 10
     _IMAGE_FAILURE_REFRESH_DEDUP_SECONDS = 30
     _IMAGE_PREFLIGHT_CACHE_SECONDS = 30.0
+    _FILE_UPLOAD_UNKNOWN_COOLDOWN_SECONDS = (15 * 60 * 60, 9 * 60 * 60)
     _IMAGE_QUOTA_UPDATE_FIELDS = frozenset({
         "quota", "image_quota_unknown", "status", "restore_at", "access_token", "refresh_token",
     })
@@ -910,6 +911,14 @@ class AccountService:
         return bool(
             allow_image_pending
             and account.get("pending_auth_scope") == "image"
+        )
+
+    @classmethod
+    def _file_upload_cooldown_active(cls, account: dict) -> bool:
+        restore_at = cls._parse_time(account.get("file_upload_restore_at"))
+        return bool(
+            (restore_at is None and account.get("file_upload_limited_at"))
+            or (restore_at is not None and restore_at > datetime.now(timezone.utc))
         )
 
     @classmethod
@@ -2497,7 +2506,12 @@ class AccountService:
                 self.release_text_account(access_token)
             raise
 
-    def get_text_access_token(self, excluded_tokens: set[str] | None = None) -> str:
+    def get_text_access_token(
+        self,
+        excluded_tokens: set[str] | None = None,
+        *,
+        require_file_upload: bool = False,
+    ) -> str:
         self._refresh_accounts_snapshot_if_stale()
         attempted = set(excluded_tokens or set())
         while True:
@@ -2517,6 +2531,7 @@ class AccountService:
                         allow_limited=True,
                         allow_image_pending=True,
                     )
+                       and (not require_file_upload or not self._file_upload_cooldown_active(account))
                        and (token := account.get("access_token") or "")
                        and token not in resolved_attempted
                 ]
@@ -2556,6 +2571,52 @@ class AccountService:
             except Exception:
                 self.release_text_account(access_token)
                 raise
+
+    def record_file_upload_throttled(
+        self, access_token: str, *, limited_at: float | None, restore_at: float | None,
+    ) -> dict | None:
+        """持久化单独的文件上传冷却，不改变账号总体状态或图片额度。"""
+        if not access_token:
+            return None
+        now = datetime.fromtimestamp(limited_at or time.time(), timezone.utc)
+        restore = datetime.fromtimestamp(restore_at, timezone.utc) if restore_at else None
+        with self._image_slot_condition:
+            resolved = self._resolve_access_token_locked(access_token)
+            current = self._accounts.get(resolved)
+            if current is None:
+                return None
+            next_item = dict(current)
+            previous = self._parse_time(next_item.get("file_upload_restore_at"))
+            if restore is None:
+                try:
+                    fallback_count = max(0, int(next_item.get("file_upload_unknown_restore_count", 0)))
+                except (TypeError, ValueError):
+                    fallback_count = 0
+                fallback_count = min(
+                    fallback_count + 1,
+                    len(self._FILE_UPLOAD_UNKNOWN_COOLDOWN_SECONDS),
+                )
+                restore = now + timedelta(
+                    seconds=self._FILE_UPLOAD_UNKNOWN_COOLDOWN_SECONDS[fallback_count - 1]
+                )
+                next_item["file_upload_unknown_restore_count"] = fallback_count
+            else:
+                # 上游恢复时间可解析时，以其为准；下次未知时重新从首档兜底。
+                next_item["file_upload_unknown_restore_count"] = 0
+            if previous is not None and (restore is None or previous > restore):
+                restore = previous
+            next_item["file_upload_limited_at"] = now.isoformat()
+            next_item["file_upload_restore_at"] = restore.isoformat() if restore else None
+            account = self._normalize_account(next_item)
+            if account is None:
+                return None
+            self._accounts[resolved] = account
+            self._save_accounts()
+            self._text_slot_condition.notify_all()
+            return dict(account)
+
+    def is_file_upload_available(self, account: dict) -> bool:
+        return not self._file_upload_cooldown_active(account)
 
     def release_text_account(self, access_token: str) -> None:
         if not access_token:
@@ -4951,7 +5012,7 @@ class AccountService:
                     and next_item.get("status") not in {"异常", "禁用"}
                 ):
                     next_item["fail"] = int(next_item.get("fail") or 0) + 1
-                    if failure.code == "upstream_rate_limited" and failure.restore_at is not None:
+                    if failure.code in {"upstream_rate_limited", "image_quota_exhausted"} and failure.restore_at is not None:
                         verification_pending = next_item.get("last_remote_check_result") == "pending"
                         reset = datetime.fromtimestamp(failure.restore_at, timezone.utc)
                         previous_reset = self._parse_time(next_item.get("restore_at"))
@@ -4959,6 +5020,9 @@ class AccountService:
                             reset = max(reset, previous_reset)
                         next_item["status"] = "限流"
                         next_item["restore_at"] = reset.isoformat()
+                        if failure.code == "image_quota_exhausted":
+                            next_item["quota"] = 0
+                            next_item["image_quota_unknown"] = False
                         next_item["last_remote_check_event"] = "image_rate_limited"
                         next_item["last_remote_check_attempt_at"] = datetime.fromtimestamp(
                             failure.limited_at or now.timestamp(), timezone.utc,
@@ -5834,6 +5898,8 @@ class AccountService:
                     "concurrency",
                     "quota",
                     "image_quota_unknown",
+                    "file_upload_limited_at",
+                    "file_upload_restore_at",
                     "limits_progress",
                     "default_model_slug",
                     "email",
