@@ -2150,7 +2150,15 @@ def _request_has_local_file_upload(messages: list[dict[str, Any]] | None) -> boo
                 continue
             kind = str(part.get("type") or "").strip().lower()
             inner = part.get("file") if isinstance(part.get("file"), dict) else {}
-            file_id = str(inner.get("file_id") or inner.get("id") or part.get("id") or part.get("file_id") or "")
+            file_id = str(
+                inner.get("file_id")
+                or part.get("file_id")
+                or inner.get("id")
+                or part.get("id")
+                or inner.get("attachment_id")
+                or part.get("attachment_id")
+                or ""
+            )
             if kind == "attachment" and file_id.startswith("att_"):
                 return True
             if kind in {"file", "input_file", "document"} and (
