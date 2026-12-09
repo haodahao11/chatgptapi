@@ -10,7 +10,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from services.openai_backend_api import OpenAIBackendAPI
-from services.protocol.conversation import count_message_tokens, count_text_tokens, normalize_messages, text_backend
+from services.protocol.conversation import (
+    count_message_tokens,
+    count_text_tokens,
+    normalize_messages,
+    strip_historical_media,
+    text_backend,
+)
 from services.protocol.openai_v1_chat_complete import collect_chat_content, stream_text_chat_completion
 
 XML_TOOL_RULE = """Tool output adapter: when calling tools, output ONLY this XML and no prose/markdown:
@@ -110,7 +116,7 @@ def message_request(body: dict[str, Any]) -> MessageRequest:
     payload = preprocess_payload(dict(body))
     return MessageRequest(
         backend=text_backend(),
-        messages=normalize_messages(payload.get("messages"), payload.get("system")),
+        messages=normalize_messages(strip_historical_media(payload.get("messages")), payload.get("system")),
         model=str(payload.get("model") or "auto").strip() or "auto",
         tools=payload.get("tools"),
     )

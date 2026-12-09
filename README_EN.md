@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v3.3.32-111827" alt="Version v3.3.32" />
+  <img src="https://img.shields.io/badge/version-v3.3.33-111827" alt="Version v3.3.33" />
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13" />
   <img src="https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white" alt="Vue 3" />
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 18" />
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.32">v3.3.32 Release</a>
+  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.33">v3.3.33 Release</a>
   · <a href="./CHANGELOG.md">Changelog</a>
   · <a href="./docs/README.md">Documentation</a>
 </p>
@@ -43,13 +43,13 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 The installer lets you choose SQLite, a local PostgreSQL 18 container, or an existing PostgreSQL URL. SQLite requires no additional service. Local PostgreSQL is started and persisted automatically through Compose.
 
-To install the fixed `v3.3.32` release:
+To install the fixed `v3.3.33` release:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.32/deploy/install.sh | sudo bash -s -- --branch v3.3.32
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.33/deploy/install.sh | sudo bash -s -- --branch v3.3.33
 ```
 
-To pin an existing Compose deployment, set `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.32` in `.env`, then run `docker compose pull app` followed by `docker compose up -d app`. Wait until this image has finished building and publishing. Private source repositories and images require appropriate read permissions.
+To pin an existing Compose deployment, set `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.33` in `.env`, then run `docker compose pull app` followed by `docker compose up -d app`. Confirm that the image build and publish have completed first. Private source repositories and images require appropriate read permissions.
 
 ### Docker Compose
 
@@ -115,6 +115,11 @@ Shared UI components, themes, and interaction primitives come from [yukkcat/nano
 GIF requests whose downloaded content is not GIF use the dedicated `image_output_format_mismatch` error code. Admin diagnostics include the expected format, detected format, and file size in bytes; end users continue to receive the generic error message.
 
 Settings → Basic configuration provides separate retention periods in hours and cleanup intervals in minutes for images and logs. Both intervals default to 30 minutes, with a minimum of 1 minute. Saving a cleanup policy triggers its cleanup once, then follows that category's interval without restarting. CF-hosted gallery records follow image retention and scheduling; cleanup removes their records, tags, and thumbnail caches while preserving the hosted originals. Previews count CF records separately without extra image-host requests.
+
+## Changes in v3.3.33
+
+- Text conversations remove images, data URLs, and file payloads from earlier turns before normalization and caching while preserving historical text. The current user message can still include images and files.
+- Image attachments that hit the upstream file-upload limit now mark the limited account and switch accounts according to the configured maximum attempts.
 
 ## Changes in v3.3.32
 

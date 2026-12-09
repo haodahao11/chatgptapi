@@ -463,6 +463,70 @@ def message_text(content: Any) -> str:
 # 带进压缩/缓存链；带 file_id 的引用直接沿用；未知 part 原样保留不静默丢弃。
 _ATTACHMENT_PART_TYPES = {"file", "input_file", "document"}
 _TEXT_PART_TYPES = {"text", "input_text", "output_text", "image", "input_image"}
+_HISTORICAL_MEDIA_PART_TYPES = {
+    "attachment", "document", "file", "image", "image_url", "input_file", "input_image",
+}
+
+
+def strip_historical_media(messages: object) -> list[dict[str, Any]]:
+    """移除当前用户消息之前的图片与文件载荷，保留历史文字和消息结构。"""
+    if not isinstance(messages, list):
+        return []
+    last_user_index = next(
+        (
+            index
+            for index in range(len(messages) - 1, -1, -1)
+            if isinstance(messages[index], dict)
+            and str(messages[index].get("role") or "user").strip().lower() == "user"
+        ),
+        None,
+    )
+    if last_user_index is None:
+        return messages
+
+    result = list(messages)
+    for index, message in enumerate(messages[:last_user_index]):
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            if content.lstrip().lower().startswith("data:"):
+                result[index] = {**message, "content": "[historical media omitted]"}
+            continue
+        if not isinstance(content, list):
+            continue
+
+        retained_parts = []
+        changed = False
+        for part in content:
+            if not isinstance(part, dict):
+                retained_parts.append(part)
+                continue
+            part_type = str(part.get("type") or "").strip().lower()
+            data = part.get("data")
+            image_url = part.get("image_url")
+            has_file_payload = any(
+                key in part for key in ("file_data", "file_id", "attachment_id", "base64")
+            )
+            has_inline_media = isinstance(data, (bytes, bytearray)) or (
+                isinstance(data, str) and data.lstrip().lower().startswith("data:")
+            ) or (isinstance(image_url, str) and image_url.lstrip().lower().startswith("data:"))
+            if part_type in _HISTORICAL_MEDIA_PART_TYPES or has_file_payload or has_inline_media:
+                changed = True
+                continue
+            if part_type in {"text", "input_text", "output_text"}:
+                text = str(part.get("text") or "")
+                if text.lstrip().lower().startswith("data:"):
+                    changed = True
+                    continue
+            retained_parts.append(part)
+
+        if changed:
+            result[index] = {
+                **message,
+                "content": retained_parts or "[historical media omitted]",
+            }
+    return result
 
 
 def _as_attachment_int(value: Any, default: int = 0) -> int:
@@ -1992,6 +2056,7 @@ def text_backend() -> OpenAIBackendAPI:
 
 
 def stream_text_deltas(backend: OpenAIBackendAPI, request: ConversationRequest) -> Iterator[str]:
+    request.messages = strip_historical_media(request.messages)
     attempted_tokens: set[str] = set()
     acquired_tokens: set[str] = set()
     token = getattr(backend, "access_token", "")
@@ -2150,6 +2215,8 @@ def _request_has_local_file_upload(messages: list[dict[str, Any]] | None) -> boo
                 continue
             kind = str(part.get("type") or "").strip().lower()
             inner = part.get("file") if isinstance(part.get("file"), dict) else {}
+            if kind in {"image", "input_image", "image_url"}:
+                return True
             file_id = str(
                 inner.get("file_id")
                 or part.get("file_id")

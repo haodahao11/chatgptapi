@@ -20,6 +20,7 @@ from services.protocol.conversation import (
     normalize_messages,
     stream_image_outputs_with_pool,
     stream_text_deltas,
+    strip_historical_media,
     text_backend,
     validate_image_output_request,
 )
@@ -208,7 +209,8 @@ def chat_image_args(body: dict[str, Any]) -> tuple[
 
 def text_chat_parts(body: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
     model = str(body.get("model") or "auto").strip() or "auto"
-    messages = normalize_text_messages(normalize_messages(chat_messages_from_body(body)))
+    source_messages = strip_historical_media(chat_messages_from_body(body))
+    messages = normalize_text_messages(normalize_messages(source_messages))
     if has_unsupported_tools(body, WEB_SEARCH_TOOL_TYPES):
         messages.insert(0, {"role": "system", "content": TOOL_UNAVAILABLE_SYSTEM_MESSAGE})
     return model, messages
