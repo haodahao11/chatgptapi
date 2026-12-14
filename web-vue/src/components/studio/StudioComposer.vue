@@ -3,7 +3,7 @@
     <input
       ref="fileInputRef"
       type="file"
-      accept="image/*"
+      :accept="referenceImageAccept"
       multiple
       class="hidden"
       @change="handleFileChange"
@@ -381,6 +381,7 @@ import { Icon } from '@iconify/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Button, Input } from 'nanocat-ui'
 import { GroupedSelectMenu } from 'nanocat-ui'
+import { STUDIO_REFERENCE_IMAGE_ACCEPT } from '@/views/studio/studioReferenceRuntime'
 import StudioToolbarSelectButton from '@/components/studio/StudioToolbarSelectButton.vue'
 import {
   DEFAULT_IMAGE_SIZE,
@@ -439,6 +440,8 @@ const emit = defineEmits<{
   'open-search-skill': []
   'open-recent-file-tasks': []
 }>()
+
+const referenceImageAccept = STUDIO_REFERENCE_IMAGE_ACCEPT
 
 const composerShellRef = ref<HTMLElement | null>(null)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)

@@ -639,8 +639,9 @@ function stopStreaming() {
 }
 
 async function appendFiles(files: File[]) {
-  const added = await referenceRuntime.append(files)
-  if (added && composeMode.value !== 'chat' && composeMode.value !== 'file') composerRuntime.activateImageMode()
+  const result = await referenceRuntime.append(files)
+  if (result.rejected.length) toast.error(result.rejected.join('；'))
+  if (result.added && composeMode.value !== 'chat' && composeMode.value !== 'file') composerRuntime.activateImageMode()
 }
 
 async function appendAttachments(files: File[]) {
@@ -732,9 +733,9 @@ async function referenceGeneratedImage(asset: StudioImageAssetView, name: string
     return
   }
 
-  const added = await referenceRuntime.append([file])
-  if (!added) {
-    toast.error('最多只能添加 8 张参考图')
+  const result = await referenceRuntime.append([file])
+  if (!result.added) {
+    toast.error(result.rejected[0] || '最多只能添加 8 张参考图')
     return
   }
   composerRuntime.activateImageMode()

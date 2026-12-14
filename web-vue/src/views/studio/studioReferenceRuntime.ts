@@ -1,15 +1,15 @@
 import { ref } from 'vue'
 import type { StudioPreviewImage, StudioReference, StudioReferenceImage } from '@/components/studio/types'
+import { sniffImageBlobMime } from '@/lib/imageMime'
 import { createStudioId } from './studioConversationState'
 
 const DEFAULT_MAX_REFERENCE_FILES = 8
+const SUPPORTED_REFERENCE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif'])
+
+export const STUDIO_REFERENCE_IMAGE_ACCEPT = '.png,.jpg,.jpeg,.gif,image/png,image/jpeg,image/gif'
 
 export type StudioReferenceRuntimeOptions = {
   maxFiles?: number
-}
-
-function isImageFile(file: File) {
-  return file.type.startsWith('image/') || /\.(avif|bmp|gif|heic|heif|ico|jpe?g|png|svg|tiff?|webp)$/i.test(file.name)
 }
 
 function readFileAsDataUrl(file: Blob) {
@@ -21,14 +21,19 @@ function readFileAsDataUrl(file: Blob) {
   })
 }
 
-export async function snapshotStudioImageFile(file: File): Promise<File> {
+export async function snapshotStudioImageFile(file: File, mime = file.type || 'image/png'): Promise<File> {
   try {
     const bytes = await file.arrayBuffer()
     if (!bytes.byteLength) throw new Error('参考图内容为空')
-    return new File([bytes], file.name || 'reference-image', { type: file.type || 'image/png' })
+    return new File([bytes], file.name || 'reference-image', { type: mime })
   } catch {
     throw new Error('读取参考图失败，请重新选择图片后重试')
   }
+}
+
+async function supportedReferenceMime(file: File) {
+  const image = await sniffImageBlobMime(file)
+  return image && SUPPORTED_REFERENCE_MIMES.has(image.mime) ? image.mime : ''
 }
 
 async function createStudioReferenceFromSnapshot(snapshot: File): Promise<StudioReference> {
@@ -43,7 +48,9 @@ async function createStudioReferenceFromSnapshot(snapshot: File): Promise<Studio
 }
 
 export async function createStudioReferenceFromFile(file: File): Promise<StudioReference> {
-  return createStudioReferenceFromSnapshot(await snapshotStudioImageFile(file))
+  const mime = await supportedReferenceMime(file)
+  if (!mime) throw new Error('参考图格式不支持或文件内容无效，请使用 PNG、JPEG 或 GIF 图片')
+  return createStudioReferenceFromSnapshot(await snapshotStudioImageFile(file, mime))
 }
 
 export function toStudioMessageReferenceImage(reference: StudioReference): StudioReferenceImage {
@@ -79,16 +86,27 @@ export function useStudioReferenceRuntime(options: StudioReferenceRuntimeOptions
 
   async function append(nextFiles: File[]) {
     const remaining = Math.max(0, maxFiles - files.value.length)
-    const imageFiles = nextFiles.filter(isImageFile).slice(0, remaining)
-    if (!imageFiles.length) return false
+    const candidates = nextFiles.slice(0, remaining)
+    const rejected: string[] = []
+    let added = false
 
-    for (const file of imageFiles) {
-      const snapshot = await snapshotStudioImageFile(file)
-      const reference = await createStudioReferenceFromSnapshot(snapshot)
-      files.value.push(snapshot)
-      references.value.push(reference)
+    for (const file of candidates) {
+      try {
+        const mime = await supportedReferenceMime(file)
+        if (!mime) {
+          rejected.push(`${file.name || '图片'}：格式不支持或内容无效，仅支持 PNG、JPEG、GIF`)
+          continue
+        }
+        const snapshot = await snapshotStudioImageFile(file, mime)
+        const reference = await createStudioReferenceFromSnapshot(snapshot)
+        files.value.push(snapshot)
+        references.value.push(reference)
+        added = true
+      } catch (error) {
+        rejected.push(`${file.name || '图片'}：${error instanceof Error ? error.message : '读取失败'}`)
+      }
     }
-    return true
+    return { added, rejected }
   }
 
   function remove(index: number) {
