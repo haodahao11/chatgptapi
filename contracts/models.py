@@ -28,7 +28,7 @@ class ModelCatalogCapabilities(_StrictModel):
     image_upscale: bool = False
     image_resolution_tiers: tuple[Literal["2K", "4K"], ...] = ()
     high_resolution_image_models: tuple[str, ...] = ()
-    image_max_n: int = Field(default=4, ge=1)
+    image_max_n: int = Field(default=4, ge=1, le=99)
     # 从统一格式能力派生的 GIF/SVG 模型名单。
     gif_image_models: tuple[str, ...] = ()
     image_output_formats: dict[str, tuple[ImageOutputFormatCapability, ...]]

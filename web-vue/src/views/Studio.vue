@@ -224,6 +224,7 @@
 import { Icon } from '@iconify/vue'
 import { Button, DrawerShell } from 'nanocat-ui'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useToast } from '@/composables/useToast'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { usePageRuntime } from '@/composables/usePageRuntime'
@@ -298,6 +299,8 @@ const StudioRecentFileTasksModal = defineAsyncComponent(() => import('@/componen
 
 const toast = useToast()
 const confirmDialog = useConfirmDialog()
+const route = useRoute()
+const router = useRouter()
 const pageRuntime = usePageRuntime('studio')
 const composerRuntime = useStudioComposerRuntime()
 const referenceRuntime = useStudioReferenceRuntime()
@@ -307,6 +310,26 @@ const persistedConversationState = loadStudioConversationPersistenceState()
 const modelFormRuntime = useStudioModelFormRuntime(computed(() => referenceRuntime.references.value.length > 0))
 
 const composeMode = composerRuntime.composeMode
+function isStudioComposeMode(value: unknown): value is 'image' | 'chat' | 'search' | 'file' {
+  return value === 'image' || value === 'chat' || value === 'search' || value === 'file'
+}
+
+watch(() => route.query.mode, (mode) => {
+  if (isStudioComposeMode(mode)) {
+    if (composeMode.value !== mode) composeMode.value = mode
+    return
+  }
+  if (route.name === 'studio') {
+    void router.replace({ query: { ...route.query, mode: composeMode.value } })
+  }
+}, { immediate: true })
+
+watch(composeMode, (mode) => {
+  if (route.name === 'studio' && route.query.mode !== mode) {
+    void router.replace({ query: { ...route.query, mode } })
+  }
+})
+
 const composerText = composerRuntime.composerText
 const fileKind = composerRuntime.fileKind
 const editingMessageId = composerRuntime.editingMessageId

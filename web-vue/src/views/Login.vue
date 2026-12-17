@@ -3,14 +3,14 @@
     <div class="flex min-h-screen items-center justify-center">
       <div class="w-full max-w-md rounded-[2.5rem] border border-border bg-card p-10 shadow-2xl shadow-black/10">
         <div class="text-center">
-          <h1 class="text-3xl font-semibold text-foreground">ChatGPT2API</h1>
-          <p class="mt-2 text-sm text-muted-foreground">控制台登录</p>
+          <h1 class="text-3xl font-semibold text-foreground">十七公益站</h1>
+          <p class="mt-2 text-sm text-muted-foreground">key登录</p>
         </div>
 
         <form class="mt-8 space-y-6" @submit.prevent="handleLogin">
           <div class="space-y-2">
             <label for="password" class="ui-field-label text-sm font-medium text-foreground">
-              管理密钥
+              输入秘钥key
             </label>
             <Input
               id="password"
@@ -34,7 +34,7 @@
           </Button>
         </form>
 
-        <p class="mt-8 text-center text-xs text-muted-foreground">Powered by ChatGPT2API</p>
+        <p class="mt-8 text-center text-xs text-muted-foreground">愿美好的事物永远存在！</p>
       </div>
     </div>
   </div>

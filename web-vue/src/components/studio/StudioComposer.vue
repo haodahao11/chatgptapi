@@ -208,7 +208,7 @@
                   </div>
                   <div class="studio-size-section">
                     <div class="studio-size-label">数量</div>
-                    <div class="studio-choice-grid is-count">
+                    <div class="studio-choice-grid is-count" :class="{ 'is-extended': props.imageMaxN > 4 }">
                       <Button
                         v-for="option in imageCountOptions(props.imageMaxN)"
                         :key="option.value"
@@ -222,19 +222,7 @@
                         {{ option.label }}
                       </Button>
                     </div>
-                    <Input
-                      v-model="imageCountDraft"
-                      type="text"
-                      inputmode="numeric"
-                      autocomplete="off"
-                      block
-                      root-class="studio-count-input"
-                      :aria-label="`图片数量，1 至 ${props.imageMaxN} 张`"
-                      :disabled="isSending"
-                      @blur="commitImageCount"
-                      @keydown.enter.stop.prevent="commitImageCount"
-                    />
-                    <p class="studio-size-current">可输入 1 至 {{ props.imageMaxN }} 张</p>
+                    <p class="studio-size-current">点击选择 1 至 {{ props.imageMaxN }} 张</p>
                   </div>
                   <div class="studio-size-section">
                     <div class="studio-size-label">格式</div>
@@ -533,25 +521,13 @@ const imageFrameDurationMsValue = computed({
   get: () => props.imageForm.frameDurationMs,
   set: (value: string) => emit('update:imageFrameDurationMs', value),
 })
-const imageCountDraft = ref(String(props.imageForm.n))
-
-watch([() => props.imageForm.n, () => props.imageMaxN], ([count]) => {
-  imageCountDraft.value = String(normalizeImageCount(count, props.imageMaxN))
-}, { flush: 'sync' })
-
 function setImageCount(value: unknown) {
   const count = normalizeImageCount(value, props.imageMaxN)
-  imageCountDraft.value = String(count)
   emit('update:imageCount', count)
-}
-
-function commitImageCount() {
-  setImageCount(imageCountDraft.value)
 }
 
 function handleSubmit() {
   if (isImagePromptOverLimit.value) return
-  if (props.mode === 'image') commitImageCount()
   emit('submit')
 }
 const promptCharacterCount = computed(() => Array.from(props.text).length)
@@ -1282,9 +1258,16 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
-.studio-count-input {
-  min-width: 0;
-  margin-top: 0.45rem;
+.studio-choice-grid.is-count.is-extended {
+  display: flex;
+  max-width: 100%;
+  overflow-x: auto;
+  padding-bottom: 0.25rem;
+  scrollbar-width: thin;
+}
+
+.studio-choice-grid.is-count.is-extended > * {
+  flex: 0 0 4.25rem;
 }
 
 .studio-frame-fields {

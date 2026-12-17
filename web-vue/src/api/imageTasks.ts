@@ -218,9 +218,10 @@ export function isImageSizeSupportedByModel(size: string, highResolutionEnabled 
 }
 
 export function imageCountOptions(maxCount?: number) {
-  const max = Number.isFinite(Number(maxCount)) ? Math.max(1, Math.trunc(Number(maxCount))) : 4
-  const quickMax = Math.min(max, 4)
-  const values = Array.from({ length: quickMax }, (_, index) => index + 1)
+  const max = Number.isFinite(Number(maxCount))
+    ? Math.min(99, Math.max(1, Math.trunc(Number(maxCount))))
+    : 4
+  const values = Array.from({ length: max }, (_, index) => index + 1)
   return values.map((value) => ({ label: `${value} 张`, value }))
 }
 

@@ -869,7 +869,7 @@ def extract_chat_prompt(body: dict[str, object]) -> str:
 
 
 def parse_image_count(raw_value: object) -> int:
-    """按运行时 image_max_n 校验图片数量；空值按 1，越界返回 400。"""
+    """按运行时 image_max_n 解析图片数量；超过上限时截断到配置值。"""
     from services.config import config
 
     missing = raw_value is None or (isinstance(raw_value, str) and not raw_value.strip())
@@ -878,12 +878,12 @@ def parse_image_count(raw_value: object) -> int:
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail={"error": "n must be an integer"}) from exc
     maximum = config.image_max_n
-    if value < 1 or value > maximum:
+    if value < 1:
         raise HTTPException(
             status_code=400,
             detail={"error": f"n must be between 1 and {maximum}"},
         )
-    return value
+    return min(value, maximum)
 
 
 def build_chat_image_markdown_content(image_result: dict[str, object]) -> str:

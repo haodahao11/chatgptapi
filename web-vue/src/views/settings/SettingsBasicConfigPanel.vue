@@ -58,7 +58,7 @@
 
         <FormField label="单次图片数量上限">
           <template #label-extra>
-            <HelpTip text="控制 API 和 Studio 单次图片请求的最大数量，最小 1，默认 4。超过该值的请求会返回 400。" />
+            <HelpTip text="控制 API 和 Studio 单次图片请求的最大数量，范围 1–99，默认 4；用户界面仅显示不超过该值的点击选项。API 请求超过该值时自动按上限执行。" />
           </template>
           <SettingsNumberInput :field="imageMaxNField" />
         </FormField>

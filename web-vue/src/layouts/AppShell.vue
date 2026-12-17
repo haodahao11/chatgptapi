@@ -42,17 +42,10 @@
               :class="['shell-sidebar-brand shrink-0 text-foreground transition-colors', authStore.isAdmin ? 'hover:text-primary' : '']"
               :aria-label="authStore.isAdmin ? 'GitHub' : undefined"
             >
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 24 24"
-                class="h-6 w-6"
-                fill="currentColor"
-              >
-                <path d="M12 2C6.477 2 2 6.477 2 12c0 4.419 2.865 8.166 6.839 9.489.5.09.682-.217.682-.483 0-.237-.009-.868-.014-1.703-2.782.604-3.369-1.341-3.369-1.341-.454-1.154-1.11-1.462-1.11-1.462-.908-.62.069-.608.069-.608 1.004.071 1.532 1.031 1.532 1.031.892 1.529 2.341 1.087 2.91.832.091-.647.349-1.087.636-1.337-2.22-.253-4.555-1.11-4.555-4.944 0-1.092.39-1.987 1.029-2.687-.103-.253-.446-1.272.098-2.65 0 0 .84-.269 2.75 1.026A9.564 9.564 0 0 1 12 6.844c.85.004 1.705.115 2.504.337 1.909-1.295 2.748-1.026 2.748-1.026.546 1.378.202 2.397.1 2.65.64.7 1.028 1.595 1.028 2.687 0 3.842-2.338 4.687-4.566 4.936.359.309.678.919.678 1.852 0 1.337-.012 2.418-.012 2.747 0 .268.18.577.688.479A10.002 10.002 0 0 0 22 12c0-5.523-4.477-10-10-10z" />
-              </svg>
+              <Icon icon="lucide:sparkles" class="h-6 w-6 text-primary" />
             </component>
             <div class="sidebar-label sidebar-brand-label">
-              <p class="ui-section-title">ChatGPT2API</p>
+              <p class="ui-section-title">十七公益</p>
             </div>
           </div>
         </div>
@@ -775,9 +768,15 @@ const menuItems: NavigationItem[] = [
     capability: 'admin_console',
   },
   {
-    path: '/studio',
-    label: '对话画图',
-    icon: 'M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-5l-4 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm1 3v6h12V7H6zm2 2 2.1 2.8 2.4-3.1L17 14H7l1-5z',
+    path: '/studio?mode=image',
+    label: '生图',
+    icon: 'M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5 11 16.5 14.5 12l4.5 6H5l3.5-4.5zM8 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
+    capability: 'studio',
+  },
+  {
+    path: '/studio?mode=chat',
+    label: '对话',
+    icon: 'M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z',
     capability: 'studio',
   },
   {
@@ -827,7 +826,7 @@ const routeTitleMap: Record<string, string> = {
   proxy: '系统代理',
   settings: '系统设置',
   monitor: '实时监控',
-  studio: '对话画图',
+  studio: '对话',
 }
 
 const visibleMenuItems = computed(() => {
@@ -866,6 +865,15 @@ const activeNavPathSet = computed(() => {
 })
 
 function isRoutePathActive(path: string, name: string, currentPath: string) {
+  const [targetPath, targetQuery = ''] = path.split('?')
+  if (targetPath === '/studio') {
+    if (currentPath !== '/studio') return false
+    const targetMode = new URLSearchParams(targetQuery).get('mode')
+    const currentMode = typeof route.query.mode === 'string' ? route.query.mode : ''
+    if (targetMode === 'image') return currentMode === 'image'
+    if (targetMode === 'chat') return currentMode !== 'image'
+    return false
+  }
   const normalized = path.replace(/^\/+/, '')
   if (!normalized) return name === 'dashboard' || currentPath === '/'
   return currentPath === path || name === normalized
