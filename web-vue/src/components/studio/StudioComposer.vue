@@ -139,10 +139,19 @@
               </Button>
             </div>
 
-            <div class="chat-select-wrap chat-select-wrap--mode">
+            <span
+              v-if="mode === 'image'"
+              class="ui-input-sm ui-select-trigger studio-toolbar-select-button chat-select-wrap--mode"
+              aria-label="当前模式：画图"
+            >
+              <Icon icon="lucide:image" class="h-3.5 w-3.5" />
+              <span>画图</span>
+            </span>
+
+            <div v-else class="chat-select-wrap chat-select-wrap--mode">
               <GroupedSelectMenu
                 v-model="modeValue"
-                :options="modeOptions"
+                :options="chatModeOptions"
                 placement="top"
                 selected-indicator="none"
                 aria-label="切换模式"
@@ -442,9 +451,8 @@ const IMAGE_PROMPT_MAX_CHARS = 32_000
 let textareaResizeFrame = 0
 let composerResizeObserver: ResizeObserver | null = null
 
-const modeOptions: Array<{ label: string; value: StudioComposeMode }> = [
+const chatModeOptions: Array<{ label: string; value: StudioComposeMode }> = [
   { label: '对话', value: 'chat' },
-  { label: '画图', value: 'image' },
   { label: '搜索', value: 'search' },
   { label: '文件', value: 'file' },
 ]
