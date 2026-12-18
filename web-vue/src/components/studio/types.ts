@@ -3,6 +3,7 @@ export type StudioFileKind = 'ppt' | 'psd'
 export type StudioRole = 'user' | 'assistant'
 export type StudioMessageStatus = 'sending' | 'streaming' | 'queued' | 'running' | 'done' | 'error'
 export type StudioConversationBadgeState = 'running' | 'done' | 'error'
+export type StudioConversationLane = 'image' | 'chat'
 
 export interface StudioConversationBadge {
   state: StudioConversationBadgeState
@@ -51,6 +52,8 @@ export interface StudioConversation {
   title: string
   createdAt: string
   updatedAt: string
+  /** 所属导航历史；旧会话缺少该字段时统一迁移到生图历史。 */
+  lane: StudioConversationLane
   messages: StudioMessage[]
 }
 

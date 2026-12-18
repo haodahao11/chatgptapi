@@ -1,5 +1,5 @@
 import type { Ref } from 'vue'
-import type { StudioConversation, StudioConversationBadgeState } from '@/components/studio/types'
+import type { StudioConversation, StudioConversationBadgeState, StudioConversationLane } from '@/components/studio/types'
 import {
   buildStudioConversationTitle,
   createStudioId,
@@ -14,12 +14,13 @@ type StudioConversationLookupRef = {
 
 export type StudioConversationActionsRuntimeHooks = {
   cancelMessageEdit: (clearComposer?: boolean) => void
-  resetTasks: () => void
+  resetTasks: (lane: StudioConversationLane) => void
   scheduleScrollToBottom: () => void
 }
 
 export type StudioConversationActionsRuntimeInput = {
   conversations: Ref<StudioConversation[]>
+  lane: Ref<StudioConversationLane>
   activeConversationId: Ref<string>
   activeConversation: Ref<StudioConversation | null>
   conversationNotices: Ref<Record<string, StudioConversationBadgeState>>
@@ -30,6 +31,10 @@ export type StudioConversationActionsRuntimeInput = {
 }
 
 export function useStudioConversationActionsRuntime(input: StudioConversationActionsRuntimeInput) {
+  function laneConversations() {
+    return input.conversations.value.filter((item) => item.lane === input.lane.value)
+  }
+
   function ensureConversation(content = '') {
     if (input.activeConversation.value) return input.activeConversation.value
     return createConversation(content)
@@ -45,6 +50,7 @@ export function useStudioConversationActionsRuntime(input: StudioConversationAct
       title: seedText ? buildStudioConversationTitle(seedText) : '新对话',
       createdAt: now,
       updatedAt: now,
+      lane: input.lane.value,
       messages: [],
     }
     input.conversations.value = [conversation, ...input.conversations.value]
@@ -59,7 +65,7 @@ export function useStudioConversationActionsRuntime(input: StudioConversationAct
 
   function renameConversation(conversationId: string, title: string) {
     const conversation = input.conversationLookup.value.byId.get(conversationId)
-    if (!conversation) return
+    if (!conversation || conversation.lane !== input.lane.value) return
     const nextTitle = title.trim()
     conversation.title = nextTitle || '新对话'
     touchConversation(conversation)
@@ -67,41 +73,51 @@ export function useStudioConversationActionsRuntime(input: StudioConversationAct
 
   function reorderConversation(sourceId: string, targetId: string) {
     if (!sourceId || !targetId || sourceId === targetId) return
-    const sourceIndex = input.conversations.value.findIndex((item) => item.id === sourceId)
-    const targetIndex = input.conversations.value.findIndex((item) => item.id === targetId)
+    const laneItems = laneConversations()
+    const sourceIndex = laneItems.findIndex((item) => item.id === sourceId)
+    const targetIndex = laneItems.findIndex((item) => item.id === targetId)
     if (sourceIndex < 0 || targetIndex < 0) return
-    const next = input.conversations.value.slice()
+    const next = laneItems.slice()
     const [moved] = next.splice(sourceIndex, 1)
     next.splice(targetIndex, 0, moved)
-    input.conversations.value = next
+    let laneIndex = 0
+    input.conversations.value = input.conversations.value.map((item) => (
+      item.lane === input.lane.value ? next[laneIndex++] : item
+    ))
     input.persistenceRuntime.scheduleConversations()
   }
 
   function prepareDeleteConversation(conversationId: string) {
     input.selectionRuntime.cancel()
-    return input.conversationLookup.value.byId.get(conversationId) || null
+    const conversation = input.conversationLookup.value.byId.get(conversationId)
+    return conversation?.lane === input.lane.value ? conversation : null
   }
 
   function deleteConversation(conversationId: string) {
+    if (!prepareDeleteConversation(conversationId)) return
+    const wasActive = input.activeConversationId.value === conversationId
     input.conversations.value = input.conversations.value.filter((item) => item.id !== conversationId)
     clearConversationNotice(conversationId)
-    if (input.activeConversationId.value === conversationId) {
-      input.activeConversationId.value = input.conversations.value[0]?.id || ''
+    if (wasActive) {
+      input.activeConversationId.value = laneConversations()[0]?.id || ''
     }
-    if (!input.conversations.value.length) createConversation()
+    if (!laneConversations().length) createConversation()
     input.persistenceRuntime.scheduleConversations()
   }
 
   function prepareClearHistory() {
     input.selectionRuntime.cancel()
-    return input.conversations.value.length > 0
+    return laneConversations().length > 0
   }
 
   function clearHistory() {
     input.hooks.cancelMessageEdit()
-    input.conversations.value = []
-    input.hooks.resetTasks()
-    input.conversationNotices.value = {}
+    const laneIds = new Set(laneConversations().map((item) => item.id))
+    input.conversations.value = input.conversations.value.filter((item) => item.lane !== input.lane.value)
+    input.hooks.resetTasks(input.lane.value)
+    input.conversationNotices.value = Object.fromEntries(
+      Object.entries(input.conversationNotices.value).filter(([id]) => !laneIds.has(id)),
+    )
     input.activeConversationId.value = ''
     createConversation()
   }
@@ -110,13 +126,13 @@ export function useStudioConversationActionsRuntime(input: StudioConversationAct
     const conversation = conversationId
       ? input.conversationLookup.value.byId.get(conversationId)
       : input.activeConversation.value
-    if (!conversation?.messages.length) return null
+    if (!conversation || conversation.lane !== input.lane.value || !conversation.messages.length) return null
     input.hooks.cancelMessageEdit()
     conversation.messages = []
     conversation.title = '新对话'
     clearConversationNotice(conversation.id)
     touchConversation(conversation)
-    input.hooks.resetTasks()
+    input.hooks.resetTasks(input.lane.value)
     input.hooks.scheduleScrollToBottom()
     return conversation
   }

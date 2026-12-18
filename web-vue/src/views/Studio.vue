@@ -2,7 +2,7 @@
   <div class="studio-workspace" :class="{ 'is-fullscreen': isFullscreen }" :style="workspaceStyle">
     <div class="studio-sidebar-wrap">
       <StudioHistoryPanel
-        :conversations="conversations"
+        :conversations="visibleConversations"
         :active-conversation-id="activeConversationId"
         :badges="conversationBadges"
         @create="createConversation"
@@ -81,7 +81,7 @@
           <StudioMessageList
             ref="messageListRef"
             :conversation="activeConversation"
-            :conversations-count="conversations.length"
+            :conversations-count="visibleConversations.length"
             :task-by-id="taskById"
             :file-task-by-id="fileTaskById"
             :fullscreen="isFullscreen"
@@ -176,7 +176,7 @@
 
     <StudioMobileHistory
       :open="isMobileHistoryOpen"
-      :conversations="conversations"
+      :conversations="visibleConversations"
       :active-conversation-id="activeConversationId"
       :badges="conversationBadges"
       @close="closeMobileHistory"
@@ -280,6 +280,7 @@ import StudioMessageList from '@/components/studio/StudioMessageList.vue'
 import type {
   StudioConversation,
   StudioConversationBadgeState,
+  StudioConversationLane,
   StudioImageAssetView,
   StudioImageComparePreview,
   StudioImageCompareSource,
@@ -371,20 +372,39 @@ const imageMaxN = modelFormRuntime.imageMaxN
 const setImageCount = modelFormRuntime.setImageCount
 
 const conversations = ref<StudioConversation[]>(persistedConversationState.conversations)
-const activeConversationId = ref(persistedConversationState.activeConversationId)
+const activeImageConversationId = ref(persistedConversationState.activeImageConversationId)
+const activeChatConversationId = ref(persistedConversationState.activeChatConversationId)
+const conversationLane = computed<StudioConversationLane>(() => composeMode.value === 'image' ? 'image' : 'chat')
+const visibleConversations = computed(() => conversations.value.filter((item) => item.lane === conversationLane.value))
+const activeConversationId = computed({
+  get: () => {
+    const storedId = conversationLane.value === 'image'
+      ? activeImageConversationId.value
+      : activeChatConversationId.value
+    return visibleConversations.value.some((item) => item.id === storedId)
+      ? storedId
+      : visibleConversations.value[0]?.id || ''
+  },
+  set: (id: string) => {
+    if (conversationLane.value === 'image') activeImageConversationId.value = id
+    else activeChatConversationId.value = id
+  },
+})
 const conversationNotices = ref<Record<string, StudioConversationBadgeState>>(persistedConversationState.conversationNotices)
 const conversationLookup = computed<StudioConversationLookup>(() => buildStudioConversationLookup(conversations.value))
 const conversationRuntimeIndex = computed<StudioConversationRuntimeIndex>(() => buildStudioConversationRuntimeIndex(conversations.value))
 const validConversationIds = computed(() => conversationLookup.value.validIds)
+const visibleConversationIds = computed(() => new Set(visibleConversations.value.map((item) => item.id)))
 const conversationPersistenceRuntime = useStudioConversationPersistenceRuntime({
   conversations,
   conversationNotices,
-  activeConversationId,
+  activeImageConversationId,
+  activeChatConversationId,
   validConversationIds,
 })
 const activeConversation = computed(() => {
   return conversationLookup.value.byId.get(activeConversationId.value)
-    || conversations.value[0]
+    || visibleConversations.value[0]
     || null
 })
 const activeSearchSourceMessage = computed(() => {
@@ -517,7 +537,7 @@ const messageRuntime = useStudioMessageRuntime({
 })
 const conversationSelectionRuntime = useStudioConversationSelectionRuntime({
   activeConversationId,
-  validConversationIds,
+  validConversationIds: visibleConversationIds,
   hooks: {
     cancelMessageEdit: () => cancelMessageEdit(false),
     clearConversationNotice,
@@ -525,6 +545,7 @@ const conversationSelectionRuntime = useStudioConversationSelectionRuntime({
 })
 const conversationActionsRuntime = useStudioConversationActionsRuntime({
   conversations,
+  lane: conversationLane,
   activeConversationId,
   activeConversation,
   conversationNotices,
@@ -533,9 +554,9 @@ const conversationActionsRuntime = useStudioConversationActionsRuntime({
   selectionRuntime: conversationSelectionRuntime,
   hooks: {
     cancelMessageEdit,
-    resetTasks: () => {
-      imageTaskRuntime.reset()
-      fileTaskRuntime.reset()
+    resetTasks: (lane) => {
+      if (lane === 'image') imageTaskRuntime.reset()
+      else fileTaskRuntime.reset()
     },
     scheduleScrollToBottom,
   },
@@ -614,7 +635,7 @@ async function confirmClearHistory() {
   if (!conversationActionsRuntime.prepareClearHistory()) return
   const ok = await confirmDialog.ask({
     title: '清空历史',
-    message: '确定清空本地对话画图历史吗？已生成的图片文件不会删除。',
+    message: '确定清空当前页面的本地历史吗？已生成的图片文件不会删除。',
     confirmText: '清空',
     cancelText: '取消',
   })
@@ -905,10 +926,10 @@ async function resumeImageTask(message: StudioMessage) {
 }
 
 function ensureActiveConversation() {
-  if (!conversations.value.length) {
+  if (!visibleConversations.value.length) {
     createConversation()
-  } else if (!activeConversationId.value || !conversationLookup.value.validIds.has(activeConversationId.value)) {
-    activeConversationId.value = conversations.value[0]?.id || ''
+  } else if (!activeConversationId.value || !visibleConversationIds.value.has(activeConversationId.value)) {
+    activeConversationId.value = visibleConversations.value[0]?.id || ''
   }
 }
 

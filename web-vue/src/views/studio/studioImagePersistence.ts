@@ -1,4 +1,5 @@
 import type { StudioConversation, StudioReferenceImage } from '@/components/studio/types'
+import { limitStudioConversationHistory } from './studioConversationHistory'
 
 const DATABASE_NAME = 'chatgpt2api-studio'
 const DATABASE_VERSION = 1
@@ -143,7 +144,7 @@ export async function createStudioConversationStorageSnapshot(
   const images: StudioImageWrite[] = []
   const retainedIds = new Set<string>()
   let referenceCount = 0
-  const snapshot: StudioConversation[] = conversations.slice(0, 80).map((conversation) => ({
+  const snapshot: StudioConversation[] = limitStudioConversationHistory(conversations).map((conversation) => ({
     ...conversation,
     messages: conversation.messages.slice(-160).map((message) => ({
       ...message,

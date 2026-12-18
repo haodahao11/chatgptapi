@@ -10,6 +10,7 @@ import type {
 } from '@/components/studio/types'
 import { getJsonPreference, preferenceKeys, setJsonPreference } from '@/lib/preferences'
 import { createStudioConversationStorageSnapshot } from './studioImagePersistence'
+import { limitStudioConversationHistory } from './studioConversationHistory'
 import {
   cleanStudioSearchAnswer,
   cleanStudioText,
@@ -58,7 +59,9 @@ export function buildStudioConversationTitle(content: string) {
 export function loadStudioConversations(): StudioConversation[] {
   const items = getJsonPreference<unknown[]>(preferenceKeys.studioConversations, [])
   if (!Array.isArray(items)) return []
-  return items.map(normalizeStudioConversation).filter((item): item is StudioConversation => Boolean(item)).slice(0, 80)
+  return limitStudioConversationHistory(
+    items.map(normalizeStudioConversation).filter((item): item is StudioConversation => Boolean(item)),
+  )
 }
 
 export function loadStudioConversationNotices(): Record<string, StudioConversationBadgeState> {
@@ -160,6 +163,7 @@ function normalizeStudioConversation(item: unknown): StudioConversation | null {
     title: cleanStudioText(raw.title) || '新对话',
     createdAt: cleanStudioText(raw.createdAt) || new Date().toISOString(),
     updatedAt: cleanStudioText(raw.updatedAt) || new Date().toISOString(),
+    lane: raw.lane === 'chat' ? 'chat' : 'image',
     messages,
   }
 }

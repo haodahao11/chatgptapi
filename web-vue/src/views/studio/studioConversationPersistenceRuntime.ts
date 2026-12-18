@@ -16,13 +16,18 @@ type StudioConversationIdSetRef = {
 export type StudioConversationPersistenceRuntimeInput = {
   conversations: Ref<StudioConversation[]>
   conversationNotices: Ref<Record<string, StudioConversationBadgeState>>
-  activeConversationId: Ref<string>
+  activeImageConversationId: Ref<string>
+  activeChatConversationId: Ref<string>
   validConversationIds: StudioConversationIdSetRef
 }
 
 export function loadStudioConversationPersistenceState() {
   return {
-    activeConversationId: getStringPreference(preferenceKeys.studioActiveConversationId, ''),
+    activeImageConversationId: getStringPreference(
+      preferenceKeys.studioImageActiveConversationId,
+      getStringPreference(preferenceKeys.studioActiveConversationId, ''),
+    ),
+    activeChatConversationId: getStringPreference(preferenceKeys.studioChatActiveConversationId, ''),
     conversationNotices: loadStudioConversationNotices(),
     conversations: loadStudioConversations(),
   }
@@ -33,7 +38,8 @@ export type StudioConversationPersistenceRuntime = ReturnType<typeof useStudioCo
 export function useStudioConversationPersistenceRuntime(input: StudioConversationPersistenceRuntimeInput) {
   let conversationsTimer: number | null = null
   let conversationNoticesTimer: number | null = null
-  let activeConversationTimer: number | null = null
+  let activeImageConversationTimer: number | null = null
+  let activeChatConversationTimer: number | null = null
   let conversationsIdleTask: IdleTaskHandle | null = null
   let conversationPersistenceQueue: Promise<void> | null = null
   let conversationSavePending = false
@@ -61,7 +67,8 @@ export function useStudioConversationPersistenceRuntime(input: StudioConversatio
 
   const stopConversationWatch = watch(input.conversations, scheduleConversations)
   const stopConversationNoticeWatch = watch(input.conversationNotices, scheduleConversationNotices)
-  const stopActiveConversationWatch = watch(input.activeConversationId, scheduleActiveConversationId)
+  const stopActiveImageConversationWatch = watch(input.activeImageConversationId, scheduleActiveImageConversationId)
+  const stopActiveChatConversationWatch = watch(input.activeChatConversationId, scheduleActiveChatConversationId)
 
   function scheduleConversations() {
     if (conversationsTimer !== null) return
@@ -87,13 +94,23 @@ export function useStudioConversationPersistenceRuntime(input: StudioConversatio
     }, 300)
   }
 
-  function scheduleActiveConversationId() {
-    if (activeConversationTimer !== null) {
-      window.clearTimeout(activeConversationTimer)
+  function scheduleActiveImageConversationId() {
+    if (activeImageConversationTimer !== null) {
+      window.clearTimeout(activeImageConversationTimer)
     }
-    activeConversationTimer = window.setTimeout(() => {
-      activeConversationTimer = null
-      setStringPreference(preferenceKeys.studioActiveConversationId, input.activeConversationId.value)
+    activeImageConversationTimer = window.setTimeout(() => {
+      activeImageConversationTimer = null
+      setStringPreference(preferenceKeys.studioImageActiveConversationId, input.activeImageConversationId.value)
+    }, 200)
+  }
+
+  function scheduleActiveChatConversationId() {
+    if (activeChatConversationTimer !== null) {
+      window.clearTimeout(activeChatConversationTimer)
+    }
+    activeChatConversationTimer = window.setTimeout(() => {
+      activeChatConversationTimer = null
+      setStringPreference(preferenceKeys.studioChatActiveConversationId, input.activeChatConversationId.value)
     }, 200)
   }
 
@@ -123,24 +140,34 @@ export function useStudioConversationPersistenceRuntime(input: StudioConversatio
     persistStudioConversationNotices(input.conversationNotices.value, input.validConversationIds.value)
   }
 
-  function flushActiveConversationId() {
-    if (activeConversationTimer !== null) {
-      window.clearTimeout(activeConversationTimer)
-      activeConversationTimer = null
+  function flushActiveImageConversationId() {
+    if (activeImageConversationTimer !== null) {
+      window.clearTimeout(activeImageConversationTimer)
+      activeImageConversationTimer = null
     }
-    setStringPreference(preferenceKeys.studioActiveConversationId, input.activeConversationId.value)
+    setStringPreference(preferenceKeys.studioImageActiveConversationId, input.activeImageConversationId.value)
+  }
+
+  function flushActiveChatConversationId() {
+    if (activeChatConversationTimer !== null) {
+      window.clearTimeout(activeChatConversationTimer)
+      activeChatConversationTimer = null
+    }
+    setStringPreference(preferenceKeys.studioChatActiveConversationId, input.activeChatConversationId.value)
   }
 
   function flush() {
     if (conversationsTimer !== null || conversationsIdleTask) flushConversations()
     if (conversationNoticesTimer !== null || conversationNoticesIdleTask) flushConversationNotices()
-    if (activeConversationTimer !== null) flushActiveConversationId()
+    if (activeImageConversationTimer !== null) flushActiveImageConversationId()
+    if (activeChatConversationTimer !== null) flushActiveChatConversationId()
   }
 
   function dispose() {
     stopConversationWatch()
     stopConversationNoticeWatch()
-    stopActiveConversationWatch()
+    stopActiveImageConversationWatch()
+    stopActiveChatConversationWatch()
     flush()
   }
 

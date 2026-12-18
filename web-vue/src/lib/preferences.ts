@@ -11,6 +11,8 @@ export const preferenceKeys = {
   imageTaskActiveConversationId: 'image-task-active-conversation-id',
   studioActiveMode: 'studio-active-mode',
   studioActiveConversationId: 'studio-active-conversation-id',
+  studioImageActiveConversationId: 'studio-image-active-conversation-id',
+  studioChatActiveConversationId: 'studio-chat-active-conversation-id',
   studioConversationBadges: 'studio-conversation-badges',
   studioConversations: 'studio-conversations',
   studioFullscreen: 'studio-fullscreen',
