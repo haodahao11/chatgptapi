@@ -3,8 +3,8 @@
     <div v-if="open" class="studio-mobile-history-backdrop" @click.self="$emit('close')">
       <div class="studio-mobile-history">
         <div class="studio-mobile-history-header">
-          <p>历史记录</p>
-          <CloseButton label="关闭历史记录" @click="$emit('close')" />
+          <p>{{ historyLabel }}</p>
+          <CloseButton :label="`关闭${historyLabel}`" @click="$emit('close')" />
         </div>
         <div ref="historyListRef" class="studio-mobile-history-list custom-scrollbar" @scroll="handleWindowScroll">
           <div
@@ -23,7 +23,7 @@
                 class="studio-mobile-history-main"
                 @click="$emit('select', conversation.id); $emit('close')"
               >
-                <span class="studio-mobile-history-title">{{ conversation.title || '未命名对话' }}</span>
+                <span class="studio-mobile-history-title">{{ studioConversationDisplayTitle(conversation) || `未命名${laneLabel}` }}</span>
                 <span class="studio-mobile-history-meta">
                   {{ conversation.messages.length }} 条 · {{ formatTime(conversation.updatedAt) }}
                 </span>
@@ -38,8 +38,8 @@
               <button
                 type="button"
                 class="studio-mobile-history-delete"
-                title="删除对话"
-                aria-label="删除对话"
+                :title="`删除${laneLabel}记录`"
+                :aria-label="`删除${laneLabel}记录`"
                 @click.stop="$emit('delete', conversation.id)"
               >
                 <Icon icon="lucide:trash-2" class="h-3.5 w-3.5" />
@@ -63,10 +63,12 @@ import { Icon } from '@iconify/vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { CloseButton } from 'nanocat-ui'
 import { useWindowedList } from '@/composables/useWindowedList'
-import type { StudioConversation, StudioConversationBadge } from './types'
+import type { StudioConversation, StudioConversationBadge, StudioConversationLane } from './types'
+import { studioConversationDisplayTitle, studioLaneLabel } from '@/views/studio/studioConversationState'
 
 const props = defineProps<{
   open: boolean
+  lane: StudioConversationLane
   conversations: StudioConversation[]
   activeConversationId: string
   badges: Record<string, StudioConversationBadge>
@@ -85,6 +87,8 @@ const historyTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
   minute: '2-digit',
 })
 const historyListRef = ref<HTMLElement | null>(null)
+const laneLabel = computed(() => studioLaneLabel(props.lane))
+const historyLabel = computed(() => `${laneLabel.value}记录`)
 const shouldWindowHistory = computed(() => props.open && props.conversations.length > 36)
 const {
   visibleItems: visibleConversationEntries,

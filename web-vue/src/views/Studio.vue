@@ -2,6 +2,7 @@
   <div class="studio-workspace" :class="{ 'is-fullscreen': isFullscreen }" :style="workspaceStyle">
     <div class="studio-sidebar-wrap">
       <StudioHistoryPanel
+        :lane="conversationLane"
         :conversations="visibleConversations"
         :active-conversation-id="activeConversationId"
         :badges="conversationBadges"
@@ -30,19 +31,18 @@
             variant="ghost"
             icon-only
             root-class="chat-header-icon lg:hidden"
-            title="打开会话列表"
-            aria-label="打开会话列表"
+            :title="`打开${historyLabel}`"
+            :aria-label="`打开${historyLabel}`"
             @click="openMobileHistory"
           >
             <Icon icon="lucide:panel-left-open" class="h-4 w-4" />
           </Button>
           <div class="min-w-0">
-            <div class="chat-header-name">{{ activeConversation?.title || '新对话' }}</div>
+            <div class="chat-header-name">{{ activeConversationTitle }}</div>
             <div class="chat-header-subtitle">{{ activeHeaderSubtitle }}</div>
             <div v-if="!authStore.isAdmin" class="chat-header-quota" aria-live="polite">
-              <span>对话额度 {{ formatQuota(authStore.quota.chat_remaining) }}</span>
-              <span class="chat-header-quota-sep">·</span>
-              <span>画图额度 {{ formatQuota(authStore.quota.image_remaining) }}</span>
+              <span v-if="conversationLane === 'image'">生图额度 {{ formatQuota(authStore.quota.image_remaining) }}</span>
+              <span v-else>对话额度 {{ formatQuota(authStore.quota.chat_remaining) }}</span>
             </div>
           </div>
         </div>
@@ -50,7 +50,7 @@
         <div class="chat-header-actions">
           <Button size="sm" variant="outline" root-class="chat-header-action-button" @click="createConversation()">
             <Icon icon="lucide:plus" class="h-3.5 w-3.5" />
-            <span class="chat-header-action-label hidden sm:inline">新对话</span>
+            <span class="chat-header-action-label hidden sm:inline">{{ newConversationTitle }}</span>
           </Button>
           <Button
             size="sm"
@@ -80,6 +80,7 @@
         <div class="studio-conversation-column">
           <StudioMessageList
             ref="messageListRef"
+            :lane="conversationLane"
             :conversation="activeConversation"
             :conversations-count="visibleConversations.length"
             :task-by-id="taskById"
@@ -176,6 +177,7 @@
 
     <StudioMobileHistory
       :open="isMobileHistoryOpen"
+      :lane="conversationLane"
       :conversations="visibleConversations"
       :active-conversation-id="activeConversationId"
       :badges="conversationBadges"
@@ -247,6 +249,9 @@ import {
 import {
   buildStudioConversationLookup,
   buildStudioConversationRuntimeIndex,
+  studioConversationDisplayTitle,
+  studioLaneLabel,
+  studioNewConversationTitle,
   type StudioConversationLookup,
   type StudioConversationRuntimeIndex,
 } from '@/views/studio/studioConversationState'
@@ -375,6 +380,8 @@ const conversations = ref<StudioConversation[]>(persistedConversationState.conve
 const activeImageConversationId = ref(persistedConversationState.activeImageConversationId)
 const activeChatConversationId = ref(persistedConversationState.activeChatConversationId)
 const conversationLane = computed<StudioConversationLane>(() => composeMode.value === 'image' ? 'image' : 'chat')
+const historyLabel = computed(() => `${studioLaneLabel(conversationLane.value)}记录`)
+const newConversationTitle = computed(() => studioNewConversationTitle(conversationLane.value))
 const visibleConversations = computed(() => conversations.value.filter((item) => item.lane === conversationLane.value))
 const activeConversationId = computed({
   get: () => {
@@ -465,14 +472,17 @@ const activeHeaderSubtitle = computed(() => {
   if (isStreaming.value) return '正在回复'
   if (isSending.value) {
     if (composeMode.value === 'search') return '正在搜索'
-    if (composeMode.value === 'image') return '正在提交图片'
+    if (composeMode.value === 'image') return '正在提交生图任务'
     if (composeMode.value === 'file') return '正在提交文件任务'
     return '正在请求'
   }
   if (activeRunningTaskCount.value > 0) return `处理中 ${activeRunningTaskCount.value}`
   const count = activeConversation.value?.messages.length || 0
-  return count ? `${count} 条消息` : '准备就绪'
+  return count ? `${count} 条${conversationLane.value === 'image' ? '记录' : '消息'}` : '准备就绪'
 })
+const activeConversationTitle = computed(() => activeConversation.value
+  ? studioConversationDisplayTitle(activeConversation.value)
+  : newConversationTitle.value)
 
 function clearSearchSourceHighlight() {
   highlightedSearchSourceIndex.value = null
@@ -522,7 +532,18 @@ function bindSearchSourceLayoutObserver() {
   searchSourceLayoutObserver.observe(element)
 }
 
-watch(activeConversationId, closeSearchSourcePanel)
+function hydrateActiveConversationReferences() {
+  const conversation = activeConversation.value
+  if (!conversation?.messages.some((message) => message.referenceImages?.length)) return
+  void hydrateStudioReferenceImages([conversation])
+    .then(() => conversationPersistenceRuntime.scheduleConversations())
+    .catch((error) => console.error('Studio 参考图恢复失败', error))
+}
+
+watch([conversationLane, activeConversationId], () => {
+  closeSearchSourcePanel()
+  hydrateActiveConversationReferences()
+})
 watch(activeSearchSourceMessage, (message) => {
   if (!message && searchPanelMessageId.value) closeSearchSourcePanel()
 })
@@ -621,9 +642,10 @@ function reorderConversation(sourceId: string, targetId: string) {
 async function deleteConversation(id: string) {
   const conversation = conversationActionsRuntime.prepareDeleteConversation(id)
   if (!conversation) return
+  const title = studioConversationDisplayTitle(conversation)
   const ok = await confirmDialog.ask({
-    title: '删除对话',
-    message: `确定删除“${conversation.title || '未命名对话'}”吗？本地历史会被移除。`,
+    title: `删除${historyLabel.value}`,
+    message: `确定删除“${title}”吗？本地${historyLabel.value}会被移除。`,
     confirmText: '删除',
     cancelText: '取消',
   })
@@ -633,9 +655,10 @@ async function deleteConversation(id: string) {
 
 async function confirmClearHistory() {
   if (!conversationActionsRuntime.prepareClearHistory()) return
+  const filesNote = conversationLane.value === 'image' ? '已生成的图片文件不会删除。' : ''
   const ok = await confirmDialog.ask({
-    title: '清空历史',
-    message: '确定清空当前页面的本地历史吗？已生成的图片文件不会删除。',
+    title: `清空${historyLabel.value}`,
+    message: `确定清空当前页面的本地${historyLabel.value}吗？${filesNote}`,
     confirmText: '清空',
     cancelText: '取消',
   })
@@ -647,9 +670,10 @@ async function confirmClearHistory() {
 async function clearCurrentConversation() {
   const conversation = activeConversation.value
   if (!conversation?.messages.length) return
+  const title = studioConversationDisplayTitle(conversation)
   const ok = await confirmDialog.ask({
-    title: '清空当前对话',
-    message: `确定清空“${conversation.title || '未命名对话'}”中的消息吗？`,
+    title: `清空当前${historyLabel.value}`,
+    message: `确定清空“${title}”中的内容吗？`,
     confirmText: '清空',
     cancelText: '取消',
   })
@@ -1018,11 +1042,7 @@ function formatQuota(value: number): string {
 onMounted(() => {
   void authStore.refreshQuota()
   bindSearchSourceLayoutObserver()
-  if (conversations.value.length) {
-    void hydrateStudioReferenceImages(conversations.value)
-      .then(() => conversationPersistenceRuntime.scheduleConversations())
-      .catch((error) => console.error('Studio 参考图恢复失败', error))
-  }
+  hydrateActiveConversationReferences()
 })
 
 onBeforeUnmount(() => {

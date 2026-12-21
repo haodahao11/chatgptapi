@@ -3,6 +3,7 @@ import type {
   StudioChatAttachment,
   StudioConversation,
   StudioConversationBadgeState,
+  StudioConversationLane,
   StudioImageCompareSource,
   StudioMessage,
   StudioMessageStatus,
@@ -54,6 +55,22 @@ export function createStudioId(prefix: string) {
 export function buildStudioConversationTitle(content: string) {
   const title = content.trim().replace(/\s+/g, ' ')
   return title.length > 18 ? `${title.slice(0, 18)}...` : title || '新对话'
+}
+
+export function studioLaneLabel(lane: StudioConversationLane) {
+  return lane === 'image' ? '生图' : '对话'
+}
+
+export function studioNewConversationTitle(lane: StudioConversationLane) {
+  return lane === 'image' ? '新生图' : '新对话'
+}
+
+export function studioConversationDisplayTitle(conversation: StudioConversation) {
+  const title = cleanStudioText(conversation.title)
+  if (!title || (conversation.lane === 'image' && title === '新对话')) {
+    return studioNewConversationTitle(conversation.lane)
+  }
+  return title
 }
 
 export function loadStudioConversations(): StudioConversation[] {
@@ -158,12 +175,13 @@ function normalizeStudioConversation(item: unknown): StudioConversation | null {
   const messages = Array.isArray(raw.messages)
     ? raw.messages.map(normalizeStudioMessage).filter((message): message is StudioMessage => Boolean(message)).slice(-160)
     : []
+  const lane = raw.lane === 'chat' ? 'chat' : 'image'
   return {
     id: cleanStudioText(raw.id) || createStudioId('studio'),
-    title: cleanStudioText(raw.title) || '新对话',
+    title: cleanStudioText(raw.title) || studioNewConversationTitle(lane),
     createdAt: cleanStudioText(raw.createdAt) || new Date().toISOString(),
     updatedAt: cleanStudioText(raw.updatedAt) || new Date().toISOString(),
-    lane: raw.lane === 'chat' ? 'chat' : 'image',
+    lane,
     messages,
   }
 }

@@ -2,9 +2,9 @@
   <aside class="studio-history-panel">
     <div class="studio-history-header">
       <div class="studio-history-title-row">
-        <span class="studio-history-heading">对话</span>
+        <span class="studio-history-heading">{{ historyLabel }}</span>
         <div class="studio-history-actions">
-          <Button size="sm" variant="outline" icon-only root-class="rounded-xl" title="新对话" @click="$emit('create')">
+          <Button size="sm" variant="outline" icon-only root-class="rounded-xl" :title="newItemLabel" @click="$emit('create')">
             <Icon icon="lucide:plus" class="h-4 w-4" />
           </Button>
           <Button
@@ -13,7 +13,7 @@
             icon-only
             root-class="rounded-xl"
             :disabled="!conversations.length"
-            title="清空历史记录"
+            :title="`清空${historyLabel}`"
             @click="$emit('clear')"
           >
             <Icon icon="lucide:trash-2" class="h-4 w-4" />
@@ -24,7 +24,7 @@
 
     <label class="studio-history-search ui-input">
       <Icon icon="lucide:search" class="h-3.5 w-3.5 shrink-0" />
-      <input v-model="query" placeholder="搜索对话" />
+      <input v-model="query" :placeholder="`搜索${laneLabel}`" />
     </label>
 
     <div ref="historyListRef" class="studio-history-list custom-scrollbar" @scroll="handleWindowScroll">
@@ -66,7 +66,7 @@
               :ref="setEditInputRef"
               v-model="editingTitle"
               maxlength="80"
-              aria-label="对话标题"
+              :aria-label="`${laneLabel}标题`"
               @keydown.esc.prevent="cancelRename"
               @blur="commitRename(conversation.id)"
             />
@@ -79,9 +79,9 @@
             @click="handleSelect(conversation.id)"
             @dblclick.stop="beginRename(conversation)"
           >
-            <span class="studio-history-title">{{ conversation.title || '未命名对话' }}</span>
+            <span class="studio-history-title">{{ studioConversationDisplayTitle(conversation) || `未命名${laneLabel}` }}</span>
             <span class="studio-history-meta">
-              <span>{{ conversation.messages.length ? `${conversation.messages.length} 条` : '空对话' }}</span>
+              <span>{{ conversation.messages.length ? `${conversation.messages.length} 条` : '尚未开始' }}</span>
               <span aria-hidden="true">·</span>
               <span>{{ formatConversationTime(conversation) }}</span>
             </span>
@@ -97,8 +97,8 @@
             <button
               type="button"
               class="studio-history-icon"
-              title="重命名"
-              aria-label="重命名对话"
+              :title="`重命名${laneLabel}记录`"
+              :aria-label="`重命名${laneLabel}记录`"
               @click.stop="beginRename(conversation)"
             >
               <Icon icon="lucide:pencil" class="h-3 w-3" />
@@ -106,8 +106,8 @@
             <button
               type="button"
               class="studio-history-icon is-danger"
-              title="删除对话"
-              aria-label="删除对话"
+              :title="`删除${laneLabel}记录`"
+              :aria-label="`删除${laneLabel}记录`"
               @click.stop="$emit('delete', conversation.id)"
             >
               <Icon icon="lucide:trash-2" class="h-3 w-3" />
@@ -124,7 +124,7 @@
       ></div>
 
       <div v-if="!filteredConversations.length" class="studio-history-empty">
-        {{ query.trim() ? '没有匹配的对话' : '输入提示词后会在这里显示对话历史。' }}
+        {{ query.trim() ? `没有匹配的${laneLabel}记录` : emptyHistoryHint }}
       </div>
     </div>
   </aside>
@@ -135,9 +135,11 @@ import { Icon } from '@iconify/vue'
 import { Button } from 'nanocat-ui'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useWindowedList } from '@/composables/useWindowedList'
-import type { StudioConversation, StudioConversationBadge } from './types'
+import type { StudioConversation, StudioConversationBadge, StudioConversationLane } from './types'
+import { studioConversationDisplayTitle, studioLaneLabel, studioNewConversationTitle } from '@/views/studio/studioConversationState'
 
 const props = defineProps<{
+  lane: StudioConversationLane
   conversations: StudioConversation[]
   activeConversationId: string
   badges: Record<string, StudioConversationBadge>
@@ -157,6 +159,12 @@ const editingTitle = ref('')
 const editInputRef = ref<HTMLInputElement | null>(null)
 const historyListRef = ref<HTMLElement | null>(null)
 const query = ref('')
+const laneLabel = computed(() => studioLaneLabel(props.lane))
+const historyLabel = computed(() => `${laneLabel.value}记录`)
+const newItemLabel = computed(() => studioNewConversationTitle(props.lane))
+const emptyHistoryHint = computed(() => props.lane === 'image'
+  ? '输入提示词后会在这里显示生图记录。'
+  : '输入消息后会在这里显示对话记录。')
 const draggedId = ref('')
 const dropTargetId = ref('')
 const searchIndexCache = new Map<string, { signature: string; text: string }>()
@@ -254,7 +262,7 @@ function conversationSearchText(conversation: StudioConversation) {
 
 function beginRename(conversation: StudioConversation) {
   editingId.value = conversation.id
-  editingTitle.value = conversation.title || '未命名对话'
+  editingTitle.value = studioConversationDisplayTitle(conversation)
   void nextTick(() => {
     editInputRef.value?.focus()
     editInputRef.value?.select()

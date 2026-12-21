@@ -3,6 +3,7 @@ import type { StudioConversation, StudioConversationBadgeState, StudioConversati
 import {
   buildStudioConversationTitle,
   createStudioId,
+  studioNewConversationTitle,
   type StudioConversationLookup,
 } from './studioConversationState'
 import type { StudioConversationPersistenceRuntime } from './studioConversationPersistenceRuntime'
@@ -47,7 +48,7 @@ export function useStudioConversationActionsRuntime(input: StudioConversationAct
     const now = new Date().toISOString()
     const conversation: StudioConversation = {
       id: createStudioId('studio'),
-      title: seedText ? buildStudioConversationTitle(seedText) : '新对话',
+      title: seedText ? buildStudioConversationTitle(seedText) : studioNewConversationTitle(input.lane.value),
       createdAt: now,
       updatedAt: now,
       lane: input.lane.value,
@@ -67,7 +68,7 @@ export function useStudioConversationActionsRuntime(input: StudioConversationAct
     const conversation = input.conversationLookup.value.byId.get(conversationId)
     if (!conversation || conversation.lane !== input.lane.value) return
     const nextTitle = title.trim()
-    conversation.title = nextTitle || '新对话'
+    conversation.title = nextTitle || studioNewConversationTitle(input.lane.value)
     touchConversation(conversation)
   }
 
@@ -129,7 +130,7 @@ export function useStudioConversationActionsRuntime(input: StudioConversationAct
     if (!conversation || conversation.lane !== input.lane.value || !conversation.messages.length) return null
     input.hooks.cancelMessageEdit()
     conversation.messages = []
-    conversation.title = '新对话'
+    conversation.title = studioNewConversationTitle(input.lane.value)
     clearConversationNotice(conversation.id)
     touchConversation(conversation)
     input.hooks.resetTasks(input.lane.value)

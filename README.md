@@ -47,13 +47,13 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 安装时可选择 SQLite、本地 PostgreSQL 18 容器或已有 PostgreSQL URL。SQLite 无需额外配置；本地 PostgreSQL 由 Compose 自动启动并持久化。
 
-固定安装 `v3.3.37`：
+固定安装 `v3.3.38`：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.37/deploy/install.sh | sudo bash -s -- --branch v3.3.37
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.38/deploy/install.sh | sudo bash -s -- --branch v3.3.38
 ```
 
-已有 Compose 部署需要固定本版镜像时，在 `.env` 中设置 `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.37`，再执行 `docker compose pull app` 和 `docker compose up -d app`。请先确认该版本镜像已构建并推送完成；私有仓库或私有镜像需要具备相应读取权限。
+已有 Compose 部署需要固定本版镜像时，在 `.env` 中设置 `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.38`，再执行 `docker compose pull app` 和 `docker compose up -d app`。请先确认该版本镜像已构建并推送完成；私有仓库或私有镜像需要具备相应读取权限。
 
 ### Docker Compose
 
@@ -117,6 +117,12 @@ DATABASE_URL=postgresql://user:password@host:5432/database
 GIF 请求下载到非 GIF 内容时返回独立错误码 `image_output_format_mismatch`；管理员可在对内错误中查看期望格式、实际格式和文件字节数，用户端保持通用报错。
 
 “系统设置 → 基础配置”可分别设置图片、日志的保留时长（小时）和清理间隔（分钟）；两项间隔默认 30 分钟，最少 1 分钟。保存清理策略后，对应类型立即按新策略执行一轮，后续按各自间隔调度，无需重启。CF 图床管理记录跟随图片保留时长和清理间隔，关联标签、缩略图缓存一并移除，图床原图保留。清理预览单独统计 CF 图床记录，不增加图床请求。
+
+## v3.3.38 更新
+
+- 服务端输入图片 URL 通过直连下载器获取，不使用图片生成代理出口；既有公网校验、下载限制和图片存储/图床网络行为保持不变。
+- 生图历史的新会话提示使用“新生图”；切换历史时按需恢复当前会话的参考图。
+- Chat Completions 与 Responses 缓存按协议隔离，避免相同输入命中不兼容响应。
 
 ## v3.3.37 更新
 

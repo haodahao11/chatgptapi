@@ -384,7 +384,7 @@ def handle(body: dict[str, Any]) -> dict[str, Any] | Iterator[dict[str, Any]]:
         if is_web_search_chat_request(body) and not has_unsupported_tools(body, WEB_SEARCH_TOOL_TYPES):
             return stream_web_search_chat_completion(messages, model)
         thinking_effort = thinking_effort_from_body(body)
-        key = cache_key(body, messages, stream=True)
+        key = cache_key(body, messages, protocol="chat_completions", stream=True)
         return chat_completion_cache.get_or_compute_stream(
             key,
             lambda: stream_text_chat_completion(text_backend(), messages, model, thinking_effort),
@@ -395,7 +395,7 @@ def handle(body: dict[str, Any]) -> dict[str, Any] | Iterator[dict[str, Any]]:
     if is_web_search_chat_request(body) and not has_unsupported_tools(body, WEB_SEARCH_TOOL_TYPES):
         return web_search_chat_response(messages, model)
     thinking_effort = thinking_effort_from_body(body)
-    key = cache_key(body, messages, stream=False)
+    key = cache_key(body, messages, protocol="chat_completions", stream=False)
     return chat_completion_cache.get_or_compute_response(
         key,
         lambda: text_completion_response(model, messages, thinking_effort),

@@ -466,7 +466,7 @@ def response_events(body: dict[str, Any]) -> Iterator[dict[str, Any]]:
         if has_web_search_tool(body) and not has_unsupported_response_tools(body):
             yield from stream_web_search_response(body, messages)
             return
-        key = cache_key(body, messages, stream=bool(body.get("stream")))
+        key = cache_key(body, messages, protocol="responses", stream=bool(body.get("stream")))
         yield from chat_completion_cache.get_or_compute_stream(
             key,
             lambda: stream_text_response(text_backend(), body, messages),

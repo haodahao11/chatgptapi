@@ -2,8 +2,9 @@
   <section class="studio-chat-panel" :class="{ 'is-fullscreen': fullscreen }">
     <div ref="scrollEl" class="studio-chat-scroll custom-scrollbar" @scroll="handleScroll">
       <div v-if="!displayedConversation || !displayedConversation.messages.length" class="studio-chat-empty">
-        <h1>对话画图</h1>
-        <p>输入文字可以直接对话；切到画图后，在同一个窗口里生成图片、上传参考图和继续编辑。</p>
+        <h1>{{ lane === 'image' ? '开始生图' : '开始对话' }}</h1>
+        <p v-if="lane === 'image'">输入画面描述，可上传参考图并调整图片参数后开始生成。</p>
+        <p v-else>输入消息即可开始对话，也可以切换搜索或文件功能。</p>
       </div>
 
       <div v-else ref="turnsEl" class="studio-turns">
@@ -61,6 +62,7 @@ import StudioMessageItem, {
 } from './StudioMessageItem.vue'
 import type {
   StudioConversation,
+  StudioConversationLane,
   StudioImageAssetView,
   StudioImageCompareSource,
   StudioMessage,
@@ -69,6 +71,7 @@ import type {
 } from './types'
 
 const props = defineProps<{
+  lane: StudioConversationLane
   conversation: StudioConversation | null
   conversationsCount: number
   taskById: Map<string, ImageTask>
