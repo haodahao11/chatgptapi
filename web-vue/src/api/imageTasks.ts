@@ -72,9 +72,9 @@ export interface CreateEditTaskInput extends CreateGenerationTaskInput {
 /** 2.6 系列支持 GIF/SVG 输出 */
 export const NEW_IMAGE_MODEL = 'gpt-image-2.6'
 export const DEFAULT_IMAGE_MODEL = NEW_IMAGE_MODEL
-export const DEFAULT_IMAGE_QUALITY = 'auto'
+export const DEFAULT_IMAGE_QUALITY = 'medium'
 export const DEFAULT_IMAGE_SIZE = 'auto'
-export const DEFAULT_IMAGE_OUTPUT_FORMAT = 'png'
+export const DEFAULT_IMAGE_OUTPUT_FORMAT = 'jpeg'
 /** 模型目录接口不可用时使用的画图模型预设（含 2.6 系列） */
 export const IMAGE_MODEL_PRESETS = [
   'gpt-image-2.6',
@@ -387,9 +387,9 @@ async function createEditForm(input: CreateEditTaskInput) {
   form.append('model', input.model || DEFAULT_IMAGE_MODEL)
   form.append('n', String(normalizeImageCount(input.n)))
   form.append('quality', input.quality || DEFAULT_IMAGE_QUALITY)
-  // 默认 PNG 不显式传参，保持既有提示词与任务形状不变。
+  // 显式传递所选格式，避免前端默认 JPG 与后端缺省 PNG 不一致。
   const outputFormat = normalizeImageOutputFormat(input.outputFormat)
-  if (outputFormat !== DEFAULT_IMAGE_OUTPUT_FORMAT) form.append('output_format', outputFormat)
+  form.append('output_format', outputFormat)
   if (input.frameCount !== undefined && input.frameCount !== '') {
     form.append('frame_count', String(input.frameCount))
   }
@@ -458,7 +458,7 @@ export const imageTasksApi = {
       quality: input.quality || DEFAULT_IMAGE_QUALITY,
     }
     const outputFormat = normalizeImageOutputFormat(input.outputFormat)
-    if (outputFormat !== DEFAULT_IMAGE_OUTPUT_FORMAT) body.output_format = outputFormat
+    body.output_format = outputFormat
     if (input.frameCount !== undefined && input.frameCount !== '') {
       body.frame_count = input.frameCount
     }

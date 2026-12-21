@@ -234,6 +234,23 @@
                     <p class="studio-size-current">点击选择 1 至 {{ props.imageMaxN }} 张</p>
                   </div>
                   <div class="studio-size-section">
+                    <div class="studio-size-label">质量</div>
+                    <div class="studio-choice-grid is-quality">
+                      <Button
+                        v-for="option in imageQualityOptions"
+                        :key="option.value"
+                        size="sm"
+                        :variant="props.imageForm.quality === option.value ? 'primary' : 'outline'"
+                        block
+                        root-class="studio-choice-button"
+                        :disabled="isSending"
+                        @click="emit('update:imageQuality', option.value)"
+                      >
+                        {{ option.label }}
+                      </Button>
+                    </div>
+                  </div>
+                  <div class="studio-size-section">
                     <div class="studio-size-label">格式</div>
                     <div class="studio-choice-grid is-format">
                       <Button
@@ -421,6 +438,7 @@ const emit = defineEmits<{
   'update:imageModel': [model: string]
   'update:imageSize': [size: string]
   'update:imageCount': [count: number]
+  'update:imageQuality': [quality: string]
   'update:imageOutputFormat': [format: string]
   'update:imageFrameCount': [frameCount: string]
   'update:imageFrameDurationMs': [frameDurationMs: string]
@@ -460,6 +478,13 @@ const chatModeOptions: Array<{ label: string; value: StudioComposeMode }> = [
 const fileKindOptions: Array<{ label: string; value: StudioFileKind }> = [
   { label: 'PPT', value: 'ppt' },
   { label: 'PSD', value: 'psd' },
+]
+
+const imageQualityOptions = [
+  { label: '自动', value: 'auto' },
+  { label: '低', value: 'low' },
+  { label: '中', value: 'medium' },
+  { label: '高', value: 'high' },
 ]
 
 const textValue = computed({
@@ -551,10 +576,11 @@ const dragOverlayIcon = computed(() => (canAttachFileDocuments.value ? 'lucide:p
 const dragOverlayText = computed(() => (canAttachFileDocuments.value ? '松开以添加文件或参考图' : '松开以添加参考图'))
 const imageSummaryLabel = computed(() => {
   const count = props.imageForm.n > 1 ? ` · ${props.imageForm.n} 张` : ''
-  const format = props.imageForm.outputFormat && props.imageForm.outputFormat !== 'png'
-    ? ` · ${props.imageForm.outputFormat.toUpperCase()}`
+  const quality = imageQualityOptions.find((option) => option.value === props.imageForm.quality)?.label || '中'
+  const format = props.imageForm.outputFormat
+    ? ` · ${props.imageOutputFormats.find((option) => option.value === props.imageForm.outputFormat)?.label || props.imageForm.outputFormat.toUpperCase()}`
     : ''
-  return `${formatImageSizeLabel(props.imageForm.size)}${count}${format}`
+  return `${formatImageSizeLabel(props.imageForm.size)} · ${quality}${count}${format}`
 })
 const imagePlaceholder = computed(() => props.references.length ? '描述你想如何修改参考图' : '输入你想生成的画面，也可以粘贴或拖入参考图')
 const chatPlaceholder = computed(() => props.references.length ? '描述你想让模型识别或分析的图片' : '输入消息，Enter 发送，Shift+Enter 换行')

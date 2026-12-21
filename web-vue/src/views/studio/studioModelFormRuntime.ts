@@ -51,7 +51,26 @@ export function useStudioModelFormRuntime(hasReferences: Readonly<Ref<boolean>>)
   function outputFormatsForRequest(model: string, withReferences: boolean) {
     const formatsByModel = catalog.value?.capabilities.image_output_formats
     const formats = formatsByModel && Object.hasOwn(formatsByModel, model) ? formatsByModel[model] : []
-    return formats.filter((item) => !withReferences || item.supports_edit)
+    const displayFormats = [
+      { value: 'jpeg', label: 'JPG' },
+      { value: 'webp', label: 'WebP' },
+      { value: 'png', label: 'PNG' },
+      { value: 'gif', label: 'GIF' },
+      { value: 'svg', label: 'SVG' },
+    ]
+    return formats
+      .filter((item) => !withReferences || item.supports_edit)
+      .map((item) => ({
+        ...item,
+        label: displayFormats.find((format) => format.value === item.value)?.label || item.label,
+      }))
+      .sort((left, right) => {
+        const rank = (value: string) => {
+          const index = displayFormats.findIndex((format) => format.value === value)
+          return index < 0 ? displayFormats.length : index
+        }
+        return rank(left.value) - rank(right.value)
+      })
   }
   const imageOutputFormats = computed(() => outputFormatsForRequest(imageForm.model, hasReferences.value))
   const imageMaxN = computed(() => {

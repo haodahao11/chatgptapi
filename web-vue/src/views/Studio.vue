@@ -121,6 +121,7 @@
             @update:image-model="imageForm.model = $event"
             @update:image-size="imageForm.size = $event"
             @update:image-count="setImageCount"
+            @update:image-quality="imageForm.quality = $event"
             @update:image-output-format="modelFormRuntime.setImageOutputFormat"
             @update:image-frame-count="imageForm.frameCount = $event"
             @update:image-frame-duration-ms="imageForm.frameDurationMs = $event"
