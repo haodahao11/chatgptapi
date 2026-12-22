@@ -3,7 +3,6 @@ from __future__ import annotations
 import base64
 import os
 import hashlib
-import io
 import json
 import re
 import time
@@ -22,7 +21,6 @@ from uuid import uuid4
 import tiktoken
 from curl_cffi.requests import exceptions as curl_exceptions
 from fastapi import HTTPException
-from PIL import Image, ImageOps
 
 from services.account_service import ImageAccountSelectionError, account_service
 from services.config import config
@@ -45,6 +43,7 @@ from services.image_failure import (
     public_image_error_message,
     terminal_assistant_text,
 )
+from services.image_input import ImageInput, cleanup_image_inputs
 from services.image_storage_service import image_storage_service
 from services.image_upscale_service import upscale_image_if_needed
 from services.openai_backend_api import OpenAIBackendAPI
@@ -326,18 +325,30 @@ def _download_image_bytes_with_monitor(
         index: int,
         total: int,
         path: str = "",
-) -> list[bytes]:
-    download_started = time.perf_counter()
+) -> Iterator[bytes]:
     if image_urls:
         backend.image_generation_completed = True
     _monitor_image_stage(request, "image_downloading", index=index, total=total)
+    download_bytes = 0
+    image_count = 0
+    download_ms = 0
+    download_iterator = iter(backend.download_image_bytes(image_urls))
     try:
-        downloaded_images = backend.download_image_bytes(image_urls)
+        while True:
+            next_started = time.perf_counter()
+            try:
+                image_data = next(download_iterator)
+            except StopIteration:
+                break
+            finally:
+                download_ms += _elapsed_ms(next_started)
+            image_count += 1
+            download_bytes += len(image_data)
+            yield image_data
     except Exception as exc:
         if not getattr(exc, "conversation_id", ""):
             setattr(exc, "conversation_id", conversation_id)
         if request.trace_image_perf:
-            download_ms = _elapsed_ms(download_started)
             _monitor_image_stage(
                 request,
                 "image_download_failed",
@@ -361,36 +372,36 @@ def _download_image_bytes_with_monitor(
                 log_payload["path"] = path
             logger.warning(log_payload)
         raise
-    if request.trace_image_perf:
-        download_ms = _elapsed_ms(download_started)
-        download_bytes = sum(len(image) for image in downloaded_images)
-        download_kbps = int((download_bytes / 1024) / (download_ms / 1000)) if download_ms > 0 else 0
-        _monitor_image_stage(
-            request,
-            "image_download_done",
-            conversation_id=conversation_id,
-            download_ms=download_ms,
-            download_bytes=download_bytes,
-            download_kbps=download_kbps,
-            url_count=len(image_urls),
-            image_count=len(downloaded_images),
-            index=index,
-            total=total,
-        )
-        log_payload = {
-            "event": "image_download_done",
-            "call_id": request.call_id,
-            "conversation_id": conversation_id,
-            "download_ms": download_ms,
-            "download_bytes": download_bytes,
-            "download_kbps": download_kbps,
-            "url_count": len(image_urls),
-            "image_count": len(downloaded_images),
-        }
-        if path:
-            log_payload["path"] = path
-        logger.info(log_payload)
-    return downloaded_images
+    else:
+        if request.trace_image_perf:
+            download_kbps = int((download_bytes / 1024) / (download_ms / 1000)) if download_ms > 0 else 0
+            _monitor_image_stage(
+                request,
+                "image_download_done",
+                conversation_id=conversation_id,
+                download_ms=download_ms,
+                download_bytes=download_bytes,
+                download_kbps=download_kbps,
+                url_count=len(image_urls),
+                image_count=image_count,
+                index=index,
+                total=total,
+            )
+            log_payload = {
+                "event": "image_download_done",
+                "call_id": request.call_id,
+                "conversation_id": conversation_id,
+                "download_ms": download_ms,
+                "download_bytes": download_bytes,
+                "download_kbps": download_kbps,
+                "url_count": len(image_urls),
+                "image_count": image_count,
+            }
+            if path:
+                log_payload["path"] = path
+            logger.info(log_payload)
+    finally:
+        close_iterator(download_iterator)
 
 
 def is_token_invalid_error(message: str) -> bool:
@@ -1013,40 +1024,8 @@ def count_text_tokens(text: str, model: str) -> int:
     return len(encoding_for_model(model).encode(text))
 
 
-def convert_image_bytes(image_data: bytes, output_format: object) -> bytes:
-    """按请求格式重新编码静态图片，JPEG 的透明区域使用白色背景。"""
-    normalized = normalize_image_output_format(output_format)
-    if normalized not in {"png", "jpeg", "webp"}:
-        return image_data
-    try:
-        with Image.open(io.BytesIO(image_data)) as source:
-            source.seek(0)
-            image = ImageOps.exif_transpose(source)
-        output = io.BytesIO()
-        if normalized == "jpeg":
-            if image.mode in {"RGBA", "LA", "PA"} or "transparency" in image.info:
-                rgba = image.convert("RGBA")
-                background = Image.new("RGB", rgba.size, (255, 255, 255))
-                background.paste(rgba, mask=rgba.getchannel("A"))
-                image = background
-            elif image.mode not in {"RGB", "L"}:
-                image = image.convert("RGB")
-            image.save(output, format="JPEG", quality=95, subsampling=0)
-        elif normalized == "webp":
-            if image.mode not in {"RGB", "RGBA"}:
-                image = image.convert("RGBA" if "transparency" in image.info or "A" in image.getbands() else "RGB")
-            image.save(output, format="WEBP", quality=95, method=4)
-        else:
-            if image.mode not in {"1", "L", "LA", "P", "RGB", "RGBA", "I", "I;16"}:
-                image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
-            image.save(output, format="PNG", optimize=True)
-        return output.getvalue()
-    except Exception as exc:
-        raise ImageDownloadError(f"图片转换为 {normalized.upper()} 失败") from exc
-
-
 def format_image_result(
-    items: list[dict[str, Any]],
+    items: Iterable[dict[str, Any]],
     prompt: str,
     response_format: str,
     base_url: str | None = None,
@@ -1058,11 +1037,7 @@ def format_image_result(
 ) -> dict[str, Any]:
     data: list[dict[str, Any]] = []
     image_urls: list[str] = []
-    normalized_format = _image_output_format(output_format)
-    candidates: list[tuple[bytes, str, str]] = []
-    rejected_images: list[dict[str, Any]] = []
-    rejected_image_count = 0
-    for item_index, item in enumerate(items, start=1):
+    for item in items:
         # 下载和 SVG 生成路径已有原始字节，避免内部 Base64 编码后立即解码。
         image_bytes = item.get("image_bytes")
         if not isinstance(image_bytes, bytes):
@@ -1073,58 +1048,18 @@ def format_image_result(
         revised_prompt = str(item.get("revised_prompt") or prompt).strip() or prompt
         # 文件头优先，避免沿用上游错误或转换前的 MIME。
         item_mime = str(item.get("mime_type") or "").strip().lower()
-        image_mime = image_mime_from_bytes(
-            image_bytes,
-            fallback="" if normalized_format == "gif" else item_mime or "image/png",
-        )
-        # 同一结果可能同时包含 GIF 和其他图片；先筛选完毕，再开始落盘。
-        if normalized_format == "gif" and image_mime != "image/gif":
-            rejected_image_count += 1
-            # 只记录格式和字节数，限制诊断条数，不记录图片内容或下载地址。
-            if len(rejected_images) < 10:
-                rejected_images.append({
-                    "index": item_index,
-                    "actual_format": image_format_from_mime(image_mime) or "unknown",
-                    "actual_mime_type": image_mime or "unknown",
-                    "size_bytes": len(image_bytes),
-                })
-            continue
-        candidates.append((image_bytes, image_mime, revised_prompt))
-
-    if normalized_format == "gif" and not candidates:
-        raise ImageGenerationError(
-            "上游未返回 GIF 图片",
-            failure=image_failure(
-                "image_output_format_mismatch",
-                raw_detail={
-                    "expected_format": normalized_format,
-                    "expected_mime_type": "image/gif",
-                    "received_image_count": rejected_image_count,
-                    "received_images": rejected_images,
-                    "diagnostic_truncated": rejected_image_count > len(rejected_images),
-                },
-            ),
-        )
-
-    for image_bytes, image_mime, revised_prompt in candidates:
-        if image_mime == "image/svg+xml" or normalized_format == "svg":
-            # SVG 保留模型返回的原始 XML 字节，不能经过 Pillow 或 XML 重序列化。
-            image_mime = "image/svg+xml"
+        image_mime = image_mime_from_bytes(image_bytes, fallback=item_mime or "image/png")
+        if image_mime == "image/svg+xml":
+            # SVG 原样保留，既不放大也不经过栅格格式转换。
             if svg_dimensions(image_bytes) is None:
                 raise ImageGenerationError(
                     "上游未返回有效的静态 SVG 文档",
                     failure=image_failure("upstream_error"),
                 )
-            if normalized_format and normalized_format != "svg":
-                raise ImageDownloadError("上游返回 SVG，无法转换为请求的图片格式")
-        elif image_mime == "image/gif" and normalized_format in {"", "gif"}:
-            # 保留 GIF 原始字节，避免放大或重新编码将动图转成单帧。
-            pass
-        else:
+        elif image_mime != "image/gif":
+            # 放大是单独的显式设置；关闭时原始上游字节直接进入存储。
             image_bytes = upscale_image_if_needed(image_bytes, requested_size)
-            # 最后编码，防止放大引擎再次改变目标格式。
-            image_bytes = convert_image_bytes(image_bytes, normalized_format)
-            image_mime = image_mime_from_bytes(image_bytes)
+            image_mime = image_mime_from_bytes(image_bytes, fallback=image_mime)
         stored_url = save_image_bytes(
             image_bytes,
             base_url,
@@ -1156,7 +1091,7 @@ class ConversationRequest:
     prompt: str = ""
     messages: list[dict[str, Any]] | None = None
     thinking_effort: str = ""
-    images: list[str] | None = None
+    images: list[ImageInput | str] | None = None
     n: int = 1
     size: str | None = None
     quality: str = "auto"
@@ -1980,7 +1915,7 @@ def conversation_events(
     messages: list[dict[str, Any]] | None = None,
     model: str = "auto",
     prompt: str = "",
-    images: list[str] | None = None,
+    images: list[ImageInput | str] | None = None,
     size: str | None = None,
     quality: str = "auto",
     output_format: object = None,
@@ -2659,10 +2594,7 @@ def _image_result_output_from_urls(
         total,
         path=path,
     )
-    image_items = [
-        {"image_bytes": image_data}
-        for image_data in downloaded_images
-    ]
+    image_items = ({"image_bytes": image_data} for image_data in downloaded_images)
     delivery_started = time.perf_counter()
     _monitor_image_stage(request, "image_delivering", index=index, total=total)
     formatted = format_image_result(
@@ -3002,8 +2934,8 @@ def stream_image_outputs(
         failure=failure,
     )
 
-def _codex_response_images(value: Any) -> list[tuple[str, str]]:
-    """从 Codex 响应里抽取图片，返回 (base64 数据, data URL 中的 MIME)。
+def _codex_response_images(value: Any) -> Iterator[tuple[str, str]]:
+    """从单个 Codex 事件中逐项抽取 (base64 数据, data URL 中的 MIME)。
 
     data URL 自带 image/gif 时必须透传，否则 GIF 会被当 PNG 落盘/返回。
     第二项为空串表示未知，由调用方按字节魔数识别。
@@ -3012,22 +2944,19 @@ def _codex_response_images(value: Any) -> list[tuple[str, str]]:
         if value.get("type") == "image_generation_call" and isinstance(value.get("result"), str):
             result = value["result"].strip()
             if not result:
-                return []
+                return
             if result.startswith("data:image/"):
                 header, _, payload = result.partition(",")
                 mime = header[len("data:"):].split(";", 1)[0].strip().lower()
-                return [(payload, mime)]
-            return [(result, "")]
-        images: list[tuple[str, str]] = []
+                yield payload, mime
+                return
+            yield result, ""
+            return
         for item in value.values():
-            images.extend(_codex_response_images(item))
-        return images
-    if isinstance(value, list):
-        images: list[tuple[str, str]] = []
+            yield from _codex_response_images(item)
+    elif isinstance(value, list):
         for item in value:
-            images.extend(_codex_response_images(item))
-        return images
-    return []
+            yield from _codex_response_images(item)
 
 
 def stream_codex_image_outputs(
@@ -3036,32 +2965,66 @@ def stream_codex_image_outputs(
         index: int = 1,
         total: int = 1,
 ) -> Iterator[ImageOutput]:
-    codex_started = time.perf_counter()
     _monitor_image_stage(request, "image_codex_response_start", index=index, total=total)
-    events = list(backend.iter_codex_image_response_events(
-        prompt=request.prompt,
-        images=request.images or [],
-        size=request.size,
-        quality=request.quality,
-    ))
-    images = _codex_response_images(events)
-    if images:
-        backend.image_generation_completed = True
     failure: ImageFailure | None = None
-    for event in events:
-        candidate = classify_upstream_message(event)
-        failure = merge_message_failure(
-            failure,
-            candidate,
+    image_count = 0
+    response_ms = 0
+    delivery_started = 0.0
+
+    def iter_image_items() -> Iterator[dict[str, Any]]:
+        nonlocal failure, image_count, response_ms, delivery_started
+        events = backend.iter_codex_image_response_events(
+            prompt=request.prompt,
+            images=request.images or [],
+            size=request.size,
+            quality=request.quality,
         )
-    if images and failure is not None and failure.capability == "auth":
+        try:
+            while True:
+                event_started = time.perf_counter()
+                try:
+                    event = next(events)
+                except StopIteration:
+                    break
+                finally:
+                    response_ms += _elapsed_ms(event_started)
+                failure = merge_message_failure(failure, classify_upstream_message(event))
+                for image_data, mime_type in _codex_response_images(event):
+                    image_count += 1
+                    backend.image_generation_completed = True
+                    if not delivery_started:
+                        delivery_started = time.perf_counter()
+                        _monitor_image_stage(request, "image_delivering", index=index, total=total)
+                    yield {
+                        "b64_json": image_data,
+                        "mime_type": mime_type,
+                        "revised_prompt": request.prompt,
+                    }
+        finally:
+            close_iterator(events)
+
+    image_items = iter_image_items()
+    try:
+        formatted = format_image_result(
+            image_items,
+            request.prompt,
+            request.response_format,
+            request.base_url,
+            int(time.time()),
+            requested_size=request.size,
+            deadline_monotonic=request.deadline_monotonic or None,
+            output_format=request.output_format,
+        )
+    finally:
+        close_iterator(image_items)
+    if image_count and failure is not None and failure.capability == "auth":
         backend._schedule_auth_recovery("codex_image_response_after_success")
     if request.trace_image_perf:
         _monitor_image_stage(
             request,
             "image_codex_response_done",
-            response_ms=int((time.perf_counter() - codex_started) * 1000),
-            image_count=len(images),
+            response_ms=response_ms,
+            image_count=image_count,
             index=index,
             total=total,
         )
@@ -3071,10 +3034,10 @@ def stream_codex_image_outputs(
             "model": request.model,
             "index": index,
             "total": total,
-            "response_ms": int((time.perf_counter() - codex_started) * 1000),
-            "image_count": len(images),
+            "response_ms": response_ms,
+            "image_count": image_count,
         })
-    if not images:
+    if not image_count:
         if failure is not None:
             raise ImageGenerationError(
                 "",
@@ -3089,26 +3052,12 @@ def stream_codex_image_outputs(
             "No image result found in response",
             failure=image_failure("no_image_generated"),
         )
-    delivery_started = time.perf_counter()
-    _monitor_image_stage(request, "image_delivering", index=index, total=total)
-    formatted = format_image_result(
-        [
-            {"b64_json": data, "mime_type": mime, "revised_prompt": request.prompt}
-            for data, mime in images
-        ],
-        request.prompt,
-        request.response_format,
-        request.base_url,
-        int(time.time()),
-        requested_size=request.size,
-        deadline_monotonic=request.deadline_monotonic or None,
-        output_format=request.output_format,
-    )
     data = formatted["data"]
-    _monitor_image_stage(
-        request, "image_delivery_done", index=index, total=total,
-        delivery_ms=_elapsed_ms(delivery_started),
-    )
+    if delivery_started:
+        _monitor_image_stage(
+            request, "image_delivery_done", index=index, total=total,
+            delivery_ms=_elapsed_ms(delivery_started),
+        )
     if data:
         yield ImageOutput(
             kind="result",
@@ -3989,6 +3938,14 @@ def _select_image_pool_error(errors: dict[int, Exception]) -> Exception | None:
 
 
 def stream_image_outputs_with_pool(request: ConversationRequest) -> Iterator[ImageOutput]:
+    """并行生成多张图片，并在请求结束后清理本次拥有的临时输入文件。"""
+    try:
+        yield from _stream_image_outputs_with_pool_impl(request)
+    finally:
+        cleanup_image_inputs(request.images)
+
+
+def _stream_image_outputs_with_pool_impl(request: ConversationRequest) -> Iterator[ImageOutput]:
     """并行生成多张图片，每张图片使用独立线程和账号，互不阻塞。"""
     validate_image_output_request(
         request.model,
@@ -4259,7 +4216,7 @@ def stream_image_chunks(
                     has_completed_image = True
             elif output.kind == "message" and output.text:
                 if has_completed_image and output.failure is not None:
-                    partial_payload = _image_stream_payload(
+                    yield _image_stream_payload(
                         output,
                         f"{prefix}.partial_success",
                         {
@@ -4272,8 +4229,6 @@ def stream_image_chunks(
                             },
                         },
                     )
-                    partial_payload["_image_failure"] = output.failure.diagnostic_fields()
-                    yield partial_payload
                 else:
                     yield _image_stream_payload(
                         output,

@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import mimetypes
 import os
@@ -23,6 +24,7 @@ from PIL import Image
 from services.account_service import account_service
 from services.config import config
 from services.editable_file_failure import EditableFileFailureError
+from services.image_input import ImageInput
 from services.image_failure import (
     ImageDownloadError,
     ImageFailure,
@@ -1217,10 +1219,16 @@ class OpenAIBackendAPI:
             raise RuntimeError("codex responses endpoint requires a codex source account")
 
     @staticmethod
-    def _codex_image_input(prompt: str, images: list[str]) -> list[Dict[str, Any]]:
+    def _codex_image_input(prompt: str, images: list[ImageInput | str]) -> list[Dict[str, Any]]:
         content: list[Dict[str, Any]] = [{"type": "input_text", "text": prompt}]
         for image in images:
-            payload = image if image.startswith("data:image/") else f"data:image/png;base64,{image}"
+            if isinstance(image, ImageInput):
+                image.probe()
+                data = image.read_bytes()
+                mime_type = image.mime_type or "image/png"
+                payload = f"data:{mime_type};base64,{base64.b64encode(data).decode('ascii')}"
+            else:
+                payload = image if image.startswith("data:image/") else f"data:image/png;base64,{image}"
             content.append({"type": "input_image", "image_url": payload})
         return [{"role": "user", "content": content}]
 
@@ -1607,22 +1615,33 @@ class OpenAIBackendAPI:
         payload = image.split(",", 1)[1] if image.startswith("data:") and "," in image else image
         return base64.b64decode(payload)
 
-    def _upload_image(self, image: str, file_name: str = "image.png") -> Dict[str, Any]:
-        """上传一张 base64 图片，返回底层文件元数据。"""
-        data = self._decode_image_base64(image)
-        if (
-                image
-                and len(image) < 512
-                and not image.startswith("data:")
-                and "\n" not in image
-                and "\r" not in image
-        ):
-            candidate_path = Path(os.path.expanduser(image))
-            if candidate_path.exists() and candidate_path.is_file():
-                file_name = candidate_path.name
-        image = Image.open(BytesIO(data))
-        width, height = image.size
-        mime_type = Image.MIME.get(image.format, "image/png")
+    def _upload_image(self, image: ImageInput | str, file_name: str = "image.png") -> Dict[str, Any]:
+        """上传一张图片；ImageInput 逐张读取，避免同时持有全部输入图。"""
+        fallback_mime = "image/png"
+        if isinstance(image, ImageInput):
+            probed = image.probe()
+            data = image.read_bytes()
+            if probed is not None:
+                width, height, mime_type = probed
+            else:
+                with Image.open(BytesIO(data)) as opened:
+                    width, height = opened.size
+                    mime_type = Image.MIME.get(opened.format, fallback_mime)
+        else:
+            data = self._decode_image_base64(image)
+            if (
+                    image
+                    and len(image) < 512
+                    and not image.startswith("data:")
+                    and "\n" not in image
+                    and "\r" not in image
+            ):
+                candidate_path = Path(os.path.expanduser(image))
+                if candidate_path.exists() and candidate_path.is_file():
+                    file_name = candidate_path.name
+            with Image.open(BytesIO(data)) as opened:
+                width, height = opened.size
+                mime_type = Image.MIME.get(opened.format, fallback_mime)
         path = "/backend-api/files"
         response = self.session.post(
             self.base_url + path,
@@ -4128,8 +4147,8 @@ class OpenAIBackendAPI:
                 sediment_ids.extend(item for item in polled_sediment_ids if item and item not in sediment_ids)
         return self._resolve_image_urls_with_timing(conversation_id, file_ids, sediment_ids)
 
-    def download_image_bytes(self, urls: list[str]) -> list[bytes]:
-        images: list[bytes] = []
+    def download_image_bytes(self, urls: list[str]) -> Iterator[bytes]:
+        seen_digests: set[bytes] = set()
         for url in urls:
             parsed_url = urlparse(url)
             same_origin = (
@@ -4148,12 +4167,15 @@ class OpenAIBackendAPI:
                         headers=download_headers,
                         timeout=120,
                     )
-                    ensure_ok(
-                        response,
-                        "image_download",
-                        credential_scope="account" if same_origin else "signed_asset",
-                    )
-                    content = bytes(response.content or b"")
+                    try:
+                        ensure_ok(
+                            response,
+                            "image_download",
+                            credential_scope="account" if same_origin else "signed_asset",
+                        )
+                        content = bytes(response.content or b"")
+                    finally:
+                        response.close()
                     if not content:
                         if attempt == 0:
                             logger.warning({
@@ -4163,8 +4185,10 @@ class OpenAIBackendAPI:
                             })
                             continue
                         raise ImageDownloadError("image download returned an empty response")
-                    if content not in images:
-                        images.append(content)
+                    digest = hashlib.sha256(content).digest()
+                    if digest not in seen_digests:
+                        seen_digests.add(digest)
+                        yield content
                     break
                 except ImageDownloadError:
                     raise
@@ -4182,14 +4206,13 @@ class OpenAIBackendAPI:
                         f"image download failed: {diagnostic_excerpt(exc, 500)}",
                         failure=failure,
                     ) from exc
-        return images
 
     def stream_conversation(
             self,
             messages: Optional[list[Dict[str, Any]]] = None,
             model: str = "auto",
             prompt: str = "",
-            images: Optional[list[str]] = None,
+            images: Optional[list[ImageInput | str]] = None,
             system_hints: Optional[list[str]] = None,
             thinking_effort: str = "",
             fresh_conversation: bool = False,
@@ -4229,7 +4252,7 @@ class OpenAIBackendAPI:
             self,
             prompt: str,
             model: str,
-            images: list[str],
+            images: list[ImageInput | str],
     ) -> Iterator[str]:
         if not self.access_token:
             raise RuntimeError("access_token is required for image endpoints")

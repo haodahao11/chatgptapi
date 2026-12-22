@@ -259,10 +259,17 @@ def count_image_inputs_tokens(images: object, model: str, default_detail: str = 
     total = 0
     entries = images if isinstance(images, list) else [images]
     for image in entries:
-        data = image[0] if isinstance(image, tuple) and image else image
-        if not isinstance(data, (bytes, bytearray)):
-            continue
-        size = image_size_from_bytes(bytes(data))
+        size = None
+        if hasattr(image, "dimensions"):
+            try:
+                size = image.dimensions()
+            except Exception:
+                size = None
+        if size is None:
+            data = image[0] if isinstance(image, tuple) and image else image
+            if not isinstance(data, (bytes, bytearray)):
+                continue
+            size = image_size_from_bytes(bytes(data))
         if size:
             total += count_image_input_tokens(size[0], size[1], model, default_detail)
     return total

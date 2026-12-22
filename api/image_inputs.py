@@ -14,11 +14,15 @@ from fastapi import HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
+from services.image_input import (
+    ImageInput,
+    ImageInputWriter,
+    cleanup_image_inputs,
+)
 from utils.helper import parse_image_count
 from utils.remote_image import fetch_public_image_url
 
-ImageInput = tuple[bytes, str, str]
-ImageSource = str | UploadFile | ImageInput
+ImageSource = str | UploadFile | ImageInput | tuple[bytes, str, str]
 
 MAX_IMAGE_REFERENCE_BYTES = 50 * 1024 * 1024
 MAX_IMAGE_INPUT_BYTES = 100 * 1024 * 1024
@@ -97,8 +101,7 @@ def _json_reference_value(value: object) -> object:
 
 def _decode_base64_image(value: object, filename: str, mime_type: str) -> ImageInput:
     encoded = str(value).strip()
-    # Reject obviously oversized payloads before base64 decoding allocates a
-    # second copy of the input in memory.
+    # 在解码前拒绝明显超限的 Base64，避免产生第二份大对象。
     if len(encoded) > ((MAX_IMAGE_REFERENCE_BYTES + 2) // 3) * 4 + 4:
         raise HTTPException(status_code=400, detail={"error": "image URL exceeds 50MB limit"})
     try:
@@ -109,7 +112,7 @@ def _decode_base64_image(value: object, filename: str, mime_type: str) -> ImageI
         raise HTTPException(status_code=400, detail={"error": "image file is empty"})
     if len(data) > MAX_IMAGE_REFERENCE_BYTES:
         raise HTTPException(status_code=400, detail={"error": "image URL exceeds 50MB limit"})
-    return data, filename, mime_type
+    return ImageInput.from_bytes(data, filename, mime_type)
 
 
 def _source_from_object(value: dict[str, Any]) -> list[ImageSource]:
@@ -136,7 +139,7 @@ def _source_from_object(value: dict[str, Any]) -> list[ImageSource]:
 def _sources_from_value(value: object) -> list[ImageSource]:
     """展开图片引用：把字符串、数组和对象统一成图片来源列表。"""
     value = _json_reference_value(value)
-    if _is_upload(value):
+    if isinstance(value, ImageInput) or _is_upload(value):
         return [value]
     if isinstance(value, str):
         text = value.strip()
@@ -147,8 +150,12 @@ def _sources_from_value(value: object) -> list[ImageSource]:
         return [_decode_base64_image(text, "image.png", "image/png")]
     if isinstance(value, list):
         sources: list[ImageSource] = []
-        for item in value:
-            sources.extend(_sources_from_value(item))
+        try:
+            for item in value:
+                sources.extend(_sources_from_value(item))
+        except BaseException:
+            cleanup_image_inputs(sources)
+            raise
         return sources
     if isinstance(value, dict):
         return _source_from_object(value)
@@ -160,9 +167,13 @@ def _sources_from_value(value: object) -> list[ImageSource]:
 def _json_image_sources(body: dict[str, Any]) -> list[ImageSource]:
     """读取 JSON 图片引用：优先支持官方 images 数组字段。"""
     sources: list[ImageSource] = []
-    for key in ("images", "image", "image_url"):
-        if key in body:
-            sources.extend(_sources_from_value(body.get(key)))
+    try:
+        for key in ("images", "image", "image_url"):
+            if key in body:
+                sources.extend(_sources_from_value(body.get(key)))
+    except BaseException:
+        cleanup_image_inputs(sources)
+        raise
     return sources
 
 
@@ -187,7 +198,14 @@ async def parse_image_edit_request(request: Request) -> tuple[dict[str, Any], li
             raise HTTPException(status_code=400, detail={"error": "invalid JSON body"}) from exc
         if not isinstance(body, dict):
             raise HTTPException(status_code=400, detail={"error": "JSON body must be an object"})
-        return _payload_from_fields(body), _json_image_sources(body), _json_mask_sources(body)
+        payload = _payload_from_fields(body)
+        image_sources = _json_image_sources(body)
+        try:
+            mask_sources = _json_mask_sources(body)
+        except BaseException:
+            cleanup_image_inputs(image_sources)
+            raise
+        return payload, image_sources, mask_sources
 
     form = await request.form()
     fields: dict[str, Any] = {}
@@ -200,11 +218,16 @@ async def parse_image_edit_request(request: Request) -> tuple[dict[str, Any], li
             fields[key] = value
     sources: list[ImageSource] = []
     mask_sources: list[ImageSource] = []
-    for key, value in form.multi_items():
-        if key in IMAGE_REFERENCE_FIELDS:
-            sources.extend(_sources_from_value(value))
-        elif key in MASK_REFERENCE_FIELDS:
-            mask_sources.extend(_sources_from_value(value))
+    try:
+        for key, value in form.multi_items():
+            if key in IMAGE_REFERENCE_FIELDS:
+                sources.extend(_sources_from_value(value))
+            elif key in MASK_REFERENCE_FIELDS:
+                mask_sources.extend(_sources_from_value(value))
+    except BaseException:
+        cleanup_image_inputs(sources)
+        cleanup_image_inputs(mask_sources)
+        raise
     return _payload_from_fields(fields), sources, mask_sources
 
 
@@ -227,7 +250,7 @@ def _safe_filename(name: str, mime_type: str, fallback: str) -> str:
 
 
 def _decode_data_url(url: str) -> ImageInput:
-    """解码 data URL：把内联图片转成标准图片输入元组。"""
+    """解码 data URL：把内联图片转成 ImageInput。"""
     header, separator, payload = url.partition(",")
     if not separator:
         raise HTTPException(status_code=400, detail={"error": "invalid data image URL"})
@@ -244,7 +267,11 @@ def _decode_data_url(url: str) -> ImageInput:
         raise HTTPException(status_code=400, detail={"error": "image URL is empty"})
     if len(data) > MAX_IMAGE_REFERENCE_BYTES:
         raise HTTPException(status_code=400, detail={"error": "image URL exceeds 50MB limit"})
-    return data, f"image_url.{_extension_from_mime(mime_type)}", mime_type
+    return ImageInput.from_bytes(
+        data,
+        f"image_url.{_extension_from_mime(mime_type)}",
+        mime_type,
+    )
 
 
 def _response_mime_type(content_type: str, parsed_path: str) -> str:
@@ -267,7 +294,7 @@ def _filename_from_url(parsed_path: str, mime_type: str) -> str:
 
 
 def _download_image_url(url: str) -> ImageInput:
-    """下载远程图片：把 http/https 图片链接转成标准图片输入元组。"""
+    """下载远程图片：把 http/https 图片链接转成 ImageInput。"""
     source = _clean(url)
     if source.startswith("data:"):
         return _decode_data_url(source)
@@ -279,10 +306,10 @@ def _download_image_url(url: str) -> ImageInput:
     )
     parsed_path = urlparse(final_url).path
     mime_type = _response_mime_type(content_type, parsed_path)
-    return data, _filename_from_url(parsed_path, mime_type), mime_type
+    return ImageInput.from_bytes(data, _filename_from_url(parsed_path, mime_type), mime_type)
 
 async def read_image_sources(sources: list[ImageSource]) -> list[ImageInput]:
-    """读取图片来源：上传文件直接读取，URL 下载后统一返回图片元组。"""
+    """读取图片来源：小图留内存，大图流式写临时文件，供后续逐张上传。"""
     if len(sources) > MAX_IMAGE_INPUTS:
         raise HTTPException(status_code=400, detail={"error": f"at most {MAX_IMAGE_INPUTS} image inputs are supported"})
     images: list[ImageInput] = []
@@ -290,38 +317,51 @@ async def read_image_sources(sources: list[ImageSource]) -> list[ImageInput]:
 
     def append_image(image: ImageInput) -> None:
         nonlocal total_bytes
-        image_bytes = len(image[0])
-        if image_bytes > MAX_IMAGE_REFERENCE_BYTES:
-            raise HTTPException(status_code=400, detail={"error": "image input exceeds 50MB limit"})
+        image_bytes = image.size
+        try:
+            if image_bytes > MAX_IMAGE_REFERENCE_BYTES:
+                raise HTTPException(status_code=400, detail={"error": "image input exceeds 50MB limit"})
+            if total_bytes + image_bytes > MAX_IMAGE_INPUT_BYTES:
+                raise HTTPException(status_code=400, detail={"error": "combined image inputs exceed 100MB limit"})
+        except BaseException:
+            image.cleanup()
+            raise
         total_bytes += image_bytes
-        if total_bytes > MAX_IMAGE_INPUT_BYTES:
-            raise HTTPException(status_code=400, detail={"error": "combined image inputs exceed 100MB limit"})
         images.append(image)
 
-    for source in sources:
-        if isinstance(source, tuple):
-            append_image(source)
-            continue
-        if _is_upload(source):
-            image_data = bytearray()
-            upload_size = 0
-            try:
-                while True:
-                    chunk = await source.read(64 * 1024)
-                    if not chunk:
-                        break
-                    upload_size += len(chunk)
-                    if upload_size > MAX_IMAGE_REFERENCE_BYTES:
-                        raise HTTPException(status_code=400, detail={"error": "image file exceeds 50MB limit"})
-                    image_data.extend(chunk)
-            finally:
-                await source.close()
-            image_data = bytes(image_data)
-            if not image_data:
-                raise HTTPException(status_code=400, detail={"error": "image file is empty"})
-            append_image((image_data, source.filename or "image.png", source.content_type or "image/png"))
-            continue
-        append_image(await run_in_threadpool(_download_image_url, source))
+    try:
+        for source in sources:
+            if isinstance(source, ImageInput):
+                append_image(source)
+                continue
+            if isinstance(source, tuple):
+                append_image(ImageInput.from_bytes(source[0], source[1], source[2]))
+                continue
+            if _is_upload(source):
+                filename = source.filename or "image.png"
+                mime_type = source.content_type or "image/png"
+                writer = ImageInputWriter(filename, mime_type)
+                try:
+                    while True:
+                        chunk = await source.read(64 * 1024)
+                        if not chunk:
+                            break
+                        if writer.size + len(chunk) > MAX_IMAGE_REFERENCE_BYTES:
+                            raise HTTPException(status_code=400, detail={"error": "image file exceeds 50MB limit"})
+                        writer.write(chunk)
+                    if writer.size == 0:
+                        raise HTTPException(status_code=400, detail={"error": "image file is empty"})
+                    append_image(writer.finish())
+                except BaseException:
+                    writer.abort()
+                    raise
+                finally:
+                    await source.close()
+                continue
+            append_image(await run_in_threadpool(_download_image_url, source))
+    except BaseException:
+        cleanup_image_inputs(images)
+        raise
     if not images:
         raise HTTPException(status_code=400, detail={"error": "image file or image_url is required"})
     return images

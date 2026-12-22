@@ -6,6 +6,7 @@ from typing import Any, Iterable, Iterator
 
 from fastapi import HTTPException
 
+from services.image_input import ImageInput, cleanup_image_inputs
 from services.protocol.chat_completion_cache import cache_key, chat_completion_cache, normalize_text_messages
 from services.protocol.conversation import (
     ConversationRequest,
@@ -16,7 +17,6 @@ from services.protocol.conversation import (
     count_message_image_tokens,
     count_message_text_tokens,
     count_text_tokens,
-    encode_images,
     normalize_messages,
     stream_image_outputs_with_pool,
     stream_text_deltas,
@@ -184,26 +184,33 @@ def chat_messages_from_body(body: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def chat_image_args(body: dict[str, Any]) -> tuple[
-    str, str, int, list[tuple[bytes, str, str]], str | None, object, object, object
+    str, str, int, list[ImageInput], str | None, object, object, object
 ]:
     model = str(body.get("model") or "gpt-image-2").strip() or "gpt-image-2"
     prompt = extract_chat_prompt(body)
     if not prompt:
         raise HTTPException(status_code=400, detail={"error": "prompt is required"})
-    images = [
-        (data, f"image_{idx}.png", mime)
-        for idx, (data, mime) in enumerate(extract_chat_image(body), start=1)
-    ]
+    images: list[ImageInput] = []
+    try:
+        for idx, (data, mime) in enumerate(extract_chat_image(body), start=1):
+            images.append(ImageInput.from_bytes(data, f"image_{idx}.png", mime))
+    except BaseException:
+        cleanup_image_inputs(images)
+        raise
     base_url = str(body.get("base_url") or "").strip() or None
     output_format = body.get("output_format")
     frame_count = body.get("frame_count", MISSING_IMAGE_OPTION)
     frame_duration_ms = body.get("frame_duration_ms", MISSING_IMAGE_OPTION)
-    validate_image_output_request(
-        model,
-        output_format,
-        stream=bool(body.get("stream")),
-        has_references=bool(images),
-    )
+    try:
+        validate_image_output_request(
+            model,
+            output_format,
+            stream=bool(body.get("stream")),
+            has_references=bool(images),
+        )
+    except BaseException:
+        cleanup_image_inputs(images)
+        raise
     return model, prompt, parse_image_count(body.get("n")), images, base_url, output_format, frame_count, frame_duration_ms
 
 
@@ -266,6 +273,7 @@ def image_result_content(result: dict[str, Any]) -> str:
 
 def image_chat_response(body: dict[str, Any]) -> dict[str, Any]:
     model, prompt, n, images, base_url, output_format, frame_count, frame_duration_ms = chat_image_args(body)
+    input_image_tokens = count_image_inputs_tokens(images, model)
     result = collect_image_outputs(stream_image_outputs_with_pool(ConversationRequest(
         prompt=prompt,
         model=model,
@@ -274,7 +282,7 @@ def image_chat_response(body: dict[str, Any]) -> dict[str, Any]:
         output_format=output_format,
         frame_count=frame_count,
         frame_duration_ms=frame_duration_ms,
-        images=encode_images(images) or None,
+        images=images or None,
         base_url=base_url,
         message_as_error=True,
         call_id=str(body.get("_call_id") or ""),
@@ -286,7 +294,7 @@ def image_chat_response(body: dict[str, Any]) -> dict[str, Any]:
     response = completion_response(model, image_result_content(result), int(result.get("created") or 0) or None)
     usage = image_usage(
         input_text_tokens=count_text_tokens(prompt, model),
-        input_image_tokens=count_image_inputs_tokens(images, model),
+        input_image_tokens=input_image_tokens,
         output_tokens=count_image_output_items_tokens(result.get("data")),
     )
     response["usage"] = chat_usage_from_image_usage(usage)
@@ -311,7 +319,7 @@ def image_chat_events(body: dict[str, Any]) -> Iterator[dict[str, Any]]:
         output_format=output_format,
         frame_count=frame_count,
         frame_duration_ms=frame_duration_ms,
-        images=encode_images(images) or None,
+        images=images or None,
         base_url=base_url,
         message_as_error=True,
         call_id=str(body.get("_call_id") or ""),

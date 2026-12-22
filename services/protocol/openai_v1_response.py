@@ -6,6 +6,7 @@ from typing import Any, Iterable, Iterator
 
 from fastapi import HTTPException
 
+from services.image_input import ImageInput, cleanup_image_inputs
 from services.protocol.chat_completion_cache import cache_key, chat_completion_cache, normalize_text_messages
 from services.protocol.conversation import (
     ConversationRequest,
@@ -14,7 +15,6 @@ from services.protocol.conversation import (
     count_message_image_tokens,
     count_message_text_tokens,
     count_text_tokens,
-    encode_images,
     normalize_messages,
     stream_image_outputs_with_pool,
     stream_text_deltas,
@@ -478,22 +478,25 @@ def response_events(body: dict[str, Any]) -> Iterator[dict[str, Any]]:
         raise HTTPException(status_code=400, detail={"error": "input text is required"})
     model = str(body.get("model") or "gpt-image-2").strip() or "gpt-image-2"
     image_info = extract_response_image(body.get("input"))
-    if image_info:
-        image_data, mime_type = image_info
-        images = encode_images([(image_data, "image.png", mime_type)])
-    else:
-        images = None
+    images = (
+        [ImageInput.from_bytes(image_info[0], "image.png", image_info[1])]
+        if image_info else None
+    )
     input_image_tokens = count_image_content_tokens(_input_image_parts(body.get("input")), model)
     tool = response_image_tool(body)
     output_format = tool.get("output_format")
     frame_count = tool.get("frame_count", MISSING_IMAGE_OPTION)
     frame_duration_ms = tool.get("frame_duration_ms", MISSING_IMAGE_OPTION)
-    validate_image_output_request(
-        model,
-        output_format,
-        stream=bool(body.get("stream")),
-        has_references=bool(images),
-    )
+    try:
+        validate_image_output_request(
+            model,
+            output_format,
+            stream=bool(body.get("stream")),
+            has_references=bool(images),
+        )
+    except BaseException:
+        cleanup_image_inputs(images)
+        raise
     image_outputs = stream_image_outputs_with_pool(ConversationRequest(
         prompt=prompt,
         model=model,

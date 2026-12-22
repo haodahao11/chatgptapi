@@ -19,6 +19,7 @@ from services.auth_service import auth_service
 from services.config import DATA_DIR, config
 from services.content_filter import request_text
 from services.genbox_push_service import auto_push_gallery_urls
+from services.image_input import ImageInput
 from services.image_failure import (
     ImageFailureError,
     ImageGenerationError,
@@ -213,6 +214,13 @@ def _image_count(value: object) -> int:
         return 1
 
 
+def _stored_quota_reservation(value: object) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _owner_id(identity: dict[str, object]) -> str:
     return _clean(identity.get("id")) or "anonymous"
 
@@ -287,6 +295,7 @@ class ImageTaskService:
         self._batching_task_cancellations = threading.Event()
         self._batched_task_cancellations_dirty = False
         self._loaded_private_task_details = False
+        self._recovery_quota_settlements: list[tuple[str, str, int | None, str, int, bool]] = []
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._spool_parent = self.path.parent / "image_task_spool"
         self._spool_parent.mkdir(parents=True, exist_ok=True)
@@ -301,6 +310,7 @@ class ImageTaskService:
                 changed = self._cleanup_locked() or changed
                 if changed:
                     self._save_locked()
+            self._refund_recovered_task_quotas()
         except BaseException:
             self._release_spool_root()
             raise
@@ -431,8 +441,8 @@ class ImageTaskService:
         size: str | None = None,
         quality: str = "auto",
         base_url: str = "",
-        images: list[tuple[bytes, str, str]] | None = None,
-        masks: list[tuple[bytes, str, str]] | None = None,
+        images: list[ImageInput | tuple[bytes, str, str]] | None = None,
+        masks: list[ImageInput | tuple[bytes, str, str]] | None = None,
         reservation: TaskReservation | None = None,
         output_format: str | None = None,
         frame_count: object = MISSING_IMAGE_OPTION,
@@ -506,7 +516,6 @@ class ImageTaskService:
         now = _now_iso()
         submitted_wall = time.time()
         submitted_perf = time.perf_counter()
-        quota_reservation_id = uuid4().hex
 
         while True:
             with self._lock:
@@ -529,17 +538,16 @@ class ImageTaskService:
             pending.wait()
 
         queued_payload: dict[str, Any] | None = None
-        quota_reservation = None
+        quota_reservation_id = ""
+        quota_committed = False
         try:
             reservation = reservation or self.reserve_submission()
-            quota_reservation = auth_service.reserve_quota(
-                identity,
-                "image",
-                _image_count(payload.get("n")),
-                reservation_id=quota_reservation_id,
-                queued=True,
-            )
             queued_payload = self._prepare_queued_payload(mode, payload)
+            from services.auth_service import auth_service
+
+            quota_reservation_id = auth_service.reserve_quota(
+                identity, "image", _image_count(payload.get("n")), queued=True,
+            )
             task = {
                 "id": task_id,
                 "owner_id": owner,
@@ -554,7 +562,12 @@ class ImageTaskService:
                 "created_at": now,
                 "updated_at": now,
                 "created_ts": time.time(),
+                "quota_reserved": _image_count(payload.get("n")),
                 "quota_reservation_id": quota_reservation_id,
+                "quota_reservation_legacy_units": 0,
+                "quota_charged": False,
+                "quota_settlement_pending": False,
+                "quota_settlement_units": 0,
             }
             if "frame_count" in payload:
                 task["frame_count"] = payload["frame_count"]
@@ -574,18 +587,19 @@ class ImageTaskService:
                 _clean(payload.get("model"), "gpt-image-2"),
                 submitted_wall,
                 submitted_perf,
-                quota_reservation_id,
                 identity=identity,
             )
+            quota_committed = True
             with self._lock:
                 return image_task_row(self._tasks.get(key, task))
         except Exception:
-            if quota_reservation is not None:
-                if not quota_reservation.release():
-                    logger.error({
-                        "event": "image_task_submit_quota_release_unconfirmed",
-                        "task_id": task_id,
-                    })
+            if quota_reservation_id and not quota_committed:
+                from services.auth_service import auth_service
+
+                try:
+                    auth_service.settle_quota(identity, quota_reservation_id, 0)
+                except Exception:
+                    logger.error({"event": "image_task_quota_refund_failed", "task_id": task_id})
             if reservation is not None:
                 reservation.rollback()
             if queued_payload is not None:
@@ -610,13 +624,26 @@ class ImageTaskService:
                 raw_items = payload.get(field)
                 if isinstance(raw_items, list):
                     for index, item in enumerate(raw_items):
-                        data, filename, mime_type = item
                         item_path = spool_dir / f"{field}-{index}.bin"
-                        item_path.write_bytes(bytes(data))
+                        if isinstance(item, ImageInput):
+                            filename = str(item.filename or "image.png")
+                            mime_type = str(item.mime_type or "image/png")
+                            if item.path is not None:
+                                if item.owns_path:
+                                    source_path = item.path
+                                    shutil.move(str(source_path), str(item_path))
+                                    item.detach_path()
+                                else:
+                                    shutil.copyfile(str(item.path), str(item_path))
+                            else:
+                                item_path.write_bytes(item.read_bytes())
+                        else:
+                            data, filename, mime_type = item
+                            item_path.write_bytes(bytes(data))
                         spooled.append((str(item_path), str(filename), str(mime_type)))
                 queued[field] = spooled
             return queued
-        except Exception:
+        except BaseException:
             shutil.rmtree(spool_dir, ignore_errors=True)
             raise
 
@@ -627,11 +654,16 @@ class ImageTaskService:
         if not spool_dir:
             return materialized
         for field in ("images", "mask"):
-            loaded: list[tuple[bytes, str, str]] = []
+            loaded: list[ImageInput] = []
             raw_items = payload.get(field)
             if isinstance(raw_items, list):
                 for item_path, filename, mime_type in raw_items:
-                    loaded.append((Path(item_path).read_bytes(), filename, mime_type))
+                    loaded.append(ImageInput.from_path(
+                        Path(item_path),
+                        filename=filename,
+                        mime_type=mime_type,
+                        owns_path=False,
+                    ))
             materialized[field] = loaded
         return materialized
 
@@ -720,35 +752,18 @@ class ImageTaskService:
             )
             callback(*next_args)
         except Exception as exc:
-            public_error, _, error_details = _normalize_task_failure(exc, "image task failed")
             with self._lock:
                 task = self._tasks.get(key)
-                quota_reservation_id = (
-                    _clean(task.get("quota_reservation_id")) if task else ""
-                )
-                owner_id = _clean(task.get("owner_id")) if task else ""
-            reservation_resolved = True
-            if quota_reservation_id:
-                try:
-                    reservation_resolved = auth_service.release_quota_reservation(
-                        owner_id, quota_reservation_id
-                    )
-                except Exception as release_exc:
-                    reservation_resolved = False
-                    logger.error({
-                        "event": "image_task_worker_quota_release_failed",
-                        "task_key": key,
-                        "error": str(release_exc),
-                    })
+                identity = {"id": str(task.get("owner_id") or ""), "role": "user"} if task else {}
+            if identity:
+                self._settle_task_quota(key, identity, 0)
+            public_error, _, error_details = _normalize_task_failure(exc, "image task failed")
             try:
                 self._update_task(
                     key,
                     status=TASK_STATUS_ERROR,
                     error=public_error,
                     data=[],
-                    quota_reservation_id=(
-                        "" if reservation_resolved else quota_reservation_id
-                    ),
                     **_task_detail_fields(error_details),
                 )
             except Exception as persist_exc:
@@ -772,26 +787,6 @@ class ImageTaskService:
             or key in self._executing_task_keys
         ):
             return False
-        quota_reservation_id = _clean(task.get("quota_reservation_id"))
-        if quota_reservation_id:
-            try:
-                released = auth_service.release_quota_reservation(
-                    _clean(task.get("owner_id")), quota_reservation_id
-                )
-            except Exception as exc:
-                logger.warning({
-                    "event": "image_task_quota_reservation_release_failed",
-                    "task_key": key,
-                    "error": str(exc),
-                })
-            else:
-                if not released:
-                    logger.warning({
-                        "event": "image_task_quota_reservation_release_unconfirmed",
-                        "task_key": key,
-                    })
-                if released:
-                    task.pop("quota_reservation_id", None)
         raw_error = "image task interrupted before it started"
         public_error, _, details = _normalize_task_failure(
             ImageFailureError(
@@ -817,10 +812,13 @@ class ImageTaskService:
             with self._lock:
                 if not self._mark_task_interrupted_locked(key):
                     return
+                task = self._tasks.get(key) or {}
+                identity = {"id": str(task.get("owner_id") or ""), "role": "user"}
                 if self._batching_task_cancellations.is_set():
                     self._batched_task_cancellations_dirty = True
-                    return
-                self._save_locked()
+                else:
+                    self._save_locked()
+            self._settle_task_quota(key, identity, 0)
         except Exception as exc:
             logger.error({
                 "event": "image_task_cancellation_persist_failed",
@@ -837,7 +835,6 @@ class ImageTaskService:
         model: str,
         submitted_wall: float,
         submitted_perf: float,
-        quota_reservation_id: str,
     ) -> None:
         started = submitted_wall
         handler_queue_ms = max(0, int((time.perf_counter() - submitted_perf) * 1000))
@@ -854,11 +851,8 @@ class ImageTaskService:
             key_name=str(identity.get("name") or ""),
         )
         self._update_task(key, status=TASK_STATUS_RUNNING, error="")
-        quota_reservation = None
         # 创建进度回调，每个步骤完成后更新任务状态
         def progress_callback(step: str) -> None:
-            if quota_reservation is not None:
-                quota_reservation.renew()
             updates: dict[str, Any] = {"progress": step}
             if step == "image_stream_resolve_start":
                 updates["started_ts"] = time.time()
@@ -884,15 +878,13 @@ class ImageTaskService:
             endpoint=endpoint,
             model=model,
         )
-        upstream_succeeded = False
-        actual_image_count = 0
         try:
-            quota_reservation = auth_service.reserve_quota(
-                identity,
-                "image",
-                _image_count(payload.get("n")),
-                reservation_id=quota_reservation_id,
-            )
+            if not auth_service._identity_is_admin(identity):
+                auth_service.quota_recovery.assert_active()
+                with self._lock:
+                    token = _clean(self._tasks.get(key, {}).get("quota_reservation_id"))
+                auth_service.check_image_cooldown(identity)
+                auth_service.quota_recovery.begin_execution(_clean(identity.get("id")), token)
             handler = self.edit_handler if mode == "edit" else self.generation_handler
             result = handler(payload_with_progress)
             perf_timings["handler_exec_ms"] = int((time.perf_counter() - handler_started) * 1000)
@@ -914,21 +906,16 @@ class ImageTaskService:
                     setattr(error, "account_email", account_email)
                 raise error
             usage = result.get("usage")
-            actual_image_count = len(data)
-            upstream_succeeded = True
-            quota_settled = quota_reservation.settle(actual_image_count)
             duration_ms = int((time.time() - started) * 1000)
-            self._update_task(
+            self._settle_task_quota(
                 key,
+                identity,
+                len(data),
                 status=TASK_STATUS_SUCCESS,
                 data=data,
                 usage=usage,
                 error="",
                 duration_ms=duration_ms,
-                quota_charged=quota_settled,
-                quota_reservation_id=(
-                    "" if quota_settled else quota_reservation_id
-                ),
                 **_clear_task_details(),
             )
             # Auto-push only the assets produced by this task and carry through
@@ -955,20 +942,6 @@ class ImageTaskService:
                 extra={"image_attempts": image_attempts} if image_attempts else None,
             )
         except Exception as exc:
-            try:
-                reservation_resolved = True
-                if quota_reservation is None:
-                    reservation_resolved = auth_service.release_quota_reservation(
-                        _clean(identity.get("id")), quota_reservation_id
-                    )
-                elif upstream_succeeded:
-                    reservation_resolved = quota_reservation.settle(actual_image_count)
-                else:
-                    reservation_resolved = quota_reservation.settle(
-                        0, policy_failure=confirmed_image_policy_failure(exc, request_id=call_id),
-                    )
-            except Exception:
-                reservation_resolved = False
             perf_timings["handler_exec_ms"] = int((time.perf_counter() - handler_started) * 1000)
             public_error, raw_error, error_details = _normalize_task_failure(exc, "image task failed")
             if confirmed_image_policy_failure(exc) and (notice := auth_service.image_cooldown_notice(identity)):
@@ -977,13 +950,18 @@ class ImageTaskService:
             account_email = _clean(getattr(exc, "account_email", ""))
             conversation_id = _clean(getattr(exc, "conversation_id", ""))
             duration_ms = int((time.time() - started) * 1000)
-            self._update_task(key, status=TASK_STATUS_ERROR, error=public_error, data=[],
-                              duration_ms=duration_ms,
-                              quota_reservation_id=(
-                                  "" if reservation_resolved else quota_reservation_id
-                              ),
-                              **({"conversation_id": conversation_id} if conversation_id else {}),
-                              **_task_detail_fields(error_details))
+            self._settle_task_quota(
+                key,
+                identity,
+                0,
+                status=TASK_STATUS_ERROR,
+                policy_failure=confirmed_image_policy_failure(exc, request_id=call_id),
+                error=public_error,
+                data=[],
+                duration_ms=duration_ms,
+                **({"conversation_id": conversation_id} if conversation_id else {}),
+                **_task_detail_fields(error_details),
+            )
             self._log_call(
                 identity,
                 mode,
@@ -1071,10 +1049,7 @@ class ImageTaskService:
             changed = False
             durable_changed = False
             for field, value in updates.items():
-                if (
-                    (field == "quota_reservation_id" and not value)
-                    or (field in TASK_DETAIL_KEYS and value in (None, ""))
-                ):
+                if field in TASK_DETAIL_KEYS and value in (None, ""):
                     if field in task:
                         task.pop(field)
                         changed = True
@@ -1136,8 +1111,12 @@ class ImageTaskService:
                 "updated_ts": item.get("updated_ts"),
                 "started_ts": item.get("started_ts"),
                 "duration_ms": item.get("duration_ms"),
-                "quota_charged": bool(item.get("quota_charged")),
+                "quota_reserved": _stored_quota_reservation(item.get("quota_reserved")),
                 "quota_reservation_id": _clean(item.get("quota_reservation_id")),
+                "quota_reservation_legacy_units": _stored_quota_reservation(item.get("quota_reservation_legacy_units")),
+                "quota_charged": bool(item.get("quota_charged", False)),
+                "quota_settlement_pending": bool(item.get("quota_settlement_pending", False)),
+                "quota_settlement_units": _stored_quota_reservation(item.get("quota_settlement_units")),
             }
             data = item.get("data")
             if isinstance(data, list):
@@ -1181,35 +1160,12 @@ class ImageTaskService:
     def _recover_unfinished_locked(self) -> bool:
         changed = False
         for task in self._tasks.values():
-            quota_reservation_id = _clean(task.get("quota_reservation_id"))
-            if quota_reservation_id:
-                try:
-                    data = task.get("data")
-                    success = task.get("status") == TASK_STATUS_SUCCESS
-                    known_units = (
-                        len(data) if success and isinstance(data, list)
-                        else 0 if task.get("status") == TASK_STATUS_QUEUED else None
-                    )
-                    resolved = auth_service.quota_recovery.recover_task(
-                        _clean(task.get("owner_id")), quota_reservation_id, known_units,
-                        confirmed_result=success,
-                    )
-                except Exception as exc:
-                    logger.warning({
-                        "event": "image_task_quota_recovery_failed",
-                        "task_id": task.get("id"),
-                        "error": str(exc),
-                    })
-                else:
-                    if not resolved:
-                        logger.warning({
-                            "event": "image_task_quota_recovery_unconfirmed",
-                            "task_id": task.get("id"),
-                        })
-                    else:
-                        task.pop("quota_reservation_id", None)
-                        changed = True
             if task.get("status") in UNFINISHED_STATUSES:
+                pending_result = bool(task.get("quota_settlement_pending"))
+                known_units = (
+                    _stored_quota_reservation(task.get("quota_settlement_units"))
+                    if pending_result else 0 if task.get("status") == TASK_STATUS_QUEUED else None
+                )
                 raw_error = "image task interrupted by service restart"
                 public_error, _, details = _normalize_task_failure(
                     ImageFailureError(
@@ -1221,9 +1177,185 @@ class ImageTaskService:
                 task["status"] = TASK_STATUS_ERROR
                 task["error"] = public_error
                 _copy_task_details(details, task)
+                owner_id = str(task.get("owner_id") or "")
+                if owner_id == "admin":
+                    task["quota_reserved"] = 0
+                    task["quota_reservation_id"] = ""
+                    task["quota_reservation_legacy_units"] = 0
+                    task["quota_charged"] = True
+                    task["quota_settlement_pending"] = False
+                    task["quota_settlement_units"] = 0
+                    task["updated_at"] = _now_iso()
+                    changed = True
+                    continue
+                reservation_id = _clean(task.get("quota_reservation_id"))
+                legacy_units = _stored_quota_reservation(task.get("quota_reservation_legacy_units"))
+                if not reservation_id and _stored_quota_reservation(task.get("quota_reserved")) > 0:
+                    legacy_units = _stored_quota_reservation(task.get("quota_reserved"))
+                    reservation_id = f"legacy-image-task:{_clean(task.get('id'))}"
+                    task["quota_reservation_id"] = reservation_id
+                    task["quota_reservation_legacy_units"] = legacy_units
+                if reservation_id:
+                    self._recovery_quota_settlements.append((
+                        owner_id,
+                        reservation_id,
+                        known_units,
+                        _task_key(str(task.get("owner_id") or ""), _clean(task.get("id"))),
+                        legacy_units,
+                        pending_result,
+                    ))
                 task["updated_at"] = _now_iso()
                 changed = True
+            elif not bool(task.get("quota_charged")):
+                if str(task.get("owner_id") or "") == "admin":
+                    task["quota_reserved"] = 0
+                    task["quota_reservation_id"] = ""
+                    task["quota_reservation_legacy_units"] = 0
+                    task["quota_charged"] = True
+                    task["quota_settlement_pending"] = False
+                    task["quota_settlement_units"] = 0
+                    changed = True
+                    continue
+                reservation_id = _clean(task.get("quota_reservation_id"))
+                legacy_units = _stored_quota_reservation(task.get("quota_reservation_legacy_units"))
+                if not reservation_id and _stored_quota_reservation(task.get("quota_reserved")) > 0:
+                    legacy_units = _stored_quota_reservation(task.get("quota_reserved"))
+                    reservation_id = f"legacy-image-task:{_clean(task.get('id'))}"
+                    task["quota_reservation_id"] = reservation_id
+                    task["quota_reservation_legacy_units"] = legacy_units
+                if reservation_id:
+                    if bool(task.get("quota_settlement_pending")):
+                        actual_units = _stored_quota_reservation(task.get("quota_settlement_units"))
+                    elif task.get("status") == TASK_STATUS_SUCCESS and isinstance(task.get("data"), list):
+                        actual_units = len(task["data"])
+                    else:
+                        actual_units = None
+                    self._recovery_quota_settlements.append((
+                        str(task.get("owner_id") or ""),
+                        reservation_id,
+                        actual_units,
+                        _task_key(str(task.get("owner_id") or ""), _clean(task.get("id"))),
+                        legacy_units,
+                        bool(task.get("quota_settlement_pending")) or task.get("status") == TASK_STATUS_SUCCESS,
+                    ))
+                elif _stored_quota_reservation(task.get("quota_reserved")) <= 0:
+                    task["quota_charged"] = True
+                    changed = True
         return changed
+
+    def _settle_task_quota(
+        self,
+        key: str,
+        identity: dict[str, object],
+        actual_units: int,
+        *,
+        policy_failure: dict[str, str] | None = None,
+        **updates: Any,
+    ) -> None:
+        with self._lock:
+            task = self._tasks.get(key)
+            if task is None:
+                return
+            # 终态与待结算数量在同一次写入中保存，不推迟恢复所需的证据。
+            if updates:
+                self._update_task(key, persist=False, **updates)
+            if bool(task.get("quota_charged")):
+                if self._tasks_dirty:
+                    self._save_locked()
+                return
+            reservation_id = _clean(task.get("quota_reservation_id"))
+            if not reservation_id:
+                if str(identity.get("role") or "") == "admin" or str(identity.get("id") or "") == "admin":
+                    task["quota_reserved"] = 0
+                    task["quota_charged"] = True
+                    self._save_locked()
+                elif _stored_quota_reservation(task.get("quota_reserved")) > 0:
+                    if self._tasks_dirty:
+                        self._save_locked()
+                    logger.error({"event": "image_task_quota_reservation_missing", "task_id": key.split(":", 1)[-1]})
+                    return
+                else:
+                    task["quota_charged"] = True
+                    self._save_locked()
+                return
+            # 后续日志或交付失败不能把已经确定的成功数量覆盖为零。
+            actual_units = (
+                _stored_quota_reservation(task.get("quota_settlement_units"))
+                if task.get("quota_settlement_pending")
+                else max(0, int(actual_units or 0))
+            )
+            task["quota_settlement_pending"] = True
+            task["quota_settlement_units"] = actual_units
+            if "quota_policy_failure" not in task:
+                task["quota_policy_failure"] = policy_failure
+            policy_failure = task.get("quota_policy_failure")
+            task["updated_at"] = _now_iso()
+            task["updated_ts"] = time.time()
+            self._save_locked()
+
+        def confirm_settlement() -> None:
+            notice = auth_service.image_cooldown_notice(identity) if policy_failure else None
+            with self._lock:
+                task = self._tasks.get(key)
+                if task is not None and _clean(task.get("quota_reservation_id")) == reservation_id:
+                    previous = dict(task)
+                    task["quota_reserved"] = 0
+                    task["quota_reservation_id"] = ""
+                    task["quota_reservation_legacy_units"] = 0
+                    task["quota_charged"] = True
+                    task["quota_settlement_pending"] = False
+                    task["quota_settlement_units"] = 0
+                    if notice:
+                        task["error"] = notice["message"]
+                        task["public_error"] = notice["message"]
+                    task["updated_at"] = _now_iso()
+                    task["updated_ts"] = time.time()
+                    try:
+                        self._save_locked()
+                    except Exception:
+                        # 状态落盘失败时保留待结算标记，补偿可安全重复确认。
+                        task.clear()
+                        task.update(previous)
+                        raise
+
+        try:
+            auth_service.settle_quota(
+                identity, reservation_id, actual_units, on_settled=confirm_settlement,
+                policy_failure=policy_failure,
+            )
+        except Exception:
+            logger.error({"event": "image_task_quota_settlement_failed", "task_id": key.split(":", 1)[-1]})
+
+    def _refund_recovered_task_quotas(self) -> None:
+        settlements, self._recovery_quota_settlements = self._recovery_quota_settlements, []
+        if not settlements:
+            return
+        for owner_id, reservation_id, actual_units, key, legacy_units, confirmed_result in settlements:
+            try:
+                identity = {"id": owner_id, "role": "user"}
+                if legacy_units > 0:
+                    auth_service.adopt_legacy_quota_reservation(
+                        identity, reservation_id, "image", legacy_units
+                    )
+                if not auth_service.quota_recovery.recover_task(
+                    owner_id, reservation_id, actual_units, confirmed_result=confirmed_result,
+                    policy_failure=self._tasks.get(key, {}).get("quota_policy_failure"),
+                ):
+                    continue
+                with self._lock:
+                    task = self._tasks.get(key)
+                    if task is not None and _clean(task.get("quota_reservation_id")) == reservation_id:
+                        task["quota_reserved"] = 0
+                        task["quota_reservation_id"] = ""
+                        task["quota_reservation_legacy_units"] = 0
+                        task["quota_charged"] = True
+                        task["quota_settlement_pending"] = False
+                        task["quota_settlement_units"] = 0
+                        task["updated_at"] = _now_iso()
+                        task["updated_ts"] = time.time()
+                        self._save_locked()
+            except Exception:
+                logger.error({"event": "image_task_recovery_quota_settlement_failed"})
 
     def _cleanup_locked(self) -> bool:
         try:
@@ -1240,7 +1372,11 @@ class ImageTaskService:
             if task.get("status") not in TERMINAL_STATUSES:
                 continue
             # 待结算任务是恢复证据，不能仅因保留时间已到而删除。
-            if task.get("quota_reservation_id"):
+            if (
+                task.get("quota_reservation_id")
+                or task.get("quota_settlement_pending")
+                or _stored_quota_reservation(task.get("quota_reserved")) > 0
+            ):
                 continue
             expires_at = _timestamp(task.get("updated_at")) + retention_hours * 3600
             if expires_at < now:
@@ -1280,40 +1416,29 @@ class ImageTaskService:
             base_url = _clean(task.get("base_url"))
             submitted_wall = time.time()
             submitted_perf = time.perf_counter()
-            quota_reservation_id = (
-                "" if bool(task.get("quota_charged")) else uuid4().hex
-            )
             reservation = self.reserve_submission()
-            quota_reservation = None
+            from services.auth_service import auth_service
+
             try:
-                previous_reservation_id = _clean(task.get("quota_reservation_id"))
-                if previous_reservation_id:
-                    previous_released = auth_service.release_quota_reservation(
-                        owner, previous_reservation_id
-                    )
-                    if not previous_released:
-                        raise RuntimeError("无法确认旧图片额度预占已退回")
-                if quota_reservation_id:
-                    quota_reservation = auth_service.reserve_quota(
-                        identity,
-                        "image",
-                        _image_count(task.get("n")),
-                        reservation_id=quota_reservation_id,
-                        queued=True,
-                    )
+                quota_reservation_id = auth_service.reserve_quota(
+                    identity, "image", _image_count(task.get("n")), queued=True,
+                )
             except Exception:
                 reservation.rollback()
                 raise
             previous_task = deepcopy(task)
             queued_task = deepcopy(task)
+            queued_task["quota_reserved"] = _image_count(task.get("n"))
+            queued_task["quota_reservation_id"] = quota_reservation_id
+            queued_task["quota_reservation_legacy_units"] = 0
+            queued_task["quota_charged"] = False
+            queued_task["quota_settlement_pending"] = False
+            queued_task["quota_settlement_units"] = 0
+            queued_task.pop("quota_policy_failure", None)
             queued_task["status"] = TASK_STATUS_QUEUED
             queued_task["error"] = ""
             queued_task["updated_at"] = _now_iso()
             queued_task["updated_ts"] = time.time()
-            if quota_reservation_id:
-                queued_task["quota_reservation_id"] = quota_reservation_id
-            else:
-                queued_task.pop("quota_reservation_id", None)
             for field in TASK_DETAIL_KEYS:
                 queued_task.pop(field, None)
             try:
@@ -1333,22 +1458,10 @@ class ImageTaskService:
                     base_url,
                     submitted_wall,
                     submitted_perf,
-                    quota_reservation_id,
                     identity=identity,
                 )
             except Exception:
-                if quota_reservation is not None:
-                    if not quota_reservation.release():
-                        try:
-                            self._update_task(
-                                key, quota_reservation_id=quota_reservation_id
-                            )
-                        except Exception as persist_exc:
-                            logger.error({
-                                "event": "image_task_resume_quota_recovery_persist_failed",
-                                "task_key": key,
-                                "error": str(persist_exc),
-                            })
+                auth_service.settle_quota(identity, quota_reservation_id, 0)
                 raise
             finally:
                 reservation.rollback()
@@ -1366,7 +1479,6 @@ class ImageTaskService:
         base_url: str,
         submitted_wall: float,
         submitted_perf: float,
-        quota_reservation_id: str,
     ) -> None:
         """后台线程：继续轮询已有 conversation_id 的图片结果。"""
         started = submitted_wall
@@ -1375,19 +1487,14 @@ class ImageTaskService:
         backend = None
         with self._lock:
             request_payload = dict(self._tasks.get(key) or {})
-        quota_charged = bool(request_payload.get("quota_charged"))
         request_payload["response_format"] = "url"
-        quota_reservation = None
-        upstream_succeeded = False
-        actual_image_count = 0
         try:
-            if not quota_charged:
-                quota_reservation = auth_service.reserve_quota(
-                    identity,
-                    "image",
-                    _image_count(request_payload.get("n")),
-                    reservation_id=quota_reservation_id,
-                )
+            if not auth_service._identity_is_admin(identity):
+                auth_service.quota_recovery.assert_active()
+                token = _clean(request_payload.get("quota_reservation_id"))
+                if token:
+                    auth_service.check_image_cooldown(identity)
+                    auth_service.quota_recovery.begin_execution(_clean(identity.get("id")), token)
             from services.openai_backend_api import OpenAIBackendAPI
             from services.protocol.conversation import format_image_result
 
@@ -1407,10 +1514,10 @@ class ImageTaskService:
             if not image_urls:
                 raise RuntimeError("图片 URL 解析失败")
 
-            image_items = [
+            image_items = (
                 {"image_bytes": image_data}
                 for image_data in backend.download_image_bytes(image_urls)
-            ]
+            )
             with self._lock:
                 task = self._tasks.get(key)
                 quality = _clean(task.get("quality"), "auto") if task else "auto"
@@ -1426,23 +1533,14 @@ class ImageTaskService:
                 output_format=output_format or None,
             )
             data = formatted["data"]
-            actual_image_count = len(data) if isinstance(data, list) else 0
-            upstream_succeeded = True
-            quota_settled = (
-                quota_reservation.settle(actual_image_count)
-                if quota_reservation is not None
-                else True
-            )
-            self._update_task(
+            self._settle_task_quota(
                 key,
+                identity,
+                len(data),
                 status=TASK_STATUS_SUCCESS,
                 data=data,
                 error="",
                 duration_ms=int((time.time() - started) * 1000),
-                quota_charged=quota_charged or quota_settled,
-                quota_reservation_id=(
-                    "" if quota_settled else quota_reservation_id
-                ),
                 **_clear_task_details(),
             )
             auto_push_gallery_urls(
@@ -1463,19 +1561,6 @@ class ImageTaskService:
                 result=formatted,
             )
         except Exception as exc:
-            try:
-                if quota_reservation is None:
-                    reservation_resolved = auth_service.release_quota_reservation(
-                        _clean(identity.get("id")), quota_reservation_id
-                    )
-                elif upstream_succeeded:
-                    reservation_resolved = quota_reservation.settle(actual_image_count)
-                else:
-                    reservation_resolved = quota_reservation.settle(
-                        0, policy_failure=confirmed_image_policy_failure(exc, request_id=call_id),
-                    )
-            except Exception:
-                reservation_resolved = False
             public_error, raw_error, error_details = _normalize_task_failure(exc, "resume poll failed")
             if confirmed_image_policy_failure(exc) and (notice := auth_service.image_cooldown_notice(identity)):
                 public_error = str(notice["message"])
@@ -1483,15 +1568,15 @@ class ImageTaskService:
             if error_details.get("error_code") == "image_poll_timeout" and conversation_id:
                 error_details["can_resume_poll"] = True
             duration_ms = int((time.time() - started) * 1000)
-            self._update_task(
+            self._settle_task_quota(
                 key,
+                identity,
+                0,
                 status=TASK_STATUS_ERROR,
+                policy_failure=confirmed_image_policy_failure(exc, request_id=call_id),
                 error=public_error,
                 data=[],
                 duration_ms=duration_ms,
-                quota_reservation_id=(
-                    "" if reservation_resolved else quota_reservation_id
-                ),
                 **_task_detail_fields(error_details),
             )
             self._log_call(
