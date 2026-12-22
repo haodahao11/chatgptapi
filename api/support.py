@@ -4,6 +4,8 @@ from pathlib import Path
 from threading import Event, Thread
 
 from fastapi import HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.routing import APIRoute
 
 from services.account_service import account_service
 from services.auth_service import AuthService, auth_service
@@ -11,6 +13,51 @@ from services.config import config
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 WEB_DIST_DIR = BASE_DIR / "web_dist"
+
+_EARLY_CONCURRENCY_PATHS = frozenset({
+    "/v1/images/generations",
+    "/v1/images/edits",
+    "/v1/chat/completions",
+    "/v1/responses",
+    "/v1/messages",
+    "/v1/editable-file-tasks",
+    "/v1/ppt/generations",
+    "/v1/psd/generations",
+    "/api/image-tasks/generations",
+    "/api/image-tasks/edits",
+})
+_EARLY_IMAGE_COOLDOWN_PATHS = frozenset({
+    "/v1/images/generations",
+    "/v1/images/edits",
+    "/api/image-tasks/generations",
+    "/api/image-tasks/edits",
+})
+
+
+class UserKeyAdmissionRoute(APIRoute):
+    """在解析大请求体前，拒绝已确认并发满或违规冷却的请求。"""
+
+    def get_route_handler(self):
+        original_handler = super().get_route_handler()
+        if not (self.methods or set()).intersection({"POST"}) or self.path not in _EARLY_CONCURRENCY_PATHS:
+            return original_handler
+
+        async def admission_handler(request: Request):
+            authorization = request.headers.get("authorization")
+            if self.path == "/v1/messages" and not authorization:
+                api_key = request.headers.get("x-api-key")
+                authorization = f"Bearer {api_key}" if api_key else None
+            identity = await run_in_threadpool(require_identity, authorization)
+            if await run_in_threadpool(auth_service.is_concurrency_saturated, identity):
+                raise HTTPException(status_code=429, detail={"error": "并发限制，请等待~"})
+            if self.path in _EARLY_IMAGE_COOLDOWN_PATHS:
+                try:
+                    await run_in_threadpool(auth_service.check_image_cooldown, identity)
+                except AuthService.AccessDenied as exc:
+                    raise auth_access_http_error(exc) from exc
+            return await original_handler(request)
+
+        return admission_handler
 
 
 def extract_bearer_token(authorization: str | None) -> str:

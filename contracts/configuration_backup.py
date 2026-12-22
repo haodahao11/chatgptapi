@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from contracts.settings import (
     ImageStoragePatch, ImageStorageTargetCreateRequest, ProxyRuntimeClearancePatch,
@@ -29,10 +29,29 @@ class BackupProxyRuntime(ProxyRuntimePatch):
     clearance: BackupClearance = Field(default_factory=BackupClearance)
 
 
+class BackupModelCatalog(_StrictModel):
+    enabled_chat_models: list[str] = Field(default_factory=list, max_length=500)
+    enabled_image_models: list[str] = Field(default_factory=list, max_length=500)
+    discovered_chat_models: list[str] = Field(default_factory=list, max_length=500)
+    discovered_image_models: list[str] = Field(default_factory=list, max_length=500)
+
+    @field_validator(
+        "enabled_chat_models", "enabled_image_models",
+        "discovered_chat_models", "discovered_image_models",
+    )
+    @classmethod
+    def normalize_model_names(cls, value: list[str]) -> list[str]:
+        models = list(dict.fromkeys(item.strip() for item in value if item.strip()))
+        if any(len(model) > 128 for model in models):
+            raise ValueError("模型名称长度不能超过 128 个字符")
+        return models
+
+
 class BackupSystemSettings(SettingsPatch):
     revision: str = "configuration-backup"
     image_storage: BackupImageStorage = Field(default_factory=BackupImageStorage)
     proxy_runtime: BackupProxyRuntime = Field(default_factory=BackupProxyRuntime)
+    model_catalog: BackupModelCatalog = Field(default_factory=BackupModelCatalog)
 
 
 class BackupStorageTarget(ImageStorageTargetCreateRequest):

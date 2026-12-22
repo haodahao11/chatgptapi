@@ -48,6 +48,9 @@ def _settings_dict(value: object) -> dict[str, Any]:
 
 def _configured_chat_models(settings: dict[str, Any]) -> list[str]:
     catalog = _settings_dict(settings.get("model_catalog"))
+    enabled = _normalize_list(catalog.get("enabled_chat_models"))
+    if enabled:
+        return enabled
     explicit = _normalize_list(catalog.get("chat_models"))
     if explicit:
         return explicit
@@ -64,6 +67,7 @@ def _configured_image_models(settings: dict[str, Any]) -> list[str]:
     image_generation = _settings_dict(settings.get("image_generation"))
     catalog = _settings_dict(settings.get("model_catalog"))
     for source in (
+        catalog.get("enabled_image_models"),
         image_generation.get("model_options"),
         catalog.get("image_api_models"),
         image_generation.get("supported_models"),

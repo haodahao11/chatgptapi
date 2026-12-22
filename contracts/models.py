@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 ModelCatalogSourceKind = Literal["config", "accounts", "fallback"]
@@ -83,4 +83,50 @@ class ModelCatalogView(_StrictModel):
             for model in self.capabilities.high_resolution_image_models
         ):
             raise ValueError("high resolution models must be listed in image_models")
+        return self
+
+
+class UpstreamModelAccountScope(_StrictModel):
+    source: Literal["web", "codex"]
+    source_label: str
+    plan: str
+    plan_label: str
+
+
+class UpstreamModelManagementView(_StrictModel):
+    scopes: tuple[UpstreamModelAccountScope, ...]
+    enabled_chat_models: tuple[str, ...]
+    enabled_image_models: tuple[str, ...]
+    known_chat_models: tuple[str, ...]
+    known_image_models: tuple[str, ...]
+
+
+class UpstreamModelTestRequest(_StrictModel):
+    source: Literal["web", "codex"]
+    plan: str = Field(min_length=1, max_length=40)
+
+
+class UpstreamModelTestResult(_StrictModel):
+    chat_models: tuple[str, ...]
+    image_models: tuple[str, ...]
+
+
+class UpstreamModelSelectionRequest(_StrictModel):
+    chat_models: list[str] = Field(min_length=1, max_length=500)
+    image_models: list[str] = Field(min_length=1, max_length=500)
+    discovered_chat_models: list[str] = Field(default_factory=list, max_length=500)
+    discovered_image_models: list[str] = Field(default_factory=list, max_length=500)
+
+    @field_validator("chat_models", "image_models", "discovered_chat_models", "discovered_image_models")
+    @classmethod
+    def normalize_models(cls, value: list[str]) -> list[str]:
+        result = list(dict.fromkeys(item.strip() for item in value if item.strip()))
+        if any(len(item) > 128 for item in result):
+            raise ValueError("模型名称长度不能超过 128 个字符")
+        return result
+
+    @model_validator(mode="after")
+    def require_enabled_models(self) -> "UpstreamModelSelectionRequest":
+        if not self.chat_models or not self.image_models:
+            raise ValueError("对话模型和生图模型都必须至少启用一个")
         return self

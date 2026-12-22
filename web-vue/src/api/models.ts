@@ -36,6 +36,44 @@ export interface ModelCatalogResponse {
   openai_models_endpoint: '/v1/models'
 }
 
+export interface UpstreamModelScope {
+  source: 'web' | 'codex'
+  source_label: string
+  plan: string
+  plan_label: string
+}
+
+export interface UpstreamModelManagementView {
+  scopes: UpstreamModelScope[]
+  enabled_chat_models: string[]
+  enabled_image_models: string[]
+  known_chat_models: string[]
+  known_image_models: string[]
+}
+
+export interface UpstreamModelTestResult {
+  chat_models: string[]
+  image_models: string[]
+}
+
+export interface UpstreamModelSelection {
+  chat_models: string[]
+  image_models: string[]
+  discovered_chat_models: string[]
+  discovered_image_models: string[]
+}
+
 export const modelsApi = {
   catalog: () => apiClient.get<never, ModelCatalogResponse>('/api/model-catalog'),
+  management: () => apiClient.get<never, UpstreamModelManagementView>('/api/model-catalog/management'),
+  testUpstream: (source: UpstreamModelScope['source'], plan: string) =>
+    apiClient.post<{ source: UpstreamModelScope['source']; plan: string }, UpstreamModelTestResult>(
+      '/api/model-catalog/management/test',
+      { source, plan },
+    ),
+  saveManagement: (payload: UpstreamModelSelection) =>
+    apiClient.put<UpstreamModelSelection, UpstreamModelManagementView>(
+      '/api/model-catalog/management',
+      payload,
+    ),
 }

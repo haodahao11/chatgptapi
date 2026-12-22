@@ -6,7 +6,12 @@ from pydantic import BaseModel, Field
 
 from api.image_inputs import parse_image_edit_request, read_image_sources
 from api.image_task_contract import ImageTaskPage, ImageTaskRow
-from api.support import auth_access_http_error, require_identity, resolve_image_base_url
+from api.support import (
+    UserKeyAdmissionRoute,
+    auth_access_http_error,
+    require_identity,
+    resolve_image_base_url,
+)
 from services.content_filter import check_request
 from services.auth_service import AuthService, auth_service
 from services.image_task_service import ImageTaskQueueFullError, image_task_service
@@ -58,7 +63,7 @@ async def filter_or_log(call: LoggedCall, text: str) -> None:
 
 
 def create_router() -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=UserKeyAdmissionRoute)
 
     @router.get("/api/image-tasks", response_model=ImageTaskPage)
     async def list_image_tasks(

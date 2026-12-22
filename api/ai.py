@@ -6,7 +6,12 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.image_inputs import parse_image_edit_request, read_image_sources
-from api.support import auth_access_http_error, require_identity, resolve_image_base_url
+from api.support import (
+    UserKeyAdmissionRoute,
+    auth_access_http_error,
+    require_identity,
+    resolve_image_base_url,
+)
 from services.auth_service import AuthService, auth_service
 from services.content_filter import check_request, request_shape, request_text
 from services.editable_file_task_service import (
@@ -122,7 +127,7 @@ async def filter_or_log(call: LoggedCall, text: str) -> None:
 
 
 def create_router() -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=UserKeyAdmissionRoute)
 
     async def require_key_access(identity: dict[str, object], kind: str) -> None:
         try:

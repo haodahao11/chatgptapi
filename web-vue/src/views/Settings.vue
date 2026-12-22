@@ -27,7 +27,7 @@
         @update:model-value="value => { if (!configurationBackupBusy) activeSettingsTab = String(value) }"
       />
 
-      <div v-if="activeSettingsTab === 'basic'" class="space-y-4">
+      <div v-show="activeSettingsTab === 'basic'" class="space-y-4">
         <SurfaceBox density="compact">
           <p class="text-xs leading-5 text-muted-foreground">
             管理员登录密钥继续从部署配置读取，不在此页面展示；如需分发给其他人，请到左侧“用户秘钥”创建普通用户密钥。
@@ -56,6 +56,8 @@
             />
 
             <SettingsDashboardPreferencesPanel />
+
+            <SettingsUpstreamModelCatalogPanel />
 
             <FormSection title="全局附加指令">
               <FormField label="全局系统提示词">
@@ -96,7 +98,7 @@
       </div>
 
       <SettingsStorageReviewPanel
-        v-else-if="activeSettingsTab === 'storage'"
+        v-if="activeSettingsTab === 'storage'"
         :settings="localSettings"
         :fields="settingsFields"
         :cfbed-endpoint-errors="cfbedEndpointErrors"
@@ -122,11 +124,11 @@
       />
 
       <SettingsPromptSourcesPanel
-        v-else-if="activeSettingsTab === 'prompts'"
+        v-if="activeSettingsTab === 'prompts'"
       />
 
       <SettingsBackupPanel
-        v-else-if="activeSettingsTab === 'backup'"
+        v-if="activeSettingsTab === 'backup'"
         :busy="isSaving || settingsStore.isLoading"
         :has-unsaved-settings="hasUnsavedSettings"
         @busy-change="configurationBackupBusy = $event"
@@ -134,7 +136,7 @@
       />
 
       <SettingsIntegrationsPanel
-        v-else-if="activeSettingsTab === 'canvas' || activeSettingsTab === 'api-docs'"
+        v-if="activeSettingsTab === 'canvas' || activeSettingsTab === 'api-docs'"
         :mode="activeSettingsTab"
         :settings="localSettings"
         :fields="settingsFields"
@@ -142,7 +144,7 @@
       />
 
       <SettingsExternalSourcesPanel
-        v-else-if="activeSettingsTab === 'cpa' || activeSettingsTab === 'sub2api'"
+        v-if="activeSettingsTab === 'cpa' || activeSettingsTab === 'sub2api'"
         :active-tab="activeSettingsTab"
         :cpa-pools="cpaPools"
         :cpa-loading="cpaLoading"
@@ -303,6 +305,7 @@ import SettingsExternalSourcesPanel from '@/views/settings/SettingsExternalSourc
 import SettingsIntegrationsPanel from '@/views/settings/SettingsIntegrationsPanel.vue'
 import SettingsPromptSourcesPanel from '@/views/settings/SettingsPromptSourcesPanel.vue'
 import SettingsStorageReviewPanel from '@/views/settings/SettingsStorageReviewPanel.vue'
+import SettingsUpstreamModelCatalogPanel from '@/views/settings/SettingsUpstreamModelCatalogPanel.vue'
 import { useSettingsConfigRuntime } from '@/views/settings/settingsConfigRuntime'
 import { useSettingsExternalSourcesRuntime } from '@/views/settings/settingsExternalSourcesRuntime'
 import { useSettingsImageStorageRuntime } from '@/views/settings/settingsImageStorageRuntime'

@@ -3,14 +3,14 @@
     <div class="space-y-4">
       <p class="text-sm leading-6 text-muted-foreground">
         包含系统设置的开关、参数、API 地址和密码，以及图片存储目标、CPA / Sub2API 连接、提示词源开关和分组配置。
-        账号和用户秘钥请分别在对应管理页面导入导出。
+        同时包含已启用和已发现的对话 / 生图模型名称，便于在其他项目复用。账号和用户秘钥请分别在对应管理页面导入导出。
       </p>
       <p class="text-xs leading-5 text-amber-700 dark:text-amber-400">
         文件包含明文 API 密码和访问凭据，请妥善保管。部署环境变量和管理员登录密钥不在此备份中。
       </p>
       <p class="text-xs leading-5 text-muted-foreground">
         不包含账号、用户 Key、图片、附件、任务和日志，不执行定时打包或云端上传。
-        导入时按配置 ID 合并：相同 ID 更新，未包含的连接保留。恢复后的自动清理将按文件中的策略执行。
+        导入时按配置 ID 合并：相同 ID 更新，未包含的连接保留；备份中存在的模型清单会一并恢复，旧备份未包含模型清单时保留当前值。恢复后的自动清理将按文件中的策略执行。
       </p>
       <p v-if="hasUnsavedSettings" class="text-xs text-amber-700 dark:text-amber-400">
         请先保存当前修改，再导出或导入系统设置。
@@ -85,7 +85,7 @@ async function importSettings(event: Event) {
   try {
     const confirmed = await confirmDialog.ask({
       title: '恢复系统设置',
-      message: '将合并并应用文件中的配置和密码，相同 ID 的配置会更新；不会导入或删除账号、用户 Key、图片和日志。是否继续？',
+      message: '将合并并应用文件中的配置和密码，相同 ID 的配置会更新；备份中存在的模型清单也会恢复。不会导入或删除账号、用户 Key、图片和日志。是否继续？',
       confirmText: '导入并恢复',
       cancelText: '取消',
     })

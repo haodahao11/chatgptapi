@@ -24,7 +24,13 @@ from api.gallery_contract import (
 )
 from api.monitor_contract import MonitorRecordDetailView, RealtimeMonitorView
 from contracts.auth import AuthView
-from contracts.models import ModelCatalogView
+from contracts.models import (
+    ModelCatalogView,
+    UpstreamModelManagementView,
+    UpstreamModelSelectionRequest,
+    UpstreamModelTestRequest,
+    UpstreamModelTestResult,
+)
 from contracts.proxy import (
     ProxyDefaultsMutation,
     ProxyDefaultsRequest,
@@ -78,6 +84,7 @@ from services.image_storage_service import ImageStorageError, image_storage_serv
 from services.image_tags_service import set_tags
 from services.log_service import log_service
 from services.model_catalog_service import get_model_catalog
+from services.upstream_model_management_service import upstream_model_management_service
 from services.monitor_view import build_monitor_record_view, build_monitor_view
 from services.proxy_management_service import (
     ProxyGroupInUseError,
@@ -358,6 +365,49 @@ def create_router(app_version: str) -> APIRouter:
     async def model_catalog(authorization: str | None = Header(default=None)):
         require_identity(authorization)
         return await run_in_threadpool(get_model_catalog)
+
+    @router.get("/api/model-catalog/management", response_model=UpstreamModelManagementView)
+    async def model_catalog_management(authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        return await run_in_threadpool(upstream_model_management_service.view)
+
+    @router.post(
+        "/api/model-catalog/management/test",
+        response_model=UpstreamModelTestResult,
+    )
+    async def test_upstream_model_catalog(
+        body: UpstreamModelTestRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        require_admin(authorization)
+        try:
+            return await run_in_threadpool(
+                upstream_model_management_service.fetch,
+                body.source,
+                body.plan,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+        except Exception as exc:
+            # 上游异常可能包含认证或代理上下文，不向管理页原样返回。
+            raise HTTPException(status_code=502, detail={"error": "获取上游模型失败"}) from exc
+
+    @router.put("/api/model-catalog/management", response_model=UpstreamModelManagementView)
+    async def save_model_catalog_management(
+        body: UpstreamModelSelectionRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        require_admin(authorization)
+        try:
+            return await run_in_threadpool(
+                upstream_model_management_service.save,
+                body.chat_models,
+                body.image_models,
+                body.discovered_chat_models,
+                body.discovered_image_models,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
 
     @router.get("/api/images", response_model=GalleryPage)
     async def get_images(

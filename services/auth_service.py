@@ -5,6 +5,7 @@ import hmac
 import logging
 import secrets
 import uuid
+from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
 from threading import Lock
 from time import monotonic
@@ -27,6 +28,8 @@ AuthRole = Literal["admin", "user"]
 _CAS_ATTEMPTS = 4
 _AUTH_SNAPSHOT_REFRESH_INTERVAL_SECONDS = 5.0
 _AUTH_SNAPSHOT_MAX_STALE_SECONDS = 30.0
+_SATURATED_KEY_CACHE_TTL_SECONDS = 1.0
+_SATURATED_KEY_CACHE_MAX_ENTRIES = 1024
 _MAX_QUOTA_RESOLUTION_RECEIPTS = 2048
 logger = logging.getLogger(__name__)
 
@@ -100,6 +103,8 @@ class AuthService:
         self.storage = storage
         self._lock = Lock()
         self._snapshot_refresh_lock = Lock()
+        self._saturated_key_lock = Lock()
+        self._saturated_keys: OrderedDict[str, float] = OrderedDict()
         self._items: list[dict[str, object]] = []
         self._id_index: dict[str, int] = {}
         self._hash_index: dict[str, int] = {}
@@ -1032,12 +1037,13 @@ class AuthService:
         """排队任务启动时只核验冷却，不能把其自身额度预占当成额度耗尽。"""
         if self._identity_is_admin(identity):
             return
-        try:
-            item = self.storage.load_auth_key(self._clean(identity.get("id")))
-        except Exception as exc:
-            raise self.AccessDenied("auth_unavailable", "密钥状态暂不可用，请稍后重试") from exc
-        if item is None:
-            raise self.AccessDenied("key_invalid", "密钥无效或已失效，请重新登录")
+        if not self._refresh_snapshot_if_due():
+            raise self.AccessDenied("auth_unavailable", "密钥状态暂不可用，请稍后重试")
+        with self._lock:
+            index = self._find_identity_index_locked(identity)
+            if index is None:
+                raise self.AccessDenied("key_invalid", "密钥无效或已失效，请重新登录")
+            item = dict(self._items[index])
         if not item.get("enabled", True):
             raise self.AccessDenied("key_disabled", "密钥已禁用")
         self._check_image_cooldown_locked(item, "image")
@@ -1457,14 +1463,53 @@ class AuthService:
         if not key_id:
             raise self.AccessDenied("key_invalid", "密钥无效或已失效，请重新登录")
         if limit <= 0:
+            self._clear_saturated_key(key_id)
             return ""
         try:
-            return self.quota_recovery.acquire_concurrency(key_id, limit)
+            token = self.quota_recovery.acquire_concurrency(key_id, limit)
+            if token is None:
+                self._mark_saturated_key(key_id)
+            else:
+                self._clear_saturated_key(key_id)
+            return token
         except RuntimeError as exc:
             raise self.AccessDenied("auth_unavailable", "实例租约不可用，请稍后重试") from exc
 
     def release_concurrency(self, token: str) -> bool:
-        return self.quota_recovery.release_concurrency(token)
+        released = self.quota_recovery.release_concurrency(token)
+        if released and token.startswith("user-key-slot:"):
+            key_id = token[len("user-key-slot:"):].rsplit(":", 1)[0]
+            self._clear_saturated_key(key_id)
+        return released
+
+    def is_concurrency_saturated(self, identity: dict[str, object]) -> bool:
+        """只查询短期缓存的已满 Key；缓存有界且按访问惰性过期。"""
+        if self._identity_is_admin(identity):
+            return False
+        key_id = self._clean(identity.get("id"))
+        if not key_id:
+            return False
+        now = monotonic()
+        with self._saturated_key_lock:
+            expires_at = self._saturated_keys.get(key_id)
+            if expires_at is None:
+                return False
+            if expires_at <= now:
+                self._saturated_keys.pop(key_id, None)
+                return False
+            self._saturated_keys.move_to_end(key_id)
+            return True
+
+    def _mark_saturated_key(self, key_id: str) -> None:
+        with self._saturated_key_lock:
+            self._saturated_keys[key_id] = monotonic() + _SATURATED_KEY_CACHE_TTL_SECONDS
+            self._saturated_keys.move_to_end(key_id)
+            while len(self._saturated_keys) > _SATURATED_KEY_CACHE_MAX_ENTRIES:
+                self._saturated_keys.popitem(last=False)
+
+    def _clear_saturated_key(self, key_id: str) -> None:
+        with self._saturated_key_lock:
+            self._saturated_keys.pop(key_id, None)
 
 
 auth_service = AuthService(config.get_storage_backend())

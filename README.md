@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v3.3.37-111827" alt="Version v3.3.37" />
+  <img src="https://img.shields.io/badge/version-v3.3.40-111827" alt="Version v3.3.40" />
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13" />
   <img src="https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white" alt="Vue 3" />
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 18" />
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.39">v3.3.39 Release</a>
+  <a href="https://github.com/haodahao11/chatgptapi/releases/tag/v3.3.40">v3.3.40 Release</a>
   · <a href="./CHANGELOG.md">更新说明</a>
   · <a href="./docs/README.md">维护文档</a>
 </p>
@@ -47,13 +47,13 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 安装时可选择 SQLite、本地 PostgreSQL 18 容器或已有 PostgreSQL URL。SQLite 无需额外配置；本地 PostgreSQL 由 Compose 自动启动并持久化。
 
-固定安装 `v3.3.39`：
+固定安装 `v3.3.40`：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.39/deploy/install.sh | sudo bash -s -- --branch v3.3.39
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/v3.3.40/deploy/install.sh | sudo bash -s -- --branch v3.3.40
 ```
 
-已有 Compose 部署需要固定本版镜像时，在 `.env` 中设置 `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.39`，再执行 `docker compose pull app` 和 `docker compose up -d app`。请先确认该版本镜像已构建并推送完成；私有仓库或私有镜像需要具备相应读取权限。
+已有 Compose 部署需要固定本版镜像时，在 `.env` 中设置 `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:v3.3.40`，再执行 `docker compose pull app` 和 `docker compose up -d app`。请先确认该版本镜像已构建并推送完成；私有仓库或私有镜像需要具备相应读取权限。
 
 ### Docker Compose
 
@@ -110,13 +110,19 @@ DATABASE_URL=postgresql://user:password@host:5432/database
 |   🖼️   | 图片与文件 | 本地 / WebDAV / 多 R2 目标 / CF 图床，支持 GIF / SVG 实际格式、图库、标签、缩略图、下载、ZIP、清理、PPT / PSD 产物和可选图片放大 |
 |   ✨   | 提示词库   | 本地提示词资产、云端来源同步、分类选择和更新状态管理                                                           |
 |   💾   | 数据与备份 | SQLite、PostgreSQL 18、手动设置 JSON 备份、保留策略，以及调用趋势、成功率和模型统计                                       |
-|   🖥️   | 管理控制台 | 概览、账号、代理、日志、实时监控、图片、生图与独立对话历史、系统设置和版本检查；支持在线更新或复制 Compose 镜像更新命令 |
+|   🖥️   | 管理控制台 | 概览、账号、代理、日志、实时监控、图片、生图与独立对话历史、上游模型管理、系统设置和版本检查；支持在线更新或复制 Compose 镜像更新命令 |
 
 日志详情分别展示对外错误和管理员对内错误；每次失败尝试均可展开并复制内部诊断，包括已采集的原始异常、错误码、状态码和限长调用堆栈，后续尝试成功仍保留前次诊断。旧日志只能展示此前保存的信息。实时监控打开运行中详情后，自动刷新将汇总与该详情合并为一次请求，步骤状态随原日志一次保存。
 
 GIF 请求下载到非 GIF 内容时返回独立错误码 `image_output_format_mismatch`；管理员可在对内错误中查看期望格式、实际格式和文件字节数，用户端保持通用报错。
 
 “系统设置 → 基础配置”可分别设置图片、日志的保留时长（小时）和清理间隔（分钟）；两项间隔默认 30 分钟，最少 1 分钟。保存清理策略后，对应类型立即按新策略执行一轮，后续按各自间隔调度，无需重启。CF 图床管理记录跟随图片保留时长和清理间隔，关联标签、缩略图缓存一并移除，图床原图保留。清理预览单独统计 CF 图床记录，不增加图床请求。
+
+## v3.3.40 更新
+
+- 系统设置基础配置增加上游模型管理，可按账号来源 / 套餐手动获取模型，分别启用对话和生图模型；`/v1/models` 只返回启用项。
+- 新发现模型默认启用并高亮至保存成功，未启用模型默认折叠；模型名称随系统设置 JSON 备份导出并可在导入时恢复。
+- 已达到并发上限的用户 Key 请求在解析请求体前早拒绝；图片违规冷却也在生图请求入口提前检查，减少无效请求处理和并发池压力。
 
 ## v3.3.39 更新
 
@@ -198,7 +204,7 @@ GIF 请求下载到非 GIF 内容时返回独立错误码 `image_output_format_m
 - 图片账号按剩余额度预占并发预算；Key 结算支持有界重试和实例租约恢复，已知结果按实际数量结算，结果不明时保留待核对额度。
 - 图片任务合并展示进度写盘，关键状态仍立即保存；概览图表按需加载，日志分批清理，附件分块上传，可编辑文件任务使用有界队列。
 
-“系统设置 → 设置备份”仅手动导出和导入配置 JSON，包含已保存的参数、API 地址及密码、图片存储目标、CPA/Sub2API 连接、提示词源开关和分组配置；不包含账号、用户 Key、图片、附件、任务、日志、部署环境变量或管理员登录 Key。账号和 Key 请在各自管理页面导出。旧 R2 全量备份及定时调度已移除，历史云端备份保留。
+“系统设置 → 设置备份”仅手动导出和导入配置 JSON，包含已保存的参数、API 地址及密码、图片存储目标、CPA/Sub2API 连接、提示词源开关、分组配置，以及已启用 / 已发现的对话和生图模型清单；不包含账号、用户 Key、图片、附件、任务、日志、部署环境变量或管理员登录 Key。账号和 Key 请在各自管理页面导出。旧 R2 全量备份及定时调度已移除，历史云端备份保留。
 
 **配置备份包含明文凭据，请妥善保管。** 导入按 ID 合并，并保留目标环境中未在备份内的连接；如果提示“配置已保存，但运行配置刷新失败”，请检查服务日志并重启服务，避免重复导入。
 
