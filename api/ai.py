@@ -160,7 +160,7 @@ def create_router() -> APIRouter:
         concurrency_token = acquire_key_slot(identity)
         call.on_complete = lambda: auth_service.release_concurrency(concurrency_token)
         try:
-            reservation_id = auth_service.reserve_quota(identity, kind, units)
+            reservation = auth_service.reserve_quota(identity, kind, units)
         except AuthService.AccessDenied as exc:
             call._notify_complete()
             if exc.code == "image_policy_cooldown":
@@ -199,20 +199,20 @@ def create_router() -> APIRouter:
 
         def settle_success(payload: dict[str, object]) -> None:
             actual_units = actual_image_units(payload) if kind == "image" else units
-            auth_service.settle_quota(
-                identity, reservation_id, actual_units,
+            reservation.settle(
+                actual_units,
                 policy_failure=call.image_policy_failure if kind == "image" else None,
             )
 
-        def settle_failure(payload: dict[str, object] | None) -> None:
-            actual_units = actual_image_units(payload) if kind == "image" else 0
-            auth_service.settle_quota(
-                identity, reservation_id, actual_units,
+        def settle_failure() -> None:
+            reservation.settle(
+                0,
                 policy_failure=call.image_policy_failure if kind == "image" else None,
             )
 
         call.on_success = settle_success
         call.on_failure = settle_failure
+        call.on_progress = reservation.renew
 
     async def run_quota_call(call: LoggedCall, handler, *args, sse: str = "openai"):
         try:
