@@ -221,6 +221,42 @@ def _stored_quota_reservation(value: object) -> int:
         return 0
 
 
+def _quota_reservation_id(reservation: object) -> str:
+    if isinstance(reservation, str):
+        return _clean(reservation)
+    reservation_id = getattr(reservation, "reservation_id", None)
+    if isinstance(reservation_id, str):
+        return _clean(reservation_id)
+    raise TypeError("额度预占必须返回字符串编号或带 reservation_id 的对象")
+
+
+def _settle_quota_reservation(
+    identity: dict[str, object],
+    reservation: object,
+    reservation_id: str,
+    actual_units: int,
+    *,
+    on_settled: Callable[[], None] | None = None,
+    policy_failure: dict[str, str] | None = None,
+) -> bool:
+    settle = getattr(reservation, "settle", None)
+    if callable(settle):
+        resolved = bool(settle(actual_units, policy_failure=policy_failure))
+        if resolved and on_settled is not None:
+            on_settled()
+        return resolved
+
+    from services.auth_service import auth_service
+
+    return auth_service.settle_quota(
+        identity,
+        reservation_id,
+        actual_units,
+        on_settled=on_settled,
+        policy_failure=policy_failure,
+    )
+
+
 def _owner_id(identity: dict[str, object]) -> str:
     return _clean(identity.get("id")) or "anonymous"
 
@@ -538,6 +574,7 @@ class ImageTaskService:
             pending.wait()
 
         queued_payload: dict[str, Any] | None = None
+        quota_reservation: object | None = None
         quota_reservation_id = ""
         quota_committed = False
         try:
@@ -545,9 +582,10 @@ class ImageTaskService:
             queued_payload = self._prepare_queued_payload(mode, payload)
             from services.auth_service import auth_service
 
-            quota_reservation_id = auth_service.reserve_quota(
+            quota_reservation = auth_service.reserve_quota(
                 identity, "image", _image_count(payload.get("n")), queued=True,
             )
+            quota_reservation_id = _quota_reservation_id(quota_reservation)
             task = {
                 "id": task_id,
                 "owner_id": owner,
@@ -587,17 +625,19 @@ class ImageTaskService:
                 _clean(payload.get("model"), "gpt-image-2"),
                 submitted_wall,
                 submitted_perf,
+                quota_reservation,
                 identity=identity,
+                quota_reservation=quota_reservation,
             )
             quota_committed = True
             with self._lock:
                 return image_task_row(self._tasks.get(key, task))
         except Exception:
-            if quota_reservation_id and not quota_committed:
-                from services.auth_service import auth_service
-
+            if quota_reservation is not None and not quota_committed:
                 try:
-                    auth_service.settle_quota(identity, quota_reservation_id, 0)
+                    _settle_quota_reservation(
+                        identity, quota_reservation, quota_reservation_id, 0,
+                    )
                 except Exception:
                     logger.error({"event": "image_task_quota_refund_failed", "task_id": task_id})
             if reservation is not None:
@@ -683,6 +723,7 @@ class ImageTaskService:
         callback: Callable[..., None],
         *args: Any,
         identity: dict[str, object],
+        quota_reservation: object | None = None,
     ) -> None:
         from services.auth_service import auth_service
 
@@ -698,7 +739,10 @@ class ImageTaskService:
 
         def cancel_before_start(_: BaseException) -> None:
             try:
-                self._mark_task_interrupted_safely(key)
+                self._mark_task_interrupted_safely(
+                    key,
+                    quota_reservation=quota_reservation,
+                )
                 self._cleanup_queued_payload(queued_payload)
             finally:
                 auth_service.release_concurrency(concurrency_token)
@@ -807,7 +851,9 @@ class ImageTaskService:
         task["updated_ts"] = time.time()
         return True
 
-    def _mark_task_interrupted_safely(self, key: str) -> None:
+    def _mark_task_interrupted_safely(
+        self, key: str, *, quota_reservation: object | None = None,
+    ) -> None:
         try:
             with self._lock:
                 if not self._mark_task_interrupted_locked(key):
@@ -818,7 +864,9 @@ class ImageTaskService:
                     self._batched_task_cancellations_dirty = True
                 else:
                     self._save_locked()
-            self._settle_task_quota(key, identity, 0)
+            self._settle_task_quota(
+                key, identity, 0, quota_reservation=quota_reservation,
+            )
         except Exception as exc:
             logger.error({
                 "event": "image_task_cancellation_persist_failed",
@@ -835,6 +883,7 @@ class ImageTaskService:
         model: str,
         submitted_wall: float,
         submitted_perf: float,
+        quota_reservation: object | None = None,
     ) -> None:
         started = submitted_wall
         handler_queue_ms = max(0, int((time.perf_counter() - submitted_perf) * 1000))
@@ -911,6 +960,7 @@ class ImageTaskService:
                 key,
                 identity,
                 len(data),
+                quota_reservation=quota_reservation,
                 status=TASK_STATUS_SUCCESS,
                 data=data,
                 usage=usage,
@@ -954,6 +1004,7 @@ class ImageTaskService:
                 key,
                 identity,
                 0,
+                quota_reservation=quota_reservation,
                 status=TASK_STATUS_ERROR,
                 policy_failure=confirmed_image_policy_failure(exc, request_id=call_id),
                 error=public_error,
@@ -1249,6 +1300,7 @@ class ImageTaskService:
         identity: dict[str, object],
         actual_units: int,
         *,
+        quota_reservation: object | None = None,
         policy_failure: dict[str, str] | None = None,
         **updates: Any,
     ) -> None:
@@ -1319,8 +1371,12 @@ class ImageTaskService:
                         raise
 
         try:
-            auth_service.settle_quota(
-                identity, reservation_id, actual_units, on_settled=confirm_settlement,
+            _settle_quota_reservation(
+                identity,
+                quota_reservation if quota_reservation is not None else reservation_id,
+                reservation_id,
+                actual_units,
+                on_settled=confirm_settlement,
                 policy_failure=policy_failure,
             )
         except Exception:
@@ -1420,9 +1476,10 @@ class ImageTaskService:
             from services.auth_service import auth_service
 
             try:
-                quota_reservation_id = auth_service.reserve_quota(
+                quota_reservation = auth_service.reserve_quota(
                     identity, "image", _image_count(task.get("n")), queued=True,
                 )
+                quota_reservation_id = _quota_reservation_id(quota_reservation)
             except Exception:
                 reservation.rollback()
                 raise
@@ -1458,10 +1515,14 @@ class ImageTaskService:
                     base_url,
                     submitted_wall,
                     submitted_perf,
+                    quota_reservation,
                     identity=identity,
+                    quota_reservation=quota_reservation,
                 )
             except Exception:
-                auth_service.settle_quota(identity, quota_reservation_id, 0)
+                _settle_quota_reservation(
+                    identity, quota_reservation, quota_reservation_id, 0,
+                )
                 raise
             finally:
                 reservation.rollback()
@@ -1479,6 +1540,7 @@ class ImageTaskService:
         base_url: str,
         submitted_wall: float,
         submitted_perf: float,
+        quota_reservation: object | None = None,
     ) -> None:
         """后台线程：继续轮询已有 conversation_id 的图片结果。"""
         started = submitted_wall
@@ -1537,6 +1599,7 @@ class ImageTaskService:
                 key,
                 identity,
                 len(data),
+                quota_reservation=quota_reservation,
                 status=TASK_STATUS_SUCCESS,
                 data=data,
                 error="",
@@ -1572,6 +1635,7 @@ class ImageTaskService:
                 key,
                 identity,
                 0,
+                quota_reservation=quota_reservation,
                 status=TASK_STATUS_ERROR,
                 policy_failure=confirmed_image_policy_failure(exc, request_id=call_id),
                 error=public_error,
