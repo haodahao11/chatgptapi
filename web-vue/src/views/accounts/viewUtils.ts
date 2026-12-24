@@ -61,12 +61,11 @@ export function accountRowSignature(item: Account): string {
 function formatDateTime(timestampSeconds: number): string {
   const date = new Date(timestampSeconds * 1000)
   if (Number.isNaN(date.getTime())) return '-'
-  const yyyy = date.getFullYear()
-  const mm = String(date.getMonth() + 1).padStart(2, '0')
-  const dd = String(date.getDate()).padStart(2, '0')
-  const hh = String(date.getHours()).padStart(2, '0')
-  const mi = String(date.getMinutes()).padStart(2, '0')
-  return `${yyyy}-${mm}-${dd} ${hh}:${mi}`
+  return date.toLocaleString('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  }).replaceAll('/', '-')
 }
 
 export function formatAccountDate(timestampSeconds?: number | null): string {

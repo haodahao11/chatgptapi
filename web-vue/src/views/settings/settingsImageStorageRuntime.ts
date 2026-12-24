@@ -2,6 +2,7 @@ import { ref } from 'vue'
 
 import {
   settingsApi,
+  type CFBedEndpointTestResult,
   type ImageStorageTarget,
   type ImageStorageTargetInput,
   type ImageStorageTargetTestResult,
@@ -49,6 +50,7 @@ function createTargetForm(target?: ImageStorageTarget): ImageStorageTargetForm {
 export function useSettingsImageStorageRuntime(options: SettingsImageStorageRuntimeOptions) {
   const imageStorageBusy = ref('')
   const imageStorageTestResult = ref<ImageStorageTestResult | null>(null)
+  const cfbedEndpointTestResults = ref<Record<string, CFBedEndpointTestResult>>({})
   const imageStorageTargets = ref<ImageStorageTarget[]>([])
   const imageStorageTargetsLoaded = ref(false)
   const imageStorageTargetsLoading = ref(false)
@@ -262,6 +264,41 @@ export function useSettingsImageStorageRuntime(options: SettingsImageStorageRunt
     }
   }
 
+  async function testCFBedEndpoint(endpointId: string, apiUrl: string) {
+    const normalizedUrl = apiUrl.trim()
+    if (!normalizedUrl) {
+      cfbedEndpointTestResults.value[endpointId] = {
+        ok: false,
+        error: '请先填写 CF 图床 API 地址',
+        tested_api_url: normalizedUrl,
+      }
+      return
+    }
+
+    imageStorageBusy.value = `cfbed-test:${endpointId}`
+    cfbedEndpointTestResults.value[endpointId] = {
+      ok: false,
+      error: '正在测试连接...',
+      tested_api_url: normalizedUrl,
+    }
+    try {
+      const response = await settingsApi.testCFBedEndpoint(normalizedUrl)
+      cfbedEndpointTestResults.value[endpointId] = { ...response.result, tested_api_url: normalizedUrl }
+      if (response.result.ok) toast.success('CF 图床地址可连接')
+      else toast.warning(response.result.error || 'CF 图床连接测试失败')
+    } catch (error) {
+      const message = errorMessage(error, 'CF 图床连接测试失败')
+      cfbedEndpointTestResults.value[endpointId] = {
+        ok: false,
+        error: message,
+        tested_api_url: normalizedUrl,
+      }
+      toast.error(message)
+    } finally {
+      imageStorageBusy.value = ''
+    }
+  }
+
   async function syncImageStorageFiles() {
     if (!options.requireSavedSettings('同步本地图片')) return
     const confirmed = await confirmDialog.ask({
@@ -301,6 +338,7 @@ export function useSettingsImageStorageRuntime(options: SettingsImageStorageRunt
   return {
     imageStorageBusy,
     imageStorageTestResult,
+    cfbedEndpointTestResults,
     imageStorageTargets,
     imageStorageTargetsLoaded,
     imageStorageTargetsLoading,
@@ -321,6 +359,7 @@ export function useSettingsImageStorageRuntime(options: SettingsImageStorageRunt
     testImageStorageTarget,
     invalidate,
     testImageStorageConnection,
+    testCFBedEndpoint,
     syncImageStorageFiles,
   }
 }

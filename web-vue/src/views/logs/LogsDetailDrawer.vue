@@ -54,7 +54,7 @@
         @copy="emit('copy', $event)"
       />
       <DetailTextBlock title="对外错误" :content="log.error" tone="danger" @copy="emit('copy', $event)" />
-      <DetailTextBlock title="对内错误" :content="log.internalError" tone="danger" @copy="emit('copy', $event)" />
+      <DetailTextBlock v-if="hasMeaningfulInternalError" title="对内错误" :content="log.internalError" tone="danger" @copy="emit('copy', $event)" />
       <DetailTextBlock title="上游错误" :content="log.rawUpstreamError" tone="danger" @copy="emit('copy', $event)" />
       <DetailTextBlock title="上游文本" :content="log.rawUpstreamMessage" tone="warning" @copy="emit('copy', $event)" />
       <DetailImagePreview
@@ -118,6 +118,27 @@ const props = defineProps<{
 const durationDisplay = computed(() => (
   props.log ? logDurationDisplay(props.log) : { total: '', breakdown: '' }
 ))
+
+const hasMeaningfulInternalError = computed(() => {
+  const raw = String(props.log?.internalError || '').trim()
+  if (!raw) return false
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const diagnosticOnlyKeys = new Set([
+      'diagnostic_note', 'step_states', 'outcome', 'status', 'status_code',
+      'error_code', 'failure_code', 'slot', 'attempt',
+    ])
+    const hasMeaningfulKeys = (value: unknown) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+      return Object.keys(value as Record<string, unknown>).some((key) => !diagnosticOnlyKeys.has(key))
+    }
+    const call = parsed.call
+    const attempts = Array.isArray(parsed.image_attempts) ? parsed.image_attempts : []
+    return hasMeaningfulKeys(call) || attempts.some((attempt) => hasMeaningfulKeys(attempt))
+  } catch {
+    return true
+  }
+})
 
 const emit = defineEmits<{
   (e: 'close'): void

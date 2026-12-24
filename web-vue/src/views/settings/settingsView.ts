@@ -1,4 +1,5 @@
 import type { Settings, SettingsFieldMetadata } from '@/types/api'
+import { formatBeijingDateTime } from '@/lib/timezone'
 
 export type SettingsSelectOption = {
   label: string
@@ -21,14 +22,6 @@ export type NumberSettingOptions = {
 
 export type SettingsFields = Record<string, SettingsFieldMetadata>
 export type CFBedEndpointFieldErrors = Record<string, { api_url?: string; password?: string }>
-
-const dateTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-})
 
 export const settingsTabs: SettingsSelectOption[] = [
   { value: 'basic', label: '基础配置' },
@@ -118,9 +111,7 @@ export function formatBytes(value: unknown) {
 export function formatDateTime(value: unknown) {
   const raw = String(value || '').trim()
   if (!raw) return '-'
-  const parsed = new Date(raw)
-  if (Number.isNaN(parsed.getTime())) return raw
-  return dateTimeFormatter.format(parsed)
+  return formatBeijingDateTime(raw, raw)
 }
 
 export function settingsFingerprint(value: Settings | null | undefined): string {

@@ -1,0 +1,655 @@
+package modelapi
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"chatgptapi/internal/admin"
+)
+
+func (h *Handler) serveImageGenerations(w http.ResponseWriter, r *http.Request) {
+	h.handleImageRequest(w, r, false)
+}
+func (h *Handler) serveImageEdits(w http.ResponseWriter, r *http.Request) {
+	h.handleImageRequest(w, r, true)
+}
+func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edit bool) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	identity, status, ok := h.authenticate(r, "image")
+	if !ok {
+		writeError(w, status, "image not allowed or unauthorized")
+		return
+	}
+	limit := int64(32 << 20)
+	if edit {
+		// 图片与 mask 各允许 100 MiB，另留 multipart 头尾开销。
+		limit = 224 << 20
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	var body []byte
+	var input map[string]any
+	model := "gpt-image-2"
+	prompt := ""
+	n := 1
+	outputFormat := "png"
+	quality := "auto"
+	responseFormat := "b64_json"
+	size := ""
+	stream := false
+	contentType := r.Header.Get("Content-Type")
+	bodyFile := ""
+	mediaType, params, parseErr := mime.ParseMediaType(contentType)
+	if edit && mediaType == "multipart/form-data" {
+		if parseErr != nil || params["boundary"] == "" {
+			writeImageProtocolError(w, invalidImageInputError("multipart 请求无效"))
+			return
+		}
+		spool, spoolErr := os.CreateTemp("", "chatgpt2api-image-edit-*.multipart")
+		if spoolErr != nil {
+			writeError(w, http.StatusInternalServerError, "创建图片编辑临时文件失败")
+			return
+		}
+		bodyFile = spool.Name()
+		initialBodyFile := bodyFile
+		defer func() {
+			_ = os.Remove(bodyFile)
+			if bodyFile != initialBodyFile {
+				_ = os.Remove(initialBodyFile)
+			}
+		}()
+		written, copyErr := io.Copy(spool, io.LimitReader(r.Body, limit+1))
+		closeErr := spool.Close()
+		if copyErr != nil || closeErr != nil || written > limit {
+			writeImageProtocolError(w, invalidImageInputError("请求体过大或读取失败"))
+			return
+		}
+		spooledBody, openErr := os.Open(bodyFile)
+		if openErr != nil {
+			writeError(w, http.StatusInternalServerError, "读取图片编辑临时文件失败")
+			return
+		}
+		reader := multipart.NewReader(spooledBody, params["boundary"])
+		for {
+			part, nextErr := reader.NextPart()
+			if nextErr == io.EOF {
+				break
+			}
+			if nextErr != nil {
+				_ = spooledBody.Close()
+				writeImageProtocolError(w, invalidImageInputError("multipart 请求无效"))
+				return
+			}
+			if part.FileName() == "" {
+				data, _ := io.ReadAll(io.LimitReader(part, 1<<20))
+				value := strings.TrimSpace(string(data))
+				switch part.FormName() {
+				case "model":
+					if value != "" {
+						model = value
+					}
+				case "prompt":
+					prompt = value
+				case "n":
+					parsed, parseErr := strconv.Atoi(value)
+					if parseErr != nil || parsed < 1 {
+						part.Close()
+						_ = spooledBody.Close()
+						writeImageProtocolError(w, invalidImageInputError("n must be an integer greater than or equal to 1"))
+						return
+					}
+					n = parsed
+				case "output_format":
+					if value != "" {
+						outputFormat = value
+					}
+				case "quality":
+					quality = value
+				case "response_format":
+					if value != "" {
+						responseFormat = value
+					}
+				case "size":
+					if value != "" {
+						size = value
+					}
+				case "stream":
+					parsed, parseErr := parseFormBool(value)
+					if parseErr != nil {
+						part.Close()
+						_ = spooledBody.Close()
+						writeImageProtocolError(w, parseErr)
+						return
+					}
+					stream = parsed
+				}
+			}
+			part.Close()
+		}
+		if err := spooledBody.Close(); err != nil {
+			writeError(w, http.StatusInternalServerError, "读取图片编辑临时文件失败")
+			return
+		}
+		if err := validateMultipartImageEditFile(bodyFile, contentType); err != nil {
+			writeImageProtocolError(w, err)
+			return
+		}
+	} else {
+		if edit && mediaType != "application/json" {
+			writeImageProtocolError(w, invalidImageInputError("图片编辑请求必须使用 multipart/form-data 或 application/json"))
+			return
+		}
+		input, err = decodeProtocolPayload(r.Body)
+		if err != nil {
+			writeImageProtocolError(w, invalidImageInputError("请求内容不是有效 JSON"))
+			return
+		}
+		model = firstValue(input["model"], model)
+		prompt = firstValue(input["prompt"], "")
+		if rawCount, exists := input["n"]; exists && rawCount != nil {
+			value, ok := rawCount.(float64)
+			if !ok || value != float64(int(value)) || value < 1 {
+				writeImageProtocolError(w, invalidImageInputError("n must be an integer greater than or equal to 1"))
+				return
+			}
+			n = int(value)
+		}
+		outputFormat = firstValue(input["output_format"], "png")
+		quality = firstValue(input["quality"], quality)
+		responseFormat = firstValue(input["response_format"], "b64_json")
+		size = firstValue(input["size"], "")
+		if rawStream, exists := input["stream"]; exists && rawStream != nil {
+			value, ok := rawStream.(bool)
+			if !ok {
+				writeImageProtocolError(w, invalidImageInputError("stream must be a boolean"))
+				return
+			}
+			stream = value
+		}
+		if edit {
+			if err := validateImageEditJSONPayload(input); err != nil {
+				writeImageProtocolError(w, err)
+				return
+			}
+		}
+		body, _ = json.Marshal(input)
+	}
+	normalizedFormat, formatErr := h.normalizePublicImageOutputFormat(model, outputFormat, stream, edit)
+	if formatErr != nil {
+		writeImageProtocolError(w, invalidImageInputError(formatErr.Error()))
+		return
+	}
+	outputFormat = normalizedFormat
+	if n < 1 {
+		writeImageProtocolError(w, invalidImageInputError("n must be an integer greater than or equal to 1"))
+		return
+	}
+	if responseFormat != "b64_json" && responseFormat != "url" {
+		writeImageProtocolError(w, invalidImageInputError("response_format 必须是 b64_json 或 url"))
+		return
+	}
+	requestedN := n
+	maxN := 4
+	if h.store != nil {
+		if configured, ok := h.store.PublicSettings()["image_max_n"].(float64); ok && configured >= 1 {
+			maxN = int(configured)
+		}
+	}
+	if n > maxN {
+		n = maxN
+	}
+	if edit && bodyFile != "" && n != requestedN {
+		normalizedPath, normalizedType, rewriteErr := rewriteMultipartImageCount(bodyFile, contentType, n)
+		if rewriteErr != nil {
+			writeImageProtocolError(w, invalidImageInputError("multipart 请求无法规范化"))
+			return
+		}
+		_ = os.Remove(bodyFile)
+		bodyFile = normalizedPath
+		contentType = normalizedType
+	}
+	if input != nil {
+		input["model"] = model
+		input["prompt"] = prompt
+		input["n"] = n
+		input["output_format"] = outputFormat
+		input["response_format"] = responseFormat
+		input["quality"] = quality
+		input["stream"] = stream
+		if strings.TrimSpace(size) != "" {
+			input["size"] = size
+		}
+		body, _ = json.Marshal(input)
+	}
+	if strings.TrimSpace(prompt) == "" {
+		writeImageProtocolError(w, invalidImageInputError("prompt is required"))
+		return
+	}
+	if !h.checkRequestContent(w, prompt) {
+		return
+	}
+	if !edit {
+		if systemPrompt := h.globalSystemPrompt(); systemPrompt != "" {
+			prompt = promptWithGlobalSystem(prompt, systemPrompt)
+			input["prompt"] = prompt
+			body, _ = json.Marshal(input)
+		}
+	}
+	requestMeta := map[string]any{
+		"size": size, "quality": quality, "output_format": outputFormat,
+		"response_format": responseFormat, "n": requestedN, "stream": stream,
+	}
+	if !edit {
+		requestMeta["quality"] = firstValue(input["quality"], "")
+	}
+	callMeta := map[string]any{"request_meta": requestMeta, "image_requested_count": requestedN}
+	quotaReservation, release, ok := h.beginLimitedRequest(w, identity, "image", int64(n))
+	if !ok {
+		return
+	}
+	defer release()
+	quotaSettled := false
+	defer func() {
+		if quotaReservation != nil && !quotaSettled {
+			_ = h.releaseQuota(quotaReservation)
+		}
+	}()
+	path := "/images/generations"
+	endpoint := "/v1/images/generations"
+	if edit {
+		path = "/images/edits"
+		endpoint = "/v1/images/edits"
+	}
+	done := h.registerActive(endpoint, model, identity)
+	defer done()
+	done("request_normalized", "请求已解析", "已完成图片请求参数解析")
+	start := time.Now()
+	if stream {
+		done("upstream_streaming", "连接上游", "正在转发图片流式响应")
+		if bodyFile != "" {
+			spooledBody, err := os.Open(bodyFile)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "读取图片编辑临时文件失败")
+				return
+			}
+			body, err = io.ReadAll(spooledBody)
+			closeErr := spooledBody.Close()
+			if err != nil || closeErr != nil {
+				writeError(w, http.StatusInternalServerError, "读取图片编辑临时文件失败")
+				return
+			}
+		}
+		h.streamForward(w, r, identity, path, body, contentType, "image", model, prompt, quotaReservation, done, &imageStreamOptions{
+			outputFormat:   outputFormat,
+			responseFormat: responseFormat,
+			size:           size,
+			requestMeta:    requestMeta,
+		})
+		quotaSettled = true
+		return
+	}
+	var response upstreamResponse
+	var target upstreamTarget
+	var attempts []map[string]any
+	done("upstream_request", "请求上游", "正在等待图片上游响应")
+	if bodyFile != "" {
+		response, target, err, attempts = h.forwardImageEditFileTracked(r.Context(), path, bodyFile, contentType, true)
+	} else {
+		response, target, err, attempts = h.forwardWithFailoverTracked(r.Context(), http.MethodPost, path, body, contentType, true, true)
+	}
+	applyImageAttemptMeta(callMeta, attempts)
+	if err != nil {
+		if h.store != nil && !identity.Admin && identity.Key.ID != "" && looksLikeImagePolicyFailure(err.Error()) {
+			_ = h.store.RecordUserKeyImageResult(identity.Key.ID, false, err.Error(), fmt.Sprint(time.Now().UnixNano()))
+		}
+		status, _, code, message := imageProtocolError(err)
+		callMeta["error_code"] = code
+		h.recordCallWithMeta(identity, target, endpoint, model, start, status, "failed", message, prompt, "", nil, callMeta)
+		writeImageProtocolError(w, err)
+		return
+	}
+	if target.Email != "" {
+		done("account_selected", "已选择账号", "已选择上游账号", target.Email)
+	}
+	if h.store != nil && !identity.Admin && identity.Key.ID != "" {
+		_ = h.store.RecordUserKeyImageResult(identity.Key.ID, true, "", "")
+	}
+	processed, images, resultImages, processErr := h.processImageResponseWithResults(response.Body, outputFormat, responseFormat, prompt, size)
+	response.Body = nil
+	callMeta["result_images"] = resultImages
+	callMeta["image_results"] = resultImages
+	if processErr != nil {
+		for key, value := range response.Meta {
+			callMeta[key] = value
+		}
+		callMeta["image_succeeded_count"] = len(images)
+		h.recordCallWithMeta(identity, target, endpoint, model, start, http.StatusBadGateway, "failed", processErr.Error(), prompt, "", images, callMeta)
+		writeImageProtocolError(w, processErr)
+		return
+	}
+	for _, link := range images {
+		if relative := strings.TrimPrefix(link, "/images/"); relative != link && relative != "" {
+			h.autoPushGenBoxImage(relative)
+		}
+	}
+	var processedPayload map[string]any
+	if json.Unmarshal(processed, &processedPayload) == nil && processedPayload != nil {
+		processedPayload["usage"] = imageUsagePayload(prompt, model, toInt(response.Meta["input_image_tokens"], 0), resultImages, quality)
+		if encoded, marshalErr := json.Marshal(processedPayload); marshalErr == nil {
+			processed = encoded
+		}
+	}
+	for key, value := range response.Meta {
+		callMeta[key] = value
+	}
+	callMeta["image_succeeded_count"] = len(images)
+	logOutcome := "success"
+	if len(images) == 0 {
+		logOutcome = "failed"
+	} else if len(images) < requestedN {
+		logOutcome = "partial_success"
+	}
+	publicLogError := ""
+	if logOutcome == "failed" {
+		publicLogError = "未生成图片"
+	}
+	h.recordCallWithMeta(identity, target, endpoint, model, start, response.Status, logOutcome, publicLogError, prompt, "", images, callMeta)
+	if err := h.settleQuota(quotaReservation, int64(max(1, len(images)))); err != nil {
+		writeError(w, http.StatusInternalServerError, "额度结算失败")
+		return
+	}
+	quotaSettled = true
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(response.Status)
+	_, _ = w.Write(processed)
+}
+
+func applyImageAttemptMeta(meta map[string]any, attempts []map[string]any) {
+	if meta == nil || len(attempts) == 0 {
+		return
+	}
+	switches := 0
+	for _, attempt := range attempts {
+		if switched, ok := attempt["switched_account"].(bool); ok && switched {
+			switches++
+		}
+	}
+	meta["attempts"] = attempts
+	meta["attempt_count"] = len(attempts)
+	meta["switch_count"] = switches
+}
+func rewriteMultipartImageCount(sourcePath, contentType string, count int) (string, string, error) {
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil || mediaType != "multipart/form-data" || params["boundary"] == "" {
+		return "", "", fmt.Errorf("multipart 请求无效")
+	}
+	source, err := os.Open(sourcePath)
+	if err != nil {
+		return "", "", err
+	}
+	defer source.Close()
+	temporary, err := os.CreateTemp(filepath.Dir(sourcePath), "edit-normalized-*.multipart")
+	if err != nil {
+		return "", "", err
+	}
+	temporaryPath := temporary.Name()
+	removeTemporary := true
+	defer func() {
+		_ = temporary.Close()
+		if removeTemporary {
+			_ = os.Remove(temporaryPath)
+		}
+	}()
+	reader := multipart.NewReader(source, params["boundary"])
+	writer := multipart.NewWriter(temporary)
+	updated := false
+	for {
+		part, nextErr := reader.NextRawPart()
+		if nextErr == io.EOF {
+			break
+		}
+		if nextErr != nil {
+			return "", "", nextErr
+		}
+		output, createErr := writer.CreatePart(part.Header)
+		if createErr != nil {
+			_ = part.Close()
+			return "", "", createErr
+		}
+		if part.FormName() == "n" && part.FileName() == "" {
+			if _, err := fmt.Fprint(output, count); err != nil {
+				_ = part.Close()
+				return "", "", err
+			}
+			updated = true
+		} else if _, err := io.Copy(output, part); err != nil {
+			_ = part.Close()
+			return "", "", err
+		}
+		if err := part.Close(); err != nil {
+			return "", "", err
+		}
+	}
+	if !updated {
+		return "", "", fmt.Errorf("图片数量字段不存在")
+	}
+	if err := writer.Close(); err != nil {
+		return "", "", err
+	}
+	if err := temporary.Close(); err != nil {
+		return "", "", err
+	}
+	removeTemporary = false
+	return temporaryPath, writer.FormDataContentType(), nil
+}
+
+func firstValue(value any, fallback string) string {
+	if value == nil {
+		return fallback
+	}
+	text := strings.TrimSpace(fmt.Sprint(value))
+	if text == "" || text == "<nil>" {
+		return fallback
+	}
+	return text
+}
+
+func (h *Handler) processImageResponse(raw []byte, outputFormat, responseFormat, prompt, size string) ([]byte, []string, error) {
+	encoded, urls, _, err := h.processImageResponseWithResults(raw, outputFormat, responseFormat, prompt, size)
+	return encoded, urls, err
+}
+
+func (h *Handler) processImageResponseWithResults(raw []byte, outputFormat, responseFormat, prompt, size string) ([]byte, []string, []map[string]any, error) {
+	h.mu.RLock()
+	store := h.store
+	h.mu.RUnlock()
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return raw, nil, nil, nil
+	}
+	items, ok := payload["data"].([]any)
+	if !ok {
+		return raw, nil, nil, nil
+	}
+	imageURLs := []string{}
+	resultImages := []map[string]any{}
+	for _, rawItem := range items {
+		item, _ := rawItem.(map[string]any)
+		if item == nil {
+			continue
+		}
+		extension := normalizeImageExtension(outputFormat)
+		var bytesData []byte
+		if encoded := firstValue(item["b64_json"], ""); encoded != "" {
+			decoded, err := base64.StdEncoding.DecodeString(encoded)
+			if err == nil {
+				bytesData = decoded
+			}
+		}
+		if len(bytesData) == 0 {
+			if link := firstValue(item["url"], ""); link != "" {
+				if data, err := downloadImage(store, link); err == nil {
+					bytesData = data
+				}
+			}
+		}
+		if len(bytesData) > 0 && store != nil {
+			bytesData = store.MaybeUpscaleImage(bytesData, size)
+			extension = admin.ImageExtensionFromBytes(bytesData)
+			metadata := map[string]any{"prompt": prompt, "model": firstValue(item["model"], ""), "revised_prompt": firstValue(item["revised_prompt"], "")}
+			saved, err := store.SaveImageBytes(bytesData, extension, metadata)
+			if err != nil {
+				return nil, imageURLs, resultImages, fmt.Errorf("图片存储失败：%w", err)
+			}
+			link := store.ImageAssetURL(saved)
+			imageURLs = append(imageURLs, link)
+			resultImages = append(resultImages, map[string]any{
+				"url": link, "path": firstValue(saved["path"], ""),
+				"revised_prompt": firstValue(item["revised_prompt"], ""),
+				"width":          saved["width"], "height": saved["height"],
+			})
+			if responseFormat == "b64_json" {
+				// 对齐 Python format_image_result：b64_json 交付不暴露内部存储路径。
+				item["b64_json"] = base64.StdEncoding.EncodeToString(bytesData)
+				delete(item, "url")
+				delete(item, "path")
+			} else {
+				item["url"] = link
+				delete(item, "b64_json")
+				delete(item, "path")
+			}
+		}
+	}
+	encoded, _ := json.Marshal(payload)
+	return encoded, imageURLs, resultImages, nil
+}
+func (h *Handler) normalizePublicImageOutputFormat(model, outputFormat string, stream, edit bool) (string, error) {
+	format := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(outputFormat), "."))
+	if format == "jpg" {
+		format = "jpeg"
+	}
+	switch format {
+	case "", "png", "jpeg", "webp":
+		if format == "" {
+			return "png", nil
+		}
+		return format, nil
+	case "gif", "svg":
+		if stream {
+			return "", fmt.Errorf("%s 输出不支持 stream=true", strings.ToUpper(format))
+		}
+		if edit && format == "svg" {
+			return "", errors.New("SVG 输出不支持图生图")
+		}
+		configured := false
+		if h.store != nil {
+			switch values := h.store.PublicSettings()["gif_models"].(type) {
+			case []string:
+				for _, value := range values {
+					if strings.EqualFold(strings.TrimSpace(value), strings.TrimSpace(model)) {
+						configured = true
+					}
+				}
+			case []any:
+				for _, raw := range values {
+					if strings.EqualFold(fmt.Sprint(raw), strings.TrimSpace(model)) {
+						configured = true
+					}
+				}
+			}
+		}
+		if !configured {
+			return "", fmt.Errorf("模型 %s 未开启 %s 输出", model, strings.ToUpper(format))
+		}
+		return format, nil
+	default:
+		return "", fmt.Errorf("不支持的输出格式：%s", outputFormat)
+	}
+}
+func normalizeImageExtension(value string) string {
+	value = strings.ToLower(strings.TrimPrefix(value, "."))
+	if value == "jpg" {
+		return "jpeg"
+	}
+	switch value {
+	case "png", "jpeg", "webp", "gif", "svg":
+		return value
+	}
+	return "png"
+}
+func downloadImage(store *admin.Store, address string) ([]byte, error) {
+	parsed, err := url.Parse(strings.TrimSpace(address))
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return nil, fmt.Errorf("图片地址无效")
+	}
+	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}}
+	if store != nil {
+		client = store.HTTPClientDefault(30*time.Second, true)
+	}
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+	response, err := client.Get(parsed.String())
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, fmt.Errorf("下载图片失败：HTTP %d", response.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, 32<<20+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > 32<<20 {
+		return nil, fmt.Errorf("图片响应超过 32MB 限制")
+	}
+	return data, nil
+}
+
+func looksLikeImagePolicyFailure(message string) bool {
+	lower := strings.ToLower(message)
+	return strings.Contains(lower, "policy") || strings.Contains(lower, "moderation") || strings.Contains(lower, "content") || strings.Contains(lower, "违规")
+}
+
+// autoPushGenBoxImage 按设置异步把新生成的图片推送到 GenBox。
+func (h *Handler) autoPushGenBoxImage(path string) {
+	h.mu.RLock()
+	store := h.store
+	h.mu.RUnlock()
+	if store == nil || strings.TrimSpace(path) == "" {
+		return
+	}
+	effective := store.PublicSettings()
+	settings, _ := effective["genbox_push"].(map[string]any)
+	if settings == nil || settings["enabled"] != true || settings["auto_push_after_studio"] != true {
+		return
+	}
+	if textValue(settings["base_url"]) == "" || textValue(settings["source_id"]) == "" || textValue(settings["push_key"]) == "" {
+		return
+	}
+	// 推送由 Store 级有界后台队列执行，失败不影响主流程。
+	store.EnqueueGenBoxAutoPush(path)
+}

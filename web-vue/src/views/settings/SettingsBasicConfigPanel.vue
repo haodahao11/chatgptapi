@@ -49,7 +49,7 @@
           <SettingsNumberInput :field="logCleanupIntervalField" />
         </FormField>
 
-        <FormField label="默认账号并发">
+        <FormField label="单账号并发">
           <template #label-extra>
             <HelpTip text="账号未单独设置时使用的默认并发数，聊天、搜索和图片请求共享该上限。默认 1，可设置为 1–10；账号管理中的单独设置优先。" />
           </template>
@@ -58,7 +58,7 @@
 
         <FormField label="单次图片数量上限">
           <template #label-extra>
-            <HelpTip text="控制 API 和 Studio 单次图片请求的最大数量，范围 1–99，默认 4；用户界面仅显示不超过该值的点击选项。API 请求超过该值时自动按上限执行。" />
+            <HelpTip text="控制 API 和 Studio 单次图片请求的最大数量，范围 1–99，默认 4；用户界面仅显示不超过该值的点击选项。超过该值的请求会返回 400。" />
           </template>
           <SettingsNumberInput :field="imageMaxNField" />
         </FormField>

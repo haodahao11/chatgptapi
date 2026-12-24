@@ -10,7 +10,7 @@
           额度汇总：对话 {{ totalChatRemaining }} · 画图 {{ totalImageRemaining }}
         </p>
         <p class="mt-1 text-xs text-muted-foreground">
-          并发为本次刷新的占用快照，包含排队、执行和待释放占位；点击“刷新密钥”更新。
+          并发只计算正在调用上游的请求；异步生图排队时不占用 User Key 并发名额。
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
@@ -54,12 +54,10 @@
     </div>
 
     <div class="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border border-border bg-card px-3 py-3">
-      <label class="flex items-center gap-2 text-xs text-muted-foreground">
-        创建日期
+      <label class="flex items-center gap-2 text-xs text-muted-foreground">创建日期
         <Input :model-value="createdDate" type="date" class="w-40" aria-label="按创建日期筛选" @update:model-value="value => emit('update:created-date', String(value))" />
       </label>
-      <label class="flex items-center gap-2 text-xs text-muted-foreground">
-        状态
+      <label class="flex items-center gap-2 text-xs text-muted-foreground">状态
         <select :value="statusFilter" class="h-9 rounded-lg border border-border bg-background px-2 text-sm text-foreground" @change="emit('update:status-filter', ($event.target as HTMLSelectElement).value as UserKeyFilter['status'])">
           <option value="all">全部</option><option value="normal">正常</option><option value="invalid">失效</option>
         </select>
@@ -98,17 +96,17 @@
           <th class="whitespace-nowrap px-3 py-3">并发（占用 / 上限）</th><th v-if="imagePolicyCooldownEnabled" class="px-3 py-3">违规冷却</th><th class="px-3 py-3">状态</th><th class="px-3 py-3">操作</th>
         </tr></thead>
         <tbody class="divide-y divide-border">
-      <tr v-for="item in userKeys" :key="item.id" :class="{ 'opacity-60': isExhausted(item) }">
-        <td class="px-3 py-3"><Checkbox :model-value="selectedIds.includes(item.id)" @update:model-value="$emit('toggle-select', item.id)" /></td>
-        <td class="max-w-40 truncate px-3 py-3 font-medium text-foreground">{{ item.name || '--' }}</td>
-        <td class="px-3 py-3 font-mono text-xs text-muted-foreground">{{ keyPreview(item) }}</td>
-        <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">{{ formatDateTime(item.created_at) }}</td>
-        <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">{{ formatDateTime(item.first_used_at) }}</td>
-        <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">{{ quotaText(item.chat_limit, item.chat_used) }} / {{ quotaText(item.image_limit, item.image_used) }}</td>
-        <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">
-          <StateBadge v-if="item.concurrency" :tone="item.concurrency.tone" size="xs" shape="rounded">{{ item.concurrency.label }}</StateBadge>
-          <span v-else>未采集</span>
-        </td>
+          <tr v-for="item in userKeys" :key="item.id" :class="{ 'opacity-60': isExhausted(item) }">
+            <td class="px-3 py-3"><Checkbox :model-value="selectedIds.includes(item.id)" @update:model-value="$emit('toggle-select', item.id)" /></td>
+            <td class="max-w-40 truncate px-3 py-3 font-medium">{{ item.name || '--' }}</td>
+            <td class="px-3 py-3 font-mono text-xs text-muted-foreground">{{ keyPreview(item) }}</td>
+            <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">{{ formatDateTime(item.created_at) }}</td>
+            <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">{{ formatDateTime(item.first_used_at) }}</td>
+            <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">{{ quotaText(item.chat_limit, item.chat_used) }} / {{ quotaText(item.image_limit, item.image_used) }}</td>
+            <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">
+              <StateBadge v-if="item.concurrency" :tone="item.concurrency.tone" size="xs" shape="rounded">{{ item.concurrency.label }}</StateBadge>
+              <span v-else>未采集</span>
+            </td>
             <td v-if="imagePolicyCooldownEnabled" class="min-w-48 px-3 py-3">
               <div class="flex items-center gap-2">
                 <button
@@ -134,24 +132,22 @@
             </td>
             <td class="px-3 py-3"><StateBadge :tone="stateTone(item)" size="xs" shape="rounded">{{ stateLabel(item) }}</StateBadge></td>
 
-        <td class="px-3 py-3"><div class="flex items-center gap-1.5">
-          <Button v-if="item.key_value" size="xs" variant="outline" :disabled="userKeyBusy === item.id" @click="$emit('copy', item.key_value)">复制</Button>
-          <Button size="xs" variant="outline" :disabled="userKeyBusy === item.id" @click="$emit('edit', item)">编辑</Button>
-          <Button size="xs" variant="outline" :disabled="userKeyBusy === item.id" @click="$emit('toggle', item)">{{ item.enabled ? '禁用' : '启用' }}</Button>
-          <Button size="xs" variant="outline" root-class="text-rose-600" :disabled="userKeyBusy === item.id" @click="$emit('delete', item)">删除</Button>
-        </div></td>
-      </tr>
+            <td class="px-3 py-3"><div class="flex items-center gap-1.5">
+              <Button v-if="item.key_value" size="xs" variant="outline" :disabled="userKeyBusy === item.id" @click="$emit('copy', item.key_value)">复制</Button>
+              <Button size="xs" variant="outline" :disabled="userKeyBusy === item.id" @click="$emit('edit', item)">编辑</Button>
+              <Button size="xs" variant="outline" :disabled="userKeyBusy === item.id" @click="$emit('toggle', item)">{{ item.enabled ? '禁用' : '启用' }}</Button>
+              <Button size="xs" variant="outline" root-class="text-rose-600" :disabled="userKeyBusy === item.id" @click="$emit('delete', item)">删除</Button>
+            </div></td>
+          </tr>
         </tbody>
       </table>
     </div>
     <p v-if="userKeysError && userKeys.length" class="text-xs text-amber-700 dark:text-amber-400" role="alert">{{ userKeysError }}，当前保留上次加载结果。</p>
     <div v-if="total" class="flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">
-      <div class="flex items-center gap-2">
-        <span>每页</span>
+      <div class="flex items-center gap-2"><span>每页</span>
         <select :value="pageSize" class="h-8 rounded-md border border-border bg-background px-2 text-foreground" aria-label="每页显示数量" @change="emit('update:page-size', Number(($event.target as HTMLSelectElement).value))">
           <option :value="20">20</option><option :value="50">50</option><option :value="100">100</option><option :value="200">200</option>
-        </select>
-        <span>条，共 {{ total }} 条</span>
+        </select><span>条，共 {{ total }} 条</span>
       </div>
       <div class="flex items-center gap-2">
         <Button size="xs" variant="outline" :disabled="currentPage <= 1 || userKeysLoading" @click="emit('page', currentPage - 1)">上一页</Button>
@@ -170,6 +166,27 @@ import PageLoadingState from '@/components/ai/PageLoadingState.vue'
 import StateBadge from '@/components/ai/StateBadge.vue'
 import StateBlock from '@/components/ai/StateBlock.vue'
 import { formatDateTime } from '@/views/settings/settingsView'
+
+defineProps<{
+  keyword: string
+  userKeys: UserKey[]
+  selectedIds: string[]
+  selectAll: boolean
+  selectedCount: number
+  createdDate: string
+  statusFilter: UserKeyFilter['status']
+  currentPage: number
+  pageSize: number
+  total: number
+  pageCount: number
+  totalChatRemaining: number
+  totalImageRemaining: number
+  imagePolicyCooldownEnabled: boolean
+  userKeysLoading: boolean
+  userKeysError: string
+  userKeyBusy: string
+  newUserKeys: string[]
+}>()
 
 const emit = defineEmits<{
   load: []
@@ -196,27 +213,6 @@ const emit = defineEmits<{
   'batch-cooldown-clear': []
 }>()
 
-defineProps<{
-  keyword: string
-  userKeys: UserKey[]
-  selectedIds: string[]
-  selectAll: boolean
-  selectedCount: number
-  createdDate: string
-  statusFilter: UserKeyFilter['status']
-  currentPage: number
-  pageSize: number
-  total: number
-  pageCount: number
-  totalChatRemaining: number
-  totalImageRemaining: number
-  imagePolicyCooldownEnabled: boolean
-  userKeysLoading: boolean
-  userKeysError: string
-  userKeyBusy: string
-  newUserKeys: string[]
-}>()
-
 const importInput = ref<HTMLInputElement | null>(null)
 
 function onImportFileChange(event: Event) {
@@ -231,10 +227,6 @@ function quotaText(limit: number, used: number): string {
 }
 
 function isExhausted(item: UserKey): boolean {
-  return isInvalid(item)
-}
-
-function isInvalid(item: UserKey): boolean {
   return item.status === 'invalid'
 }
 
@@ -244,12 +236,11 @@ function keyPreview(item: UserKey): string {
 }
 
 function stateTone(item: UserKey): 'success' | 'warning' | 'muted' {
-  if (isInvalid(item)) return 'warning'
+  if (isExhausted(item)) return 'warning'
   return item.enabled ? 'success' : 'muted'
 }
 
 function stateLabel(item: UserKey): string {
-  if (isInvalid(item)) return '失效'
-  return '正常'
+  return item.status === 'invalid' ? '失效' : '正常'
 }
 </script>

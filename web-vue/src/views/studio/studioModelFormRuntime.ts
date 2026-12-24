@@ -5,9 +5,9 @@ import {
   DEFAULT_IMAGE_QUALITY,
   DEFAULT_IMAGE_SIZE,
   IMAGE_MODEL_PRESETS,
+  resolveImageSizePresets,
   normalizeImageCount,
   normalizeImageOutputFormat,
-  resolveImageSizePresets,
   resolveImageOutputFormat,
   supportsImageOutputFormat,
 } from '@/api/imageTasks'

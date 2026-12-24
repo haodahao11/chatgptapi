@@ -1,0 +1,367 @@
+package modelapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"chatgptapi/internal/admin"
+	"chatgptapi/internal/logging"
+)
+
+type Handler struct {
+	apiKey              string
+	response            []byte
+	models              []string
+	keyValidator        func(string) bool
+	store               *admin.Store
+	mu                  sync.RWMutex
+	cacheMu             sync.Mutex
+	cache               map[string]cacheEntry
+	cacheBytes          int64
+	cacheDone           chan struct{}
+	inflightCacheMu     sync.Mutex
+	inflightCacheCalls  map[string]*cacheInflight
+	editableTaskSlots   chan struct{}
+	editableTaskQueue   chan editableTaskJob
+	editableTaskMu      sync.Mutex
+	editableTaskClosed  bool
+	editableTaskWorkers sync.WaitGroup
+	editableTaskContext context.Context
+	editableTaskCancel  context.CancelFunc
+	editableTaskDone    chan struct{}
+	targetRotation      atomic.Uint64
+	requestLimiter      *admin.RequestLimiter
+}
+
+type editableTaskJob struct {
+	store   *admin.Store
+	task    map[string]any
+	release func()
+}
+type modelList struct {
+	Object string      `json:"object"`
+	Data   []modelItem `json:"data"`
+}
+type modelItem struct {
+	ID         string `json:"id"`
+	Object     string `json:"object"`
+	Created    int    `json:"created"`
+	OwnedBy    string `json:"owned_by"`
+	Permission []any  `json:"permission"`
+	Root       string `json:"root"`
+	Parent     any    `json:"parent"`
+}
+
+func New(apiKey string, models []string) (*Handler, error) {
+	if apiKey == "" {
+		return nil, errors.New("API Key 不能为空")
+	}
+	normalized, err := normalizeModels(models)
+	if err != nil {
+		return nil, err
+	}
+	workers := positiveEnvInt("CHATGPT2API_EDITABLE_FILE_TASK_WORKERS", 2)
+	queueSize := positiveEnvInt("CHATGPT2API_EDITABLE_FILE_TASK_QUEUE_SIZE", 8)
+	capacity := workers + queueSize
+	taskContext, cancelTasks := context.WithCancel(context.Background())
+	h := &Handler{apiKey: apiKey, models: normalized, editableTaskSlots: make(chan struct{}, capacity), editableTaskQueue: make(chan editableTaskJob, capacity), editableTaskContext: taskContext, editableTaskCancel: cancelTasks, editableTaskDone: make(chan struct{}), inflightCacheCalls: map[string]*cacheInflight{}}
+	if err := h.rebuildModels(); err != nil {
+		cancelTasks()
+		return nil, err
+	}
+	h.cacheDone = make(chan struct{})
+	go h.cleanProtocolCache(taskContext)
+	h.editableTaskWorkers.Add(workers)
+	for worker := 0; worker < workers; worker++ {
+		go h.runEditableTaskWorker()
+	}
+	go func() {
+		h.editableTaskWorkers.Wait()
+		close(h.editableTaskDone)
+	}()
+	return h, nil
+}
+
+func (h *Handler) SetRequestLimiter(limiter *admin.RequestLimiter) {
+	h.mu.Lock()
+	h.requestLimiter = limiter
+	h.mu.Unlock()
+}
+
+func normalizeModels(models []string) ([]string, error) {
+	normalized := []string{}
+	seen := map[string]bool{}
+	for _, model := range models {
+		model = strings.TrimSpace(model)
+		if model == "" {
+			return nil, errors.New("模型名称不能为空")
+		}
+		if !seen[model] {
+			seen[model] = true
+			normalized = append(normalized, model)
+		}
+	}
+	if len(normalized) == 0 {
+		return nil, errors.New("模型列表不能为空")
+	}
+	return normalized, nil
+}
+
+func positiveEnvInt(name string, fallback int) int {
+	value, err := strconv.Atoi(strings.TrimSpace(os.Getenv(name)))
+	if err != nil || value < 1 {
+		return fallback
+	}
+	return value
+}
+
+func (h *Handler) runEditableTaskWorker() {
+	defer h.editableTaskWorkers.Done()
+	for job := range h.editableTaskQueue {
+		func() {
+			defer func() {
+				job.release()
+				<-h.editableTaskSlots
+			}()
+			if h.editableTaskContext.Err() != nil {
+				job.task["status"] = "error"
+				job.task["error"] = "服务停止，排队文件任务已取消"
+			} else {
+				job.task["status"] = "running"
+				job.task["started_at"] = nowRFC3339()
+				if err := job.store.SaveEditableTask(job.task); err != nil {
+					logging.Errorf("保存可编辑文件任务运行状态失败：%v", err)
+					return
+				}
+				ctx, cancel := context.WithTimeout(h.editableTaskContext, 20*time.Minute)
+				h.runEditableTask(ctx, job.store, job.task)
+				cancel()
+			}
+			job.task["ended_at"] = nowRFC3339()
+			// 输入仅执行时需要，终态不再保留大体积图片及提示词。
+			delete(job.task, "base64_images")
+			delete(job.task, "prompt")
+			if err := job.store.SaveEditableTask(job.task); err != nil {
+				logging.Errorf("保存可编辑文件任务结束状态失败：%v", err)
+			}
+		}()
+	}
+}
+
+// Shutdown 停止接收任务、取消上游请求，并等待已接收任务释放资源。
+func (h *Handler) Shutdown(ctx context.Context) error {
+	h.editableTaskMu.Lock()
+	if !h.editableTaskClosed {
+		h.editableTaskClosed = true
+		h.editableTaskCancel()
+		close(h.editableTaskQueue)
+	}
+	h.editableTaskMu.Unlock()
+	select {
+	case <-h.editableTaskDone:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-h.cacheDone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+func (h *Handler) SetKeyValidator(validator func(string) bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.keyValidator = validator
+}
+func (h *Handler) SetStore(store *admin.Store) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.store = store
+	if store != nil {
+		if models := store.APIModels(); len(models) > 0 {
+			h.models = models
+			_ = h.rebuildModels()
+		}
+	}
+}
+func (h *Handler) rebuildModels() error {
+	encoded, err := marshalModelList(h.models)
+	if err != nil {
+		return err
+	}
+	h.response = encoded
+	return nil
+}
+
+func marshalModelList(models []string) ([]byte, error) {
+	data := make([]modelItem, 0, len(models))
+	for _, model := range models {
+		data = append(data, modelItem{ID: model, Object: "model", Created: 0, OwnedBy: "chatgpt2api", Permission: []any{}, Root: model, Parent: nil})
+	}
+	return json.Marshal(modelList{Object: "list", Data: data})
+}
+
+func (h *Handler) ReplaceModels(models []string) error {
+	normalized, err := normalizeModels(models)
+	if err != nil {
+		return err
+	}
+	response, err := marshalModelList(normalized)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	h.models = normalized
+	h.response = response
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, x-api-key, anthropic-version")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/v1/") || strings.HasPrefix(r.URL.Path, "/files/") {
+		h.mu.RLock()
+		limiter := h.requestLimiter
+		h.mu.RUnlock()
+		if limiter == nil {
+			limiter = admin.NewRequestLimiter(h.store)
+		}
+		release, ok := limiter.Acquire(r.Context())
+		if !ok {
+			return
+		}
+		defer release()
+	}
+	switch r.URL.Path {
+	case "/healthz":
+		if r.Method != http.MethodGet {
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	case "/v1/models":
+		h.serveModels(w, r)
+	case "/v1/chat/completions":
+		h.serveChat(w, r)
+	case "/v1/responses":
+		h.serveResponses(w, r)
+	case "/v1/messages":
+		h.serveMessages(w, r)
+	case "/v1/search":
+		h.serveSearch(w, r)
+	case "/v1/images/generations":
+		h.serveImageGenerations(w, r)
+	case "/v1/images/edits":
+		h.serveImageEdits(w, r)
+	case "/v1/attachments":
+		h.serveAttachments(w, r)
+	case "/v1/editable-file-tasks":
+		h.serveEditableTasks(w, r)
+	case "/v1/ppt/generations":
+		h.serveEditableGeneration(w, r, "ppt")
+	case "/v1/psd/generations":
+		h.serveEditableGeneration(w, r, "psd")
+	default:
+		if strings.HasPrefix(r.URL.Path, "/v1/editable-file-tasks/") {
+			h.serveEditableTaskByID(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/files/") {
+			h.serveFile(w, r)
+			return
+		}
+		writeError(w, http.StatusNotFound, "not found")
+	}
+}
+
+func (h *Handler) serveModels(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if _, _, ok := h.authenticate(r, "models"); !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	h.mu.RLock()
+	response := h.response
+	h.mu.RUnlock()
+	_, _ = w.Write(response)
+}
+func (h *Handler) validKey(key string) bool {
+	if key == h.apiKey {
+		return true
+	}
+	h.mu.RLock()
+	validator := h.keyValidator
+	h.mu.RUnlock()
+	return validator != nil && validator(key)
+}
+
+type requestIdentity struct {
+	Admin bool
+	Key   admin.ManagedUserKey
+}
+
+func (h *Handler) authenticate(r *http.Request, kind string) (requestIdentity, int, bool) {
+	authorization := strings.TrimSpace(r.Header.Get("Authorization"))
+	// Anthropic 客户端允许通过 x-api-key 调用 Messages；与 Python 路由保持一致。
+	if authorization == "" && r.URL.Path == "/v1/messages" {
+		if key := strings.TrimSpace(r.Header.Get("x-api-key")); key != "" {
+			authorization = "Bearer " + key
+		}
+	}
+	if len(authorization) < 7 || !strings.EqualFold(authorization[:7], "Bearer ") {
+		return requestIdentity{}, http.StatusUnauthorized, false
+	}
+	key := strings.TrimSpace(authorization[7:])
+	if key == h.apiKey {
+		return requestIdentity{Admin: true}, 0, true
+	}
+	h.mu.RLock()
+	store := h.store
+	validator := h.keyValidator
+	h.mu.RUnlock()
+	if store != nil {
+		identity, err := store.AuthorizeUserKey(key, kind)
+		if err != nil {
+			if errors.Is(err, admin.ErrUserKeyQuotaExhausted) || errors.Is(err, admin.ErrUserKeyImageCooldown) {
+				return requestIdentity{}, http.StatusTooManyRequests, false
+			}
+			return requestIdentity{}, http.StatusForbidden, false
+		}
+		return requestIdentity{Key: identity}, 0, true
+	}
+	if validator != nil && validator(key) {
+		return requestIdentity{}, 0, true
+	}
+	return requestIdentity{}, http.StatusUnauthorized, false
+}
+func writeError(w http.ResponseWriter, status int, message string) {
+	message = admin.SanitizeDiagnosticText(message)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": message, "type": "invalid_request_error", "param": nil, "code": nil}})
+}
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+func nowRFC3339() string { return time.Now().UTC().Format(time.RFC3339Nano) }

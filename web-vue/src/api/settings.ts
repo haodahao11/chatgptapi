@@ -11,6 +11,13 @@ export interface ImageStorageTestResult {
   error?: string | null
 }
 
+export interface CFBedEndpointTestResult {
+  ok: boolean
+  status?: number
+  error?: string | null
+  tested_api_url?: string
+}
+
 export interface ImageStorageSyncResult {
   uploaded: number
   skipped: number
@@ -216,6 +223,12 @@ export const settingsApi = {
 
   testImageStorage: () =>
     apiClient.post<Record<string, never>, { result: ImageStorageTestResult }>('/api/image-storage/test', {}),
+
+  testCFBedEndpoint: (apiUrl: string) =>
+    apiClient.post<{ api_url: string }, { result: CFBedEndpointTestResult }>(
+      '/api/image-storage/cfbed/test',
+      { api_url: apiUrl },
+    ),
 
   syncImageStorage: () =>
     apiClient.post<Record<string, never>, { result: ImageStorageSyncResult }>('/api/image-storage/sync', {}),

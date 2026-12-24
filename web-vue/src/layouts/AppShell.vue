@@ -518,33 +518,24 @@
       </div>
 
       <section
-        v-if="manualUpdateMethods.length"
+        v-if="updateStatus?.update_available && updateStatus.update_command"
         class="mt-4 rounded-2xl border border-border bg-muted/30 p-4"
       >
         <div class="mb-3">
-          <p class="text-sm font-semibold text-foreground">手动更新容器镜像</p>
+          <p class="text-sm font-semibold text-foreground">更新 Docker 镜像</p>
           <p class="mt-1 text-xs leading-5 text-muted-foreground">
-            在 Compose 项目目录先拉取镜像，确认成功后再重建服务。应用不会连接 Docker 或自动重启容器；自定义 Compose 配置请按实际文件调整。
+            在部署目录执行以下命令。容器会重建，挂载的数据目录和 `.env` 会继续保留。
           </p>
         </div>
-        <div v-for="method in manualUpdateMethods" :key="method.label" class="mb-3 last:mb-0">
-          <p class="mb-2 text-xs font-medium text-foreground">{{ method.label }}</p>
-          <div class="grid gap-2 sm:grid-cols-2">
-            <div class="min-w-0 rounded-xl border border-border bg-background p-3">
-              <div class="mb-2 flex items-center justify-between gap-2">
-                <span class="text-[11px] text-muted-foreground">1. 拉取最新镜像</span>
-                <button type="button" class="text-xs text-muted-foreground hover:text-foreground" @click="copyText(method.pull_command)">复制</button>
-              </div>
-              <code class="block break-all text-xs text-foreground">{{ method.pull_command }}</code>
-            </div>
-            <div class="min-w-0 rounded-xl border border-border bg-background p-3">
-              <div class="mb-2 flex items-center justify-between gap-2">
-                <span class="text-[11px] text-muted-foreground">2. 重建应用服务</span>
-                <button type="button" class="text-xs text-muted-foreground hover:text-foreground" @click="copyText(method.recreate_command)">复制</button>
-              </div>
-              <code class="block break-all text-xs text-foreground">{{ method.recreate_command }}</code>
-            </div>
-          </div>
+        <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-background p-3">
+          <code class="min-w-0 flex-1 break-all text-xs text-foreground">{{ updateStatus.update_command }}</code>
+          <button
+            type="button"
+            class="shrink-0 text-xs text-muted-foreground hover:text-foreground"
+            @click="copyText(updateStatus?.update_command || '')"
+          >
+            复制命令
+          </button>
         </div>
       </section>
 
@@ -929,7 +920,6 @@ const latestVersionLabel = computed(() => normalizeVersionTag(
 ))
 const hasNewVersion = computed(() => updateStatus.value?.update_available === true)
 const canStartUpdate = computed(() => updateStatus.value?.can_update === true && !updateProgressState.busy)
-const manualUpdateMethods = computed(() => updateStatus.value?.manual_update_methods || [])
 const updateProgressSummary = computed(() => [
   {
     key: 'current-version',

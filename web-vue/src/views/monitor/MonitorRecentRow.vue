@@ -9,7 +9,7 @@
   >
     <td>
       <p class="font-mono text-xs text-foreground">{{ shortCallId(row.call_id) }}</p>
-      <p class="mt-1 text-[11px] text-muted-foreground">{{ row.ended_at || row.updated_at || '-' }}</p>
+      <p class="mt-1 text-[11px] text-muted-foreground">{{ formatBeijingDateTime(row.ended_at || row.updated_at, '-') }}</p>
     </td>
     <td>
       <StateBadge :tone="row.presentation.status_tone" shape="rounded">
@@ -27,8 +27,9 @@
 import type { RealtimeMonitorRecord } from '@/api/monitor'
 import StateBadge from '@/components/ai/StateBadge.vue'
 import { shortCallId } from '@/views/monitor/monitorView'
+import { formatBeijingDateTime } from '@/lib/timezone'
 
-defineProps<{
+const { row, signature } = defineProps<{
   row: RealtimeMonitorRecord
   signature: string
 }>()

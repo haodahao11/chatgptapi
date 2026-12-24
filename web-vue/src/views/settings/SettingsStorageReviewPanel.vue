@@ -71,14 +71,33 @@
                   {{ endpointFieldError(endpoint.id, 'password') }}
                 </p>
               </div>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                :disabled="fieldReadOnly('image_storage.cfbed_endpoints') || imageStorage.cfbed_endpoints.length <= 1"
-                :aria-label="`删除第 ${index + 1} 个 CF 图床 API 地址`"
-                @click="removeCFBedEndpoint(index)"
-              >删除</Button>
+              <div class="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  :disabled="Boolean(imageStorageBusy)"
+                  :aria-label="`测试第 ${index + 1} 个 CF 图床 API 地址`"
+                  @click="$emit('testCfbedEndpoint', endpoint.id, endpoint.api_url)"
+                >{{ imageStorageBusy === `cfbed-test:${endpoint.id}` ? '测试中...' : '测试' }}</Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  :disabled="fieldReadOnly('image_storage.cfbed_endpoints') || imageStorage.cfbed_endpoints.length <= 1 || Boolean(imageStorageBusy)"
+                  :aria-label="`删除第 ${index + 1} 个 CF 图床 API 地址`"
+                  @click="removeCFBedEndpoint(index)"
+                >删除</Button>
+                <p
+                  v-if="cfbedEndpointTestResults[endpoint.id]?.tested_api_url === endpoint.api_url.trim()"
+                  class="w-full text-xs"
+                  :class="cfbedEndpointTestResults[endpoint.id]?.ok ? 'text-emerald-600' : 'text-destructive'"
+                  role="status"
+                >
+                  {{ cfbedEndpointTestResults[endpoint.id]?.ok ? '地址可连接' : cfbedEndpointTestResults[endpoint.id]?.error }}
+                  <span v-if="cfbedEndpointTestResults[endpoint.id]?.status"> · HTTP {{ cfbedEndpointTestResults[endpoint.id]?.status }}</span>
+                </p>
+              </div>
             </div>
             <Button
               type="button"
@@ -92,6 +111,9 @@
         <p class="text-xs text-muted-foreground">
           保存设置后生效。支持站点地址或 /upload 地址；图片、GIF、SVG 按实际格式上传，图床需允许对应格式。
           多个地址按顺序轮询，当前地址失败时自动尝试下一个；图库删除仅移除本项目记录，远程文件保留，可在图床后台删除。
+        </p>
+        <p class="text-xs text-muted-foreground">
+          “测试”仅检查服务端直连图床地址的 HTTP/TLS 连通性，不会上传文件；收到任何 HTTP 状态码都表示地址有响应，不代表上传认证或上传接口可用。
         </p>
       </template>
 
@@ -346,7 +368,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Button, Checkbox, FormField, FormSection, Input } from 'nanocat-ui'
-import type { ImageStorageTarget, ImageStorageTargetTestResult, ImageStorageTestResult } from '@/api/settings'
+import type {
+  CFBedEndpointTestResult,
+  ImageStorageTarget,
+  ImageStorageTargetTestResult,
+  ImageStorageTestResult,
+} from '@/api/settings'
 import type { ImageStorageTargetForm } from '@/views/settings/settingsImageStorageRuntime'
 import ModalBody from '@/components/ai/ModalBody.vue'
 import ModalFooter from '@/components/ai/ModalFooter.vue'
@@ -367,6 +394,7 @@ const props = defineProps<{
   showCfbedEndpointErrors: boolean
   imageStorageBusy: string
   imageStorageTestResult: ImageStorageTestResult | null
+  cfbedEndpointTestResults: Record<string, CFBedEndpointTestResult>
   imageStorageTargets: ImageStorageTarget[]
   imageStorageTargetsLoading: boolean
   imageStorageTargetsError: string
@@ -377,6 +405,7 @@ const props = defineProps<{
 
 defineEmits<{
   testStorage: []
+  testCfbedEndpoint: [endpointId: string, apiUrl: string]
   syncStorage: []
   loadTargets: []
   createTarget: []

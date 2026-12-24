@@ -1,0 +1,31 @@
+import{f as p}from"./timezone-CPoQ6wTV.js";const m=[{value:"basic",label:"基础配置"},{value:"storage",label:"图片存储与审核"},{value:"prompts",label:"提示词源"},{value:"backup",label:"设置备份"},{value:"api-docs",label:"接口接入"},{value:"canvas",label:"外部服务"},{value:"cpa",label:"CPA"},{value:"sub2api",label:"Sub2API"}],d={image_upscale_engine:{sharp_lanczos3:"Sharp / Lanczos3",pillow_lanczos:"Pillow / Lanczos"},"image_storage.mode":{local:"仅本地",webdav:"仅 WebDAV",both:"本地 + WebDAV",r2:"Cloudflare R2",cfbed:"CF 图床"}};function n(a,e){return a?.[e]||null}function u(a,e){return!!n(a,e)?.read_only}function h(a){if(!a||a.mode!=="cfbed")return{};const e={};for(const i of a.cfbed_endpoints){const t={};i.api_url.trim()||(t.api_url="请输入 API 地址，或删除此行"),!i.has_password&&!i.password.trim()&&(t.password="请输入对应密码"),Object.keys(t).length&&(e[i.id]=t)}return e}function g(a,e,i){const t=[...n(a,e)?.options||[]],r=Array.isArray(i)?i:[i];for(const o of r){const s=String(o??"").trim();s&&!t.includes(s)&&t.unshift(s)}const l=d[e]||{};return Array.from(new Set(t)).map(o=>({value:o,label:l[o]||o}))}function f(a){const e=String(a||"").trim();return e?p(e,e):"-"}function P(a){return a?JSON.stringify(a):""}function b(a,e){const i=String(a||"").replace(/\/$/,""),t=`${i}/v1`;return[{title:"模型列表",method:"GET",path:"/v1/models",description:"返回 OpenAI 兼容模型列表。",example:`curl ${t}/models \\
+  -H "Authorization: Bearer ${e}"`},{title:"聊天补全",method:"POST",path:"/v1/chat/completions",description:"OpenAI 兼容聊天补全接口，图片兼容场景也会解析 n 等参数。",example:`curl ${t}/chat/completions \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer ${e}" \\
+  -d '{"model":"gpt-5-mini","messages":[{"role":"user","content":"你好"}]}'`},{title:"Responses",method:"POST",path:"/v1/responses",description:"兼容 Responses 输入结构，支持文本与工具调用场景。",example:`curl ${t}/responses \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer ${e}" \\
+  -d '{"model":"gpt-5-mini","input":"生成一张未来城市图片"}'`},{title:"Messages",method:"POST",path:"/v1/messages",description:"Anthropic Messages 兼容入口，支持 Authorization Bearer 或 x-api-key 鉴权。",example:`curl ${t}/messages \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer ${e}" \\
+  -d '{"model":"gpt-5-mini","max_tokens":1024,"messages":[{"role":"user","content":"你好"}]}'`},{title:"联网搜索",method:"POST",path:"/v1/search",description:"本地搜索兼容入口，返回 answer 与 sources。",example:`curl ${t}/search \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer ${e}" \\
+  -d '{"prompt":"今天的 OpenAI 新闻"}'`},{title:"图片生成",method:"POST",path:"/v1/images/generations",description:"图片生成接口，支持 prompt、model、n、size、quality 等参数。",example:`curl ${t}/images/generations \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer ${e}" \\
+  -d '{"model":"gpt-image-2","prompt":"一张极简产品海报","n":1}'`},{title:"图片编辑",method:"POST",path:"/v1/images/edits",description:"图片编辑接口，支持 multipart 上传参考图。",example:`curl ${t}/images/edits \\
+  -H "Authorization: Bearer ${e}" \\
+  -F "model=gpt-image-2" \\
+  -F "prompt=改成赛博朋克夜景" \\
+  -F "image=@./input.png"`},{title:"创建可编辑文件任务",method:"POST",path:"/v1/editable-file-tasks",description:"统一创建 PPT/PSD 文件任务，kind 可填 ppt 或 psd。",example:`curl ${t}/editable-file-tasks \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer ${e}" \\
+  -d '{"kind":"ppt","prompt":"做一份产品发布会 PPT"}'`},{title:"查询可编辑文件任务",method:"GET",path:"/v1/editable-file-tasks?ids={taskId1,taskId2}",description:"按任务 ID 查询 PPT/PSD 文件生成状态。",example:`curl "${t}/editable-file-tasks?ids=task_1,task_2" \\
+  -H "Authorization: Bearer ${e}"`},{title:"PPT 生成任务",method:"POST",path:"/v1/ppt/generations",description:"直接创建 PPT 生成任务，返回任务 ID 后再查询状态。",example:`curl ${t}/ppt/generations \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer ${e}" \\
+  -d '{"prompt":"生成一份市场分析 PPT"}'`},{title:"PSD 生成任务",method:"POST",path:"/v1/psd/generations",description:"直接创建 PSD 生成任务，返回任务 ID 后再查询状态。",example:`curl ${t}/psd/generations \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer ${e}" \\
+  -d '{"prompt":"生成一张电商海报 PSD"}'`},{title:"文件下载",method:"GET",path:"/files/{file_path}",description:"公开下载 PPT/PSD 任务生成的文件或压缩包，无需鉴权。",example:`curl ${i}/files/{file_path}`}]}export{g as a,b,P as c,m as d,f,u as s,h as v};

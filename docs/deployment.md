@@ -1,183 +1,32 @@
 # 部署与升级
 
-状态：当前
+Status: current
 
-本项目的发布镜像默认是 `ghcr.io/haodahao11/chatgptapi:latest`。标准 Compose 将服务暴露在 `3000` 端口，使用 `chatgpt2api-runtime` 命名卷保存可更新的应用运行目录，并单独挂载本地 `data/` 和 `config.json`。运行时配置和数据不应提交到 Git。
+## 首次 Docker 部署
 
-## Docker 部署
+执行 `deploy/install.sh`。脚本会创建安装目录、生成管理员密钥、写入 `.env`，然后拉取并启动 Docker 镜像。管理员密钥不要求 `sk-` 前缀，用户 Key 仍使用 `sk-` 前缀。
 
-```bash
-git clone https://github.com/haodahao11/chatgptapi.git
-cd chatgptapi
-cp .env.example .env
-# 将 .env 中的 CHATGPT2API_AUTH_KEY=your_secret_key_here 替换为私有密钥。
-test -f config.json || printf '{}\n' > config.json
-docker compose up -d
-```
+## 数据持久化
 
-镜像中的 `/opt/chatgpt2api` 是只读应用种子，`/app` 是受管运行目录。首次启动或镜像版本变化时，入口脚本会用镜像种子刷新 `/app`，再按锁文件同步 Python 依赖；同一镜像正常重启时会保留控制台在线更新后的运行版本。业务数据始终留在独立的 `data/` 挂载中。
+运行数据位于安装目录的 `data/`，包括 SQLite、图片、附件、日志和任务恢复信息。该目录不进入 Git，也不写入镜像。
 
-### 本地 PostgreSQL 18
+## 版本升级
 
-需要由 Compose 一并运行 PostgreSQL 时，在 `.env` 中设置数据库密码：
-
-```dotenv
-POSTGRES_PASSWORD=replace_with_a_strong_password
-```
-
-然后同时加载基础 Compose 和 PostgreSQL overlay：
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d
-```
-
-`docker-compose.postgres.yml` 使用官方 `postgres:18-alpine` 镜像，等待数据库健康后再启动应用，并将数据持久化到 `chatgpt2api-postgres-data` 命名卷。数据库端口默认不暴露到宿主机。
-
-`POSTGRES_PASSWORD` 会同时用于初始化数据库和构造 `DATABASE_URL`，因此请仅使用 URL 安全字符（字母、数字、下划线或连字符），不要在两个位置分别编码密码。
-启用该模式后，后续启动、升级、查看状态和停止服务都应同时指定这两个 Compose 文件。
-
-查看状态与日志：
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.postgres.yml ps
-docker compose -f docker-compose.yml -f docker-compose.postgres.yml logs -f postgres app
-```
-
-`.env` 中的 `CHATGPT2API_AUTH_KEY` 优先于 `config.json` 的 `auth-key`。若要使用 `config.json`，先删除或注释 `.env` 中的该值，再填写 `auth-key`。
-
-默认地址：
-
-- 控制台：`http://localhost:3000`
-- API：`http://localhost:3000/v1`
-
-也可以使用仓库安装脚本：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/install.sh | sudo bash
-```
-
-安装脚本会明确询问 Application Database：
-
-- SQLite 本地文件（默认）
-- PostgreSQL 18 本地容器（Docker 模式）
-- 已有 PostgreSQL URL
-
-选择本地 PostgreSQL 时，脚本会自动生成并保存数据库密码，下载 `docker-compose.postgres.yml`，再与主 Compose 一起启动。重复运行安装脚本会复用已有密码。`CHATGPT2API_THREAD_TOKENS` 默认是 `120`，表示后端同步工作线程的并发容量，只要求正整数且不设置人为最高值；账号、代理和上游服务仍分别执行自己的并发限制。
-
-## 本地开发
-
-后端：
-
-```bash
-git clone https://github.com/haodahao11/chatgptapi.git
-cd chatgptapi
-uv sync
-uv run main.py
-```
-
-Vue 控制台：
-
-```bash
-cd web-vue
-npm install
-npm run dev
-```
-
-前端开发服务器默认使用 Vite 端口；后端仍读取项目根目录的 `config.json` 和 `data/`。
-
-## 存储边界
-
-`DATABASE_URL` 选择 Application Database；未设置时使用
-`data/chatgpt2api.db`。支持 SQLite 与 PostgreSQL 18，不再通过
-`STORAGE_BACKEND` 选择 JSON、Git 或账号专用数据库。
-
-选择数据库不是旧数据迁移操作，不会自动导入 JSON、JSONL、Git 或旧账号
-SQLite 文件。图片文件及其相关索引仍按图片存储边界管理。完整边界见
-[`storage-architecture.md`](storage-architecture.md)。
-
-## 升级
-
-升级前可在“系统设置 → 设置备份”手动导出配置 JSON；需要恢复时在同处导入，
-相同配置 ID 更新，未出现在文件中的连接保留。文件包含 API 地址和明文密码，请妥善保管。
-账号 JSON、用户 Key TXT 请分别在对应管理页面导出；配置备份不包含账号、Key、
-图片、附件、任务或日志。旧 R2 自动全量备份已移除，历史云端归档不会被删除。
-
-如需运维级完整数据备份，应先停止服务再备份。SQLite 可以在停服后复制 `data/chatgpt2api.db`；
-PostgreSQL 必须使用 `pg_dump --format=custom`，不能用 `tar data/` 代替数据库备份。
-`config.json` 只保留 `auth-key` 等启动配置，也应单独保存：
-
-```bash
-pg_dump --format=custom --no-owner --no-privileges "$DATABASE_URL" \
-  > backups/chatgpt2api-$(date +%Y%m%d-%H%M%S).pgdump
-```
-
-本地 PostgreSQL Compose 可直接在数据库容器内导出：
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.postgres.yml exec -T postgres \
-  sh -c 'pg_dump --format=custom --no-owner --no-privileges \
-  -U "$POSTGRES_USER" "$POSTGRES_DB"' \
-  > backups/chatgpt2api-$(date +%Y%m%d-%H%M%S).pgdump
-```
-
-### 控制台在线更新
-
-使用当前标准 Compose 部署时，版本弹窗可直接启动在线更新。后端下载发布包、校验 SHA-256 与更新清单、替换运行文件、同步依赖并安排容器重启；前端展示任务进度，页面刷新后仍可恢复任务结果。文件或依赖同步失败时会恢复旧文件，并按旧锁文件重新同步依赖。
-
-检查到新版本后，容器部署还会显示手动镜像更新命令。该功能只复制命令，不连接 Docker Socket，也不会自行拉取镜像或重启容器。SQLite / 标准 Compose 可在项目目录依次执行：
-
-```bash
-docker compose pull app
-docker compose up -d app
-```
-
-PostgreSQL 18 Compose 部署须保留 overlay 文件：
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.postgres.yml pull app
-docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d app
-```
-
-源码运行和没有挂载受管 `/app` 运行目录的旧容器不会显示“立即更新”，只会给出 Git 或镜像升级提示。首次切换到受管运行目录时，应先更新仓库中的 Compose 文件，再执行一次镜像升级：
-
-```bash
-git pull --ff-only
-docker compose pull
-docker compose up -d
-```
-
-不要把 `/app` 运行时卷当作业务备份；它可以从发布镜像重新创建。不要使用 `docker compose down -v` 执行普通升级，因为该命令还会删除 Compose 管理的命名卷。
-
-### 命令行升级
-
-镜像部署升级：
+在安装目录执行：
 
 ```bash
 docker compose pull
 docker compose up -d
 ```
 
-本地 PostgreSQL Compose 部署升级：
+升级不会覆盖 `.env` 和 `data/`。如果需要回滚，将 `CHATGPT2API_IMAGE` 改为旧版本 tag 后重新执行 `docker compose up -d`。
 
-```bash
-docker compose -f docker-compose.yml -f docker-compose.postgres.yml pull
-docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d
-```
+只要安装目录已经存在 Go 数据库 `data/go-admin.db`，再次运行安装脚本会复用 `.env` 中的 `CHATGPT2API_AUTH_KEY` 或 `CHATGPT2API_GO_API_KEY`，管理员 Key 保持不变。只有首次部署、没有已有 Go 配置时才会生成新 Key。
 
-镜像部署固定或回退版本时，在 `.env` 设置 `CHATGPT2API_IMAGE=ghcr.io/haodahao11/chatgptapi:<tag>`，再执行对应的 `pull` 与 `up`。镜像版本变化后，入口脚本会用该镜像刷新受管运行目录；Git 检出标签只影响源码运行，不会改变 Compose 使用的镜像版本。升级后检查：
+## 从 Python 版本升级
 
-```bash
-docker compose ps
-docker logs -f chatgpt2api
-```
+在旧安装目录运行新版 Docker 安装脚本前，请先从 Python 管理面板导出需要保留的账号、用户密钥和设置。Go 使用 `data/go-admin.db`，Python 默认使用 `data/chatgpt2api.db`，两者结构不同。Go 不会读取或迁移 Python SQLite 数据库。若旧版本使用 `DATABASE_URL` 外部数据库，Go 也不会自动读取或修改该库。
 
-## 回滚与维护
+用户密钥 TXT 备份采用相同的 12 列字段顺序，Python 导出的文件可导入 Go，Go 导出的文件也沿用该格式。切换后请在 Go 面板导入用户密钥 TXT，并复核导入数量及额度、权限、状态。账号与系统设置应使用各自页面提供的导出/导入功能。
 
-先停止对应 Compose，再恢复经过验证的代码 / 镜像和备份数据；不要在运行时直接覆盖 `data/`。常用命令：
-
-```bash
-docker compose restart
-docker compose down
-```
-
-`docker image prune` 只清理未使用镜像，不会替代数据备份。
+版本检测读取 `CHATGPT2API_RELEASE_REPOSITORY` 对应 GitHub 仓库的最新 Release。管理面板只提示镜像更新方式，不在容器内替换程序或访问宿主 Docker socket。

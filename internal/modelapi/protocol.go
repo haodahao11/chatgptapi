@@ -1,0 +1,737 @@
+package modelapi
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"chatgptapi/internal/admin"
+)
+
+const maxProtocolRequestBytes = 32 << 20
+
+func decodeProtocolPayload(body io.Reader) (map[string]any, error) {
+	decoder := json.NewDecoder(body)
+	var payload map[string]any
+	if err := decoder.Decode(&payload); err != nil {
+		return nil, err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return nil, fmt.Errorf("请求体包含多个 JSON 值")
+		}
+		return nil, err
+	}
+	if payload == nil {
+		return nil, fmt.Errorf("请求 JSON 必须是对象")
+	}
+	return payload, nil
+}
+
+func (h *Handler) serveChat(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	identity, status, ok := h.authenticate(r, "chat")
+	if !ok {
+		writeError(w, status, map[bool]string{true: "用户密钥不支持对话", false: "unauthorized"}[status == http.StatusForbidden])
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxProtocolRequestBytes)
+	payload, err := decodeProtocolPayload(r.Body)
+	if err != nil {
+		message := "请求内容不是有效 JSON"
+		var maxBytesError *http.MaxBytesError
+		if errors.As(err, &maxBytesError) {
+			message = "请求体过大或读取失败"
+		}
+		writeError(w, http.StatusBadRequest, message)
+		return
+	}
+	messages, ok := payload["messages"].([]any)
+	if !ok || len(messages) == 0 {
+		if prompt, ok := payload["prompt"].(string); ok && strings.TrimSpace(prompt) != "" {
+			messages = []any{map[string]any{"role": "user", "content": prompt}}
+			payload["messages"] = messages
+		} else {
+			writeTextProtocolError(w, errors.New("messages or prompt is required"))
+			return
+		}
+	}
+	model := strings.TrimSpace(fmt.Sprint(payload["model"]))
+	if model == "" || model == "<nil>" {
+		model = "auto"
+		payload["model"] = model
+	}
+	done := h.registerActive("/v1/chat/completions", model, identity)
+	defer done()
+	done("request_normalized", "请求已解析", "已完成请求参数解析")
+	cfg := h.cacheConfig()
+	messages = h.prepareMessages(messages, cfg)
+	payload["messages"] = messages
+	body, _ := json.Marshal(payload)
+	requestText := messagesText(messages)
+	if !h.checkRequestContent(w, requestText) {
+		return
+	}
+	if systemPrompt := h.globalSystemPrompt(); systemPrompt != "" {
+		messages = prependSystemMessage(messages, systemPrompt)
+		payload["messages"] = messages
+		body, _ = json.Marshal(payload)
+	}
+	if isImageChatRequest(payload) {
+		h.handleImageChat(w, r, identity, payload, model, extractImageChatPrompt(payload), requestText, done)
+		return
+	}
+	stream, _ := payload["stream"].(bool)
+	quotaReservation, release, ok := h.beginLimitedRequest(w, identity, "chat", 1)
+	if !ok {
+		return
+	}
+	defer release()
+	quotaSettled := false
+	defer func() {
+		if quotaReservation != nil && !quotaSettled {
+			_ = h.releaseQuota(quotaReservation)
+		}
+	}()
+	cacheKey := ""
+	finishInflight := func() {}
+	if !stream && cfg.Enabled && cfg.TTLSeconds > 0 {
+		cacheKey = protocolCacheKey("/v1/chat/completions", payload, messages, false, identity)
+		if entry, ok := h.getCached(cacheKey, cfg); ok {
+			start := time.Now()
+			h.recordCall(identity, upstreamTarget{}, "/v1/chat/completions", model, start, entry.Status, "success", "", requestText, string(entry.Body), nil)
+			_ = h.settleQuota(quotaReservation, 1)
+			quotaSettled = true
+			w.Header().Set("Content-Type", entry.ContentType)
+			w.WriteHeader(entry.Status)
+			_, _ = w.Write(entry.Body)
+			return
+		}
+		owner, wait, finish := h.beginInflightCacheCall(cacheKey, cfg)
+		if !owner {
+			if h.waitInflightCacheCall(r.Context(), wait) {
+				if entry, ok := h.getCached(cacheKey, cfg); ok {
+					h.recordCall(identity, upstreamTarget{}, "/v1/chat/completions", model, time.Now(), entry.Status, "success", "", requestText, string(entry.Body), nil)
+					_ = h.settleQuota(quotaReservation, 1)
+					quotaSettled = true
+					w.Header().Set("Content-Type", entry.ContentType)
+					w.WriteHeader(entry.Status)
+					_, _ = w.Write(entry.Body)
+					return
+				}
+			}
+		} else {
+			finishInflight = finish
+			defer finishInflight()
+		}
+	}
+	start := time.Now()
+	if stream {
+		done("upstream_streaming", "连接上游", "正在转发流式响应")
+		h.streamForward(w, r, identity, "/chat/completions", body, "application/json", "chat", model, requestText, quotaReservation, done, nil)
+		quotaSettled = true
+		return
+	}
+	done("upstream_request", "请求上游", "正在等待上游响应")
+	response, target, err := h.forwardWithFailover(r.Context(), http.MethodPost, "/chat/completions", body, "application/json", false)
+	if err != nil {
+		status, _, _, message := textProtocolError(err)
+		h.recordCall(identity, target, "/v1/chat/completions", model, start, status, "failed", message, requestText, "", nil)
+		writeTextProtocolError(w, err)
+		return
+	}
+	if target.Email != "" {
+		done("account_selected", "已选择账号", "已选择上游账号", target.Email)
+	}
+	var result map[string]any
+	_ = json.Unmarshal(response.Body, &result)
+	content := chatResponseText(result)
+	h.recordCall(identity, target, "/v1/chat/completions", model, start, response.Status, "success", "", requestText, content, nil)
+	if err := h.settleQuota(quotaReservation, 1); err != nil {
+		writeError(w, http.StatusInternalServerError, "额度结算失败")
+		return
+	}
+	quotaSettled = true
+	if cacheKey != "" {
+		h.storeCached(cacheKey, cfg, response.Body, "application/json; charset=utf-8", response.Status)
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(response.Status)
+	_, _ = w.Write(response.Body)
+}
+
+func (h *Handler) serveResponses(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	identity, status, ok := h.authenticate(r, "chat")
+	if !ok {
+		writeError(w, status, "unauthorized")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxProtocolRequestBytes)
+	payload, err := decodeProtocolPayload(r.Body)
+	if err != nil {
+		message := "请求内容不是有效 JSON"
+		var maxBytesError *http.MaxBytesError
+		if errors.As(err, &maxBytesError) {
+			message = "请求体读取失败"
+		}
+		writeError(w, http.StatusBadRequest, message)
+		return
+	}
+	body, _ := json.Marshal(payload)
+	model := strings.TrimSpace(fmt.Sprint(payload["model"]))
+	if model == "" || model == "<nil>" {
+		model = "auto"
+		payload["model"] = model
+		body, _ = json.Marshal(payload)
+	}
+	done := h.registerActive("/v1/responses", model, identity)
+	defer done()
+	done("request_normalized", "请求已解析", "已完成 Responses 参数解析")
+	requestText := extractContentText(payload["input"])
+	if strings.TrimSpace(requestText) == "" {
+		requestText = fmt.Sprint(payload["input"])
+	}
+	if !h.checkRequestContent(w, requestText) {
+		return
+	}
+	if systemPrompt := h.globalSystemPrompt(); systemPrompt != "" {
+		existing := strings.TrimSpace(fmt.Sprint(payload["instructions"]))
+		if existing == "" || existing == "<nil>" {
+			payload["instructions"] = systemPrompt
+		} else {
+			payload["instructions"] = systemPrompt + "\n\n" + existing
+		}
+		body, _ = json.Marshal(payload)
+	}
+	cfg := h.cacheConfig()
+	quotaReservation, release, ok := h.beginLimitedRequest(w, identity, "chat", 1)
+	if !ok {
+		return
+	}
+	defer release()
+	quotaSettled := false
+	defer func() {
+		if quotaReservation != nil && !quotaSettled {
+			_ = h.releaseQuota(quotaReservation)
+		}
+	}()
+	start := time.Now()
+	if stream, _ := payload["stream"].(bool); stream {
+		done("upstream_streaming", "连接上游", "正在转发流式响应")
+		h.streamForward(w, r, identity, "/responses", body, "application/json", "responses", model, requestText, quotaReservation, done, nil)
+		quotaSettled = true
+		return
+	}
+	done("upstream_request", "请求上游", "正在等待上游响应")
+	cacheKey := ""
+	finishInflight := func() {}
+	if cfg.Enabled && cfg.TTLSeconds > 0 {
+		cacheKey = protocolCacheKey("/v1/responses", payload, payload["input"], false, identity)
+		if entry, ok := h.getCached(cacheKey, cfg); ok {
+			start = time.Now()
+			h.recordCall(identity, upstreamTarget{}, "/v1/responses", model, start, entry.Status, "success", "", requestText, string(entry.Body), nil)
+			_ = h.settleQuota(quotaReservation, 1)
+			quotaSettled = true
+			w.Header().Set("Content-Type", entry.ContentType)
+			w.WriteHeader(entry.Status)
+			_, _ = w.Write(entry.Body)
+			return
+		}
+		owner, wait, finish := h.beginInflightCacheCall(cacheKey, cfg)
+		if !owner {
+			if h.waitInflightCacheCall(r.Context(), wait) {
+				if entry, ok := h.getCached(cacheKey, cfg); ok {
+					h.recordCall(identity, upstreamTarget{}, "/v1/responses", model, time.Now(), entry.Status, "success", "", requestText, string(entry.Body), nil)
+					_ = h.settleQuota(quotaReservation, 1)
+					quotaSettled = true
+					w.Header().Set("Content-Type", entry.ContentType)
+					w.WriteHeader(entry.Status)
+					_, _ = w.Write(entry.Body)
+					return
+				}
+			}
+		} else {
+			finishInflight = finish
+			defer finishInflight()
+		}
+	}
+	response, target, err := h.forwardWithFailover(r.Context(), http.MethodPost, "/responses", body, "application/json", false)
+	if err != nil {
+		status, _, _, message := textProtocolError(err)
+		h.recordCall(identity, target, "/v1/responses", model, start, status, "failed", message, requestText, "", nil)
+		writeTextProtocolError(w, err)
+		return
+	}
+	if target.Email != "" {
+		done("account_selected", "已选择账号", "已选择上游账号", target.Email)
+	}
+	h.recordCall(identity, target, "/v1/responses", model, start, response.Status, "success", "", requestText, string(response.Body), nil)
+	if err := h.settleQuota(quotaReservation, 1); err != nil {
+		writeError(w, http.StatusInternalServerError, "额度结算失败")
+		return
+	}
+	quotaSettled = true
+	if cacheKey != "" {
+		h.storeCached(cacheKey, cfg, response.Body, "application/json; charset=utf-8", response.Status)
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(response.Status)
+	_, _ = w.Write(response.Body)
+}
+
+type imageStreamOptions struct {
+	outputFormat   string
+	responseFormat string
+	size           string
+	requestMeta    map[string]any
+}
+
+func imageStreamCallMeta(options *imageStreamOptions, requested, succeeded int) map[string]any {
+	meta := map[string]any{
+		"image_requested_count": max(0, requested),
+		"image_succeeded_count": max(0, succeeded),
+		"image_count":           max(0, succeeded),
+	}
+	if options != nil && options.requestMeta != nil {
+		requestMeta := make(map[string]any, len(options.requestMeta))
+		for key, value := range options.requestMeta {
+			requestMeta[key] = value
+		}
+		meta["request_meta"] = requestMeta
+	}
+	return meta
+}
+
+// streamForward 统一处理流式上游。图片流不会直接透传，完成事件必须经过
+// 图片放大、资产存储、CF 图床和调用日志链路后再返回给客户端。
+func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity requestIdentity, path string, body []byte, contentType, kind, model, requestText string, quotaReservation *admin.QuotaReservation, updateStage func(...string), imageOptions *imageStreamOptions) (int, bool) {
+	quotaFinalized := false
+	defer func() {
+		if quotaReservation != nil && !quotaFinalized {
+			_ = h.releaseQuota(quotaReservation)
+		}
+	}()
+	targets := h.upstreamTargetsWithContext(r.Context(), kind == "image")
+	targets = h.limitTargetAttempts(targets)
+	if len(targets) == 0 {
+		writeError(w, http.StatusServiceUnavailable, "未配置可用的 OpenAI 兼容上游")
+		return 0, false
+	}
+	imageLimit := 0
+	if kind == "image" {
+		imageLimit = h.imageTargetConcurrency()
+	}
+	start := time.Now()
+	var lastErr error
+	var lastTarget upstreamTarget
+	for _, target := range targets {
+		lastTarget = target
+		if target.Email != "" && updateStage != nil {
+			updateStage("account_selected", "已选择账号", "已选择上游账号", target.Email)
+		}
+		release := func() {}
+		if kind == "image" {
+			var acquired bool
+			release, acquired = h.acquireImageTargetSlot(target, imageLimit)
+			if !acquired {
+				lastErr = fmt.Errorf("上游账号图片并发已满")
+				continue
+			}
+		}
+		if target.Mode == "chatgpt" {
+			// ChatGPT 图片上游不是 OpenAI SSE：它先提交会话，再轮询并下载结果。
+			// 不能把图片请求交给文本 streamChatGPT，否则客户端只会收到文本块而没有图片。
+			if kind == "image" && (path == "/images/generations" || path == "/images/edits") && imageOptions != nil {
+				response, imageErr := h.forwardChatGPT(r.Context(), target, path, body, contentType)
+				release()
+				if imageErr != nil {
+					statusCode, _, errorCode, message := imageProtocolError(imageErr)
+					h.recordImageTargetResult(target, false, statusCode, imageErr.Error(), true)
+					h.recordCallWithMeta(identity, target, "/v1"+path, model, start, statusCode, "failed", message, requestText, "", nil, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), 0))
+					lastErr = imageErr
+					if statusCode == http.StatusBadRequest {
+						writeJSON(w, statusCode, map[string]any{"error": map[string]any{"message": message, "type": "invalid_request_error", "param": nil, "code": errorCode}})
+						return 0, false
+					}
+					continue
+				}
+				processed, imageURLs, resultImages, processErr := h.processImageResponseWithResults(response.Body, imageOptions.outputFormat, imageOptions.responseFormat, requestText, imageOptions.size)
+				if processErr != nil {
+					h.recordImageTargetResult(target, false, http.StatusBadGateway, processErr.Error(), true)
+					h.recordCallWithMeta(identity, target, "/v1"+path, model, start, http.StatusBadGateway, "failed", processErr.Error(), requestText, "", imageURLs, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), len(imageURLs)))
+					return 0, false
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.Header().Set("Cache-Control", "no-cache")
+				w.WriteHeader(http.StatusOK)
+				var payload map[string]any
+				if err := json.Unmarshal(processed, &payload); err != nil {
+					h.recordCallWithMeta(identity, target, "/v1"+path, model, start, http.StatusBadGateway, "failed", err.Error(), requestText, "", imageURLs, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), len(imageURLs)))
+					return 0, false
+				}
+				items, _ := payload["data"].([]any)
+				quality := firstValue(imageOptions.requestMeta["quality"], "auto")
+				for index, rawItem := range items {
+					item, _ := rawItem.(map[string]any)
+					result := map[string]any{}
+					if index < len(resultImages) {
+						result = resultImages[index]
+					} else if item != nil {
+						result = item
+					}
+					usage := imageUsagePayload(requestText, model, 0, []map[string]any{result}, quality)
+					eventPayload := completedImageStreamPayload(item, result, usage, imageURLs)
+					encoded, _ := json.Marshal(eventPayload)
+					_, _ = fmt.Fprintf(w, "event: image_generation.completed\ndata: %s\n\n", encoded)
+				}
+				_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+				if flusher, ok := w.(http.Flusher); ok {
+					flusher.Flush()
+				}
+				h.recordImageTargetResult(target, true, http.StatusOK, "", true)
+				callMeta := imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), len(imageURLs))
+				for key, value := range response.Meta {
+					callMeta[key] = value
+				}
+				h.recordCallWithMeta(identity, target, "/v1"+path, model, start, http.StatusOK, "success", "", requestText, string(processed), imageURLs, callMeta)
+				if err := h.settleQuota(quotaReservation, int64(max(1, len(imageURLs)))); err == nil {
+					quotaFinalized = true
+				}
+				return len(imageURLs), quotaFinalized
+			}
+			started, streamErr := h.streamChatGPT(w, r, target, path, model, body)
+			release()
+			if started {
+				if streamErr != nil {
+					h.recordImageTargetResult(target, false, statusCodeFromError(streamErr), streamErr.Error(), kind == "image")
+					h.recordCall(identity, target, "/v1"+path, model, start, 502, "failed", streamErr.Error(), requestText, "", nil)
+					return 0, false
+				}
+				h.recordImageTargetResult(target, true, http.StatusOK, "", kind == "image")
+				h.recordCall(identity, target, "/v1"+path, model, start, http.StatusOK, "success", "", requestText, "", nil)
+				if err := h.settleQuota(quotaReservation, 1); err == nil {
+					quotaFinalized = true
+				}
+				return 1, quotaFinalized
+			}
+			lastErr = streamErr
+			if streamErr != nil {
+				statusCode, _, _, message := textProtocolError(streamErr)
+				h.recordImageTargetResult(target, false, statusCode, streamErr.Error(), kind == "image")
+				h.recordCall(identity, target, "/v1"+path, model, start, statusCode, "failed", message, requestText, "", nil)
+				if statusCode == http.StatusBadRequest {
+					writeTextProtocolError(w, streamErr)
+					return 0, false
+				}
+			}
+			continue
+		}
+		requestBody := body
+		requestContentType := contentType
+		if path == "/images/edits" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "application/json") {
+			converted, convertedType, convertErr := buildOpenAICompatibleImageEditMultipart(r.Context(), target, body)
+			if convertErr != nil {
+				release()
+				status, _, code, message := imageProtocolError(convertErr)
+				meta := imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), 0)
+				meta["error_code"] = code
+				h.recordCallWithMeta(identity, target, "/v1"+path, model, start, status, "failed", message, requestText, "", nil, meta)
+				writeImageProtocolError(w, convertErr)
+				return 0, false
+			}
+			requestBody = converted
+			requestContentType = convertedType
+		}
+		request, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target.BaseURL+path, bytes.NewReader(requestBody))
+		if err != nil {
+			release()
+			lastErr = err
+			continue
+		}
+		request.Header.Set("Authorization", "Bearer "+target.APIKey)
+		request.Header.Set("Content-Type", requestContentType)
+		request.Header.Set("Accept", "text/event-stream")
+		client := target.Client
+		if client == nil {
+			client = &http.Client{Timeout: 5 * time.Minute}
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			release()
+			lastErr = err
+			h.recordImageTargetResult(target, false, statusCodeFromError(err), err.Error(), kind == "image")
+			continue
+		}
+		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			detail, _ := io.ReadAll(io.LimitReader(response.Body, 2<<20))
+			response.Body.Close()
+			release()
+			lastErr = fmt.Errorf("上游返回 HTTP %d: %s", response.StatusCode, truncate(string(detail), 300))
+			h.recordImageTargetResult(target, false, response.StatusCode, string(detail), kind == "image")
+			if response.StatusCode == http.StatusBadRequest {
+				break
+			}
+			continue
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.WriteHeader(response.StatusCode)
+		flusher, _ := w.(http.Flusher)
+		reader := bufio.NewReaderSize(response.Body, 32<<10)
+		var transcript strings.Builder
+		var streamErr error
+		imageURLs := make([]string, 0)
+		imageCount := 0
+		seenImages := make(map[string]struct{})
+		for {
+			chunk, readErr := reader.ReadSlice('\n')
+			if len(chunk) > 0 {
+				outChunk := chunk
+				if kind == "image" && imageOptions != nil {
+					transformed, count, urls, handled, transformErr := h.transformImageStreamChunk(chunk, imageOptions, model, requestText, seenImages)
+					if transformErr != nil {
+						streamErr = transformErr
+						break
+					}
+					if handled {
+						outChunk = transformed
+						imageCount += count
+						imageURLs = append(imageURLs, urls...)
+					}
+				}
+				if _, writeErr := w.Write(outChunk); writeErr != nil {
+					streamErr = fmt.Errorf("写入流式响应失败：%w", writeErr)
+					break
+				}
+				if flusher != nil {
+					flusher.Flush()
+				}
+				if transcript.Len() < 65536 {
+					remaining := 65536 - transcript.Len()
+					if len(outChunk) > remaining {
+						outChunk = outChunk[:remaining]
+					}
+					transcript.Write(outChunk)
+				}
+			}
+			if readErr == bufio.ErrBufferFull {
+				continue
+			}
+			if readErr != nil {
+				if readErr != io.EOF {
+					streamErr = fmt.Errorf("读取上游流式响应失败：%w", readErr)
+				}
+				break
+			}
+		}
+		_ = response.Body.Close()
+		release()
+		if r.Context().Err() != nil {
+			h.recordCallWithMeta(identity, target, "/v1"+path, model, start, 499, "failed", "客户端取消", requestText, transcript.String(), imageURLs, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), imageCount))
+			return 0, false
+		}
+		if streamErr != nil {
+			h.recordImageTargetResult(target, false, http.StatusBadGateway, streamErr.Error(), kind == "image")
+			h.recordCallWithMeta(identity, target, "/v1"+path, model, start, http.StatusBadGateway, "failed", streamErr.Error(), requestText, transcript.String(), imageURLs, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), imageCount))
+			return 0, false
+		}
+		if kind == "image" && imageCount == 0 {
+			message := "上游流式响应未返回图片"
+			h.recordImageTargetResult(target, false, http.StatusBadGateway, message, true)
+			h.recordCallWithMeta(identity, target, "/v1"+path, model, start, http.StatusBadGateway, "failed", message, requestText, transcript.String(), nil, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), 0))
+			return 0, false
+		}
+		h.recordImageTargetResult(target, true, response.StatusCode, "", kind == "image")
+		h.recordCallWithMeta(identity, target, "/v1"+path, model, start, response.StatusCode, "success", "", requestText, transcript.String(), imageURLs, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), imageCount))
+		settleUnits := int64(1)
+		if kind == "image" && imageCount > 0 {
+			settleUnits = int64(imageCount)
+		}
+		if err := h.settleQuota(quotaReservation, settleUnits); err == nil {
+			quotaFinalized = true
+		}
+		return imageCount, quotaFinalized
+	}
+	if kind == "image" && lastErr != nil {
+		status, _, _, message := imageProtocolError(lastErr)
+		h.recordCall(identity, lastTarget, "/v1"+path, model, start, status, "failed", message, requestText, "", nil)
+		writeImageProtocolError(w, lastErr)
+		return 0, false
+	}
+	h.recordCall(identity, lastTarget, "/v1"+path, model, start, http.StatusBadGateway, "failed", fmt.Sprint(lastErr), requestText, "", nil)
+	writeError(w, http.StatusBadGateway, fmt.Sprint(lastErr))
+	return 0, false
+}
+
+func (options *imageStreamOptions) requestedCount() int {
+	if options == nil {
+		return 0
+	}
+	return max(0, toInt(options.requestMeta["n"], 0))
+}
+
+// transformImageStreamChunk 将兼容上游的图片 SSE 完成事件转换为统一事件。
+// 非图片进度事件原样返回；同一图片的重复事件只处理一次。
+func imageOutputMetadata(results []map[string]any) []any {
+	metadata := make([]any, 0, len(results))
+	for _, result := range results {
+		item := map[string]any{}
+		if width := toInt(result["width"], 0); width > 0 {
+			item["width"] = width
+		}
+		if height := toInt(result["height"], 0); height > 0 {
+			item["height"] = height
+		}
+		metadata = append(metadata, item)
+	}
+	return metadata
+}
+
+func completedImageStreamPayload(item, result map[string]any, usage map[string]any, imageURLs []string) map[string]any {
+	payload := map[string]any{"type": "image_generation.completed"}
+	if item != nil {
+		if value := firstValue(item["b64_json"], ""); value != "" {
+			payload["b64_json"] = value
+		}
+		if value := firstValue(item["url"], ""); value != "" {
+			payload["url"] = value
+		}
+	}
+	if usage != nil {
+		payload["usage"] = usage
+	}
+	if result != nil {
+		payload["_image_metadata"] = imageOutputMetadata([]map[string]any{result})
+	}
+	if len(imageURLs) > 0 {
+		payload["_image_urls"] = imageURLs
+	}
+	return payload
+}
+
+func (h *Handler) transformImageStreamChunk(chunk []byte, options *imageStreamOptions, model, prompt string, seen map[string]struct{}) ([]byte, int, []string, bool, error) {
+	line := strings.TrimSpace(string(chunk))
+	if !strings.HasPrefix(line, "data:") {
+		return chunk, 0, nil, false, nil
+	}
+	data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+	if data == "" || data == "[DONE]" {
+		return chunk, 0, nil, false, nil
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(data), &payload); err != nil {
+		return chunk, 0, nil, false, nil
+	}
+	items, ok := payload["data"].([]any)
+	if !ok || len(items) == 0 {
+		return chunk, 0, nil, false, nil
+	}
+	output := make([]byte, 0, len(chunk))
+	count := 0
+	urls := make([]string, 0, len(items))
+	for _, raw := range items {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		identity := firstValue(item["b64_json"], "")
+		if identity == "" {
+			identity = firstValue(item["url"], "")
+		}
+		if identity == "" {
+			continue
+		}
+		if _, exists := seen[identity]; exists {
+			continue
+		}
+		seen[identity] = struct{}{}
+		one, _ := json.Marshal(map[string]any{"data": []any{item}})
+		processed, imageURLs, resultImages, err := h.processImageResponseWithResults(one, options.outputFormat, options.responseFormat, prompt, options.size)
+		if err != nil {
+			return nil, 0, nil, true, err
+		}
+		var normalized map[string]any
+		if err := json.Unmarshal(processed, &normalized); err != nil {
+			return nil, 0, nil, true, err
+		}
+		normalizedItems, _ := normalized["data"].([]any)
+		if len(normalizedItems) == 0 {
+			continue
+		}
+		normalizedItem, _ := normalizedItems[0].(map[string]any)
+		result := normalizedItem
+		if len(resultImages) > 0 {
+			result = resultImages[0]
+		}
+		quality := "auto"
+		if options != nil && options.requestMeta != nil {
+			quality = firstValue(options.requestMeta["quality"], "auto")
+		}
+		usage := imageUsagePayload(prompt, model, 0, []map[string]any{result}, quality)
+		completed := completedImageStreamPayload(normalizedItem, result, usage, imageURLs)
+		if len(imageURLs) > 0 {
+			urls = append(urls, imageURLs...)
+		}
+		encoded, _ := json.Marshal(completed)
+		output = append(output, []byte("event: image_generation.completed\ndata: ")...)
+		output = append(output, encoded...)
+		output = append(output, []byte("\n\n")...)
+		count++
+	}
+	if count == 0 {
+		return chunk, 0, nil, false, nil
+	}
+	return output, count, urls, true, nil
+}
+
+func messagesText(messages []any) string {
+	var builder strings.Builder
+	for _, raw := range messages {
+		message, _ := raw.(map[string]any)
+		builder.WriteString(fmt.Sprint(message["role"]))
+		builder.WriteString(": ")
+		switch content := message["content"].(type) {
+		case string:
+			builder.WriteString(content)
+		case []any:
+			for _, part := range content {
+				if item, ok := part.(map[string]any); ok {
+					if text := fmt.Sprint(item["text"]); text != "" && text != "<nil>" {
+						builder.WriteString(text)
+					}
+				}
+			}
+		default:
+			builder.WriteString(fmt.Sprint(content))
+		}
+		builder.WriteString("\n")
+	}
+	return builder.String()
+}
+func chatResponseText(result map[string]any) string {
+	choices, _ := result["choices"].([]any)
+	if len(choices) == 0 {
+		return ""
+	}
+	first, _ := choices[0].(map[string]any)
+	message, _ := first["message"].(map[string]any)
+	if content := message["content"]; content != nil {
+		return fmt.Sprint(content)
+	}
+	return ""
+}

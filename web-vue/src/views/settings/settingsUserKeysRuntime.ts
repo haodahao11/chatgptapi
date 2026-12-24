@@ -434,15 +434,14 @@ export function useSettingsUserKeysRuntime(options: SettingsUserKeysRuntimeOptio
     }
     const confirmed = await confirmDialog.ask({
       title: '导入用户密钥备份',
-      message: '已有相同 Key 的记录会更新名称、额度、状态及时间；不存在的 Key 会新增。确认继续吗？',
+      message: '已有相同 Key 的记录会更新，不存在的 Key 会新增。确认继续吗？',
       confirmText: '导入并更新',
       cancelText: '取消',
     })
     if (!confirmed) return
     userKeyBusy.value = 'import'
     try {
-      const content = await file.text()
-      const response = await userKeysApi.import(content)
+      const response = await userKeysApi.import(await file.text())
       await loadUserKeys()
       toast.success(`已导入或更新 ${response.items.length} 条用户密钥`)
     } catch (error) {

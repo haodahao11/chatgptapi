@@ -160,6 +160,7 @@ import {
   statusLabel,
   statusTone,
 } from '@/views/logs/logsView'
+import { formatBeijingDateParts } from '@/lib/timezone'
 
 const props = defineProps<{
   item: SystemLogRow
@@ -184,9 +185,9 @@ const durationTone = computed(() => logDurationTone(props.item))
 const diagnostics = computed(() => resultDiagnostics(props.item))
 const timeDisplay = computed(() => {
   const value = props.item.time.trim()
-  const match = value.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/)
-  if (!match) return { primary: value || '-', secondary: '' }
-  return { primary: match[2], secondary: match[1] }
+  const parts = formatBeijingDateParts(value)
+  if (!parts) return { primary: value || '-', secondary: '' }
+  return { primary: parts.time, secondary: parts.date }
 })
 
 function handleSelect(checked: boolean | string | number) {

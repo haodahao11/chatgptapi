@@ -76,15 +76,10 @@ export function parseVersionCheckResponse(value: unknown): VersionCheckResponse 
     tone: expectEnum(root.tone, 'response.tone', ['success', 'muted', 'warning'] as const),
     changelog: expectString(root.changelog, 'response.changelog'),
     can_update: expectBoolean(root.can_update, 'response.can_update'),
-    manual_update_methods: expectArray(root.manual_update_methods, 'response.manual_update_methods').map((value, index) => {
-      const path = `response.manual_update_methods[${index}]`
-      const method = expectRecord(value, path)
-      return {
-        label: expectString(method.label, `${path}.label`),
-        pull_command: expectString(method.pull_command, `${path}.pull_command`),
-        recreate_command: expectString(method.recreate_command, `${path}.recreate_command`),
-      }
-    }),
+    repository: typeof root.repository === 'string' ? root.repository : undefined,
+    image: typeof root.image === 'string' ? root.image : undefined,
+    update_mode: typeof root.update_mode === 'string' ? root.update_mode : undefined,
+    update_command: typeof root.update_command === 'string' ? root.update_command : undefined,
   }
 }
 

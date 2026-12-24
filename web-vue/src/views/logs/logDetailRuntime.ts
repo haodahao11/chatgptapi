@@ -6,7 +6,6 @@ import {
   buildDiagnosticDetailFields,
   buildPrimaryDetailFields,
   buildTimelineView,
-  shouldAutoExpandTimeline,
 } from '@/views/logs/logDetailView'
 import {
   buildLogPreviewGalleryFile,
@@ -40,7 +39,6 @@ export function useLogDetailRuntime(options: LogDetailRuntimeOptions) {
   const selectedTimelineGroups = computed(() => selectedTimeline.value.groups)
   const selectedTimelineStepCount = computed(() => selectedTimeline.value.stepCount)
   const selectedTimelineSegmentTotal = computed(() => selectedTimeline.value.segmentTotalMs)
-  const timelineDetailsAutoExpanded = computed(() => shouldAutoExpandTimeline(selectedLog.value))
   const timelineDetailsVisible = computed(() => timelineDetailsExpanded.value)
 
   const selectedPrimaryDetailFields = computed(() => buildPrimaryDetailFields(selectedLog.value))
@@ -114,12 +112,10 @@ export function useLogDetailRuntime(options: LogDetailRuntimeOptions) {
   }
 
   watch(
-    [
-      () => selectedLog.value?.id || '',
-      () => timelineDetailsAutoExpanded.value,
-    ],
+    () => selectedLog.value?.id || '',
     () => {
-      timelineDetailsExpanded.value = timelineDetailsAutoExpanded.value
+      // 日志详情进入时步骤明细统一默认折叠，用户可手动展开。
+      timelineDetailsExpanded.value = false
     },
   )
 

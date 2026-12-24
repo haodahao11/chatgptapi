@@ -1,0 +1,1 @@
+import{d as e,o as a,C as c,e as o,aE as n}from"./index-D5Hjb4GV.js";const p=e({__name:"PageLoadingState",props:{title:{default:"正在加载"},description:{default:""},compact:{type:Boolean,default:!1}},setup(t){return(i,l)=>(a(),c(o(n),{title:t.title,description:t.description,compact:t.compact},null,8,["title","description","compact"]))}});export{p as _};

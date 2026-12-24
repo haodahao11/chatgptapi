@@ -500,11 +500,11 @@
                     <span class="ui-field-label">调用优先级</span>
                     <Input
                       v-model="accountGroupForm.priority"
-                      block
                       type="number"
                       min="1"
                       max="10000"
                       step="1"
+                      block
                       aria-label="账号组调用优先级"
                     />
                     <span class="mt-1 block text-muted-foreground">数字越小越优先；高优先级组没有空闲并发时，会立即使用后续分组。</span>
@@ -593,7 +593,7 @@
               </div>
 
               <div class="max-h-[32rem] overflow-y-auto p-4">
-                <StateBlock v-if="accountGroupRows.length === 0" dashed>
+                  <StateBlock v-if="accountGroupRows.length === 0" dashed>
                   账号组加载后会显示默认分组；也可以在左侧创建自定义分组。
                 </StateBlock>
 

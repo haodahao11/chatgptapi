@@ -395,7 +395,6 @@ import { Icon } from '@iconify/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Button, Input } from 'nanocat-ui'
 import { GroupedSelectMenu } from 'nanocat-ui'
-import { STUDIO_REFERENCE_IMAGE_ACCEPT } from '@/views/studio/studioReferenceRuntime'
 import StudioToolbarSelectButton from '@/components/studio/StudioToolbarSelectButton.vue'
 import {
   DEFAULT_IMAGE_SIZE,
@@ -412,6 +411,7 @@ import {
   attachmentTypeIcon,
   formatAttachmentSize,
 } from '@/views/studio/studioAttachmentRuntime'
+import { STUDIO_REFERENCE_IMAGE_ACCEPT } from '@/views/studio/studioReferenceRuntime'
 
 const props = defineProps<{
   mode: StudioComposeMode
@@ -455,8 +455,6 @@ const emit = defineEmits<{
   'open-search-skill': []
   'open-recent-file-tasks': []
 }>()
-
-const referenceImageAccept = STUDIO_REFERENCE_IMAGE_ACCEPT
 
 const composerShellRef = ref<HTMLElement | null>(null)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
@@ -571,6 +569,7 @@ const canAttachReferences = computed(() => props.mode === 'image' || props.mode 
 /** 目标 #355：文件附件仅在 chat 对话模式开放（不影响 image/file/search 语义）。 */
 const canAttachFileDocuments = computed(() => props.mode === 'chat')
 const attachmentAccept = ATTACHMENT_ACCEPT
+const referenceImageAccept = STUDIO_REFERENCE_IMAGE_ACCEPT
 const chatAttachments = computed<StudioChatAttachment[]>(() => props.chatAttachments || [])
 const dragOverlayIcon = computed(() => (canAttachFileDocuments.value ? 'lucide:paperclip' : 'lucide:image-plus'))
 const dragOverlayText = computed(() => (canAttachFileDocuments.value ? '松开以添加文件或参考图' : '松开以添加参考图'))

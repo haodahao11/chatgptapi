@@ -199,7 +199,7 @@
       :open="isStorageModalOpen"
       aria-label="图片存储管理"
       :close-on-escape="false"
-      @close="closeStorageModal"
+        @close="closeStorageModal"
     >
       <div class="gallery-storage-modal">
         <header class="gallery-storage-header">

@@ -1,0 +1,227 @@
+package admin
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// QuotaReservation 是请求运行期对象。持久化任务只保存 ID，不保存本体。
+type QuotaReservation struct {
+	ID     string
+	UserID string
+	Kind   string
+	Units  int64
+}
+
+func (s *Store) SaveImageBytes(data []byte, extension string, metadata map[string]any) (map[string]any, error) {
+	return s.saveImageAsset(data, extension, metadata)
+}
+
+func (s *Store) ImageAssetURL(asset map[string]any) string {
+	if remote := textValue(asset["cfbed_url"]); remote != "" {
+		return remote
+	}
+	return "/images/" + textValue(asset["path"])
+}
+func (s *Store) PublicSettings() map[string]any {
+	effective, _, _, _ := s.settingsSnapshot()
+	return effective
+}
+
+var (
+	ErrUserKeyCapabilityDenied = errors.New("用户密钥能力不足")
+	ErrUserKeyQuotaExhausted   = errors.New("用户密钥额度已用完")
+	ErrUserKeyImageCooldown    = errors.New("用户密钥图片违规冷却中")
+)
+
+func (s *Store) AuthorizeUserKey(key, kind string) (ManagedUserKey, error) {
+	item, err := s.AuthenticateUserKey(key)
+	if err != nil {
+		return item, err
+	}
+	if kind == "image" {
+		if err := s.CheckUserKeyImageCooldown(item.ID); err != nil {
+			return item, err
+		}
+	}
+	if item.ChatLimit > 0 && item.ChatUsed >= item.ChatLimit && item.ImageLimit > 0 && item.ImageUsed >= item.ImageLimit {
+		result, disableErr := s.db.Exec(`UPDATE user_keys SET enabled=0,updated_at=? WHERE id=? AND enabled=1 AND chat_limit>0 AND chat_used>=chat_limit AND image_limit>0 AND image_used>=image_limit`, time.Now().UTC().Format(time.RFC3339Nano), item.ID)
+		if disableErr != nil {
+			return item, disableErr
+		}
+		if affected, affectedErr := result.RowsAffected(); affectedErr != nil {
+			return item, affectedErr
+		} else if affected > 0 {
+			item.Enabled = false
+		}
+		return item, fmt.Errorf("%w: 对话和画图额度均已用完，密钥已停用", ErrUserKeyQuotaExhausted)
+	}
+	if kind == "chat" && !item.AllowChat {
+		return item, fmt.Errorf("%w: 当前密钥不支持对话", ErrUserKeyCapabilityDenied)
+	}
+	if kind == "image" && !item.AllowImage {
+		return item, fmt.Errorf("%w: 当前密钥不支持画图", ErrUserKeyCapabilityDenied)
+	}
+	limit := item.ChatLimit
+	used := item.ChatUsed
+	label := "对话"
+	if kind == "image" {
+		limit = item.ImageLimit
+		used = item.ImageUsed
+		label = "画图"
+	}
+	reserved, reserveErr := s.reservedUserKeyUnits(item.ID, kind)
+	if reserveErr != nil {
+		return item, reserveErr
+	}
+	if limit > 0 && used+reserved >= limit {
+		return item, fmt.Errorf("%w: %s额度已用完", ErrUserKeyQuotaExhausted, label)
+	}
+	return item, nil
+}
+
+func (s *Store) reservedUserKeyUnits(id, kind string) (int64, error) {
+	var value sql.NullInt64
+	err := s.db.QueryRow(`SELECT COALESCE(SUM(units-settled_units),0) FROM quota_reservations WHERE user_key_id=? AND kind=? AND state='reserved'`, id, kind).Scan(&value)
+	if err != nil {
+		return 0, err
+	}
+	if !value.Valid || value.Int64 < 0 {
+		return 0, nil
+	}
+	return value.Int64, nil
+}
+
+func (s *Store) ReserveUserKeyQuota(id, kind string, units int64) (*QuotaReservation, error) {
+	if id == "" || (kind != "chat" && kind != "image") || units <= 0 {
+		return nil, errors.New("额度预留参数无效")
+	}
+	bytes := make([]byte, 12)
+	if _, err := rand.Read(bytes); err != nil {
+		return nil, err
+	}
+	reservation := &QuotaReservation{ID: "qr_" + hex.EncodeToString(bytes), UserID: id, Kind: kind, Units: units}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	limitColumn, usedColumn := kind+"_limit", kind+"_used"
+	label := map[string]string{"chat": "对话", "image": "画图"}[kind]
+	for {
+		result, err := s.db.Exec(`INSERT INTO quota_reservations(id,user_key_id,kind,units,created_at,updated_at)
+SELECT ?,id,?,?,?,? FROM user_keys
+WHERE id=? AND enabled=1 AND (`+limitColumn+`=0 OR `+usedColumn+`+
+COALESCE((SELECT SUM(units-settled_units) FROM quota_reservations WHERE user_key_id=? AND kind=? AND state='reserved'),0)+?<=`+limitColumn+`)`,
+			reservation.ID, kind, units, now, now, id, id, kind, units)
+		if err != nil {
+			return nil, err
+		}
+		inserted, err := result.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if inserted == 1 {
+			return reservation, nil
+		}
+
+		var enabled bool
+		var limit, used int64
+		if err := s.db.QueryRow(`SELECT enabled,`+limitColumn+`,`+usedColumn+` FROM user_keys WHERE id=?`, id).Scan(&enabled, &limit, &used); err != nil {
+			return nil, err
+		}
+		if !enabled {
+			return nil, errors.New("用户密钥已禁用")
+		}
+		reserved, err := s.reservedUserKeyUnits(id, kind)
+		if err != nil {
+			return nil, err
+		}
+		if limit > 0 && used+reserved+units > limit {
+			return nil, fmt.Errorf("%w: %s额度不足", ErrUserKeyQuotaExhausted, label)
+		}
+		// 若余额在失败检查后释放，重新执行单语句原子预留，避免把已恢复的余额误判为不足。
+	}
+}
+
+func (s *Store) SettleUserKeyQuota(reservationID string, actualUnits int64) error {
+	reservationID = strings.TrimSpace(reservationID)
+	if reservationID == "" {
+		return nil
+	}
+	if actualUnits < 0 {
+		actualUnits = 0
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// 先通过写语句取得 SQLite 写锁，再读取预留，避免与新预留并发时读快照升级失败。
+	if _, err := tx.Exec(`UPDATE user_keys SET chat_used=chat_used WHERE id=(SELECT user_key_id FROM quota_reservations WHERE id=?)`, reservationID); err != nil {
+		return err
+	}
+	var id, kind, state string
+	var units, settled int64
+	if err := tx.QueryRow(`SELECT user_key_id,kind,state,units,settled_units FROM quota_reservations WHERE id=?`, reservationID).Scan(&id, &kind, &state, &units, &settled); err != nil {
+		return err
+	}
+	if state != "reserved" {
+		return nil
+	}
+	if actualUnits > units {
+		actualUnits = units
+	}
+	column := kind + "_used"
+	if _, err := tx.Exec(`UPDATE user_keys SET `+column+`=`+column+`+? WHERE id=?`, actualUnits, id); err != nil {
+		return err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err = tx.Exec(`UPDATE quota_reservations SET settled_units=?,state='committed',recovery_state='',updated_at=? WHERE id=? AND state='reserved'`, actualUnits, now, reservationID)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ReleaseUserKeyQuota(reservationID string) error {
+	reservationID = strings.TrimSpace(reservationID)
+	if reservationID == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE quota_reservations SET state='released',recovery_state='',updated_at=? WHERE id=? AND state='reserved'`, time.Now().UTC().Format(time.RFC3339Nano), reservationID)
+	return err
+}
+
+// RecoverQuotaReservations 标记超时且结果未知的额度预留供核查。
+// 上游请求可能已成功，不能仅凭进程退出时间推断应退款。
+func (s *Store) RecoverQuotaReservations() error {
+	cutoff := time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339Nano)
+	_, err := s.db.Exec(`UPDATE quota_reservations SET recovery_state='needs_review',updated_at=? WHERE state='reserved' AND recovery_state='' AND created_at<?`, time.Now().UTC().Format(time.RFC3339Nano), cutoff)
+	return err
+}
+func (s *Store) ConsumeUserKey(id, kind string, units int64) error {
+	if units <= 0 {
+		return nil
+	}
+	column := "chat_used"
+	if kind == "image" {
+		column = "image_used"
+	}
+	result, err := s.db.Exec(`UPDATE user_keys SET `+column+`=`+column+`+? WHERE id=?`, units, id)
+	if err != nil {
+		return err
+	}
+	n, _ := result.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("用户密钥不存在")
+	}
+	return nil
+}
+
+func (s *Store) APIModels() []string {
+	chat, image, _, _, _, _, _ := s.modelCatalogState()
+	return normalizeModelList(append(append([]string{}, chat...), image...))
+}
+func (s *Store) DataDirectory() string { return s.dataDirectory }

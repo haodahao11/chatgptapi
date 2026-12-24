@@ -105,6 +105,7 @@
         :show-cfbed-endpoint-errors="showCfbedEndpointErrors"
         :image-storage-busy="imageStorageBusy"
         :image-storage-test-result="imageStorageTestResult"
+        :cfbed-endpoint-test-results="cfbedEndpointTestResults"
         :image-storage-targets="imageStorageTargets"
         :image-storage-targets-loading="imageStorageTargetsLoading"
         :image-storage-targets-error="imageStorageTargetsError"
@@ -112,6 +113,7 @@
         :image-storage-target-form="imageStorageTargetForm"
         :image-storage-target-test-result="imageStorageTargetTestResult"
         @test-storage="testImageStorageConnection"
+        @test-cfbed-endpoint="testCFBedEndpoint"
         @sync-storage="syncImageStorageFiles"
         @load-targets="loadImageStorageTargets"
         @create-target="openCreateImageStorageTarget"
@@ -438,6 +440,7 @@ const imageStorageRuntime = useSettingsImageStorageRuntime({
 })
 const imageStorageBusy = imageStorageRuntime.imageStorageBusy
 const imageStorageTestResult = imageStorageRuntime.imageStorageTestResult
+const cfbedEndpointTestResults = imageStorageRuntime.cfbedEndpointTestResults
 const imageStorageTargets = imageStorageRuntime.imageStorageTargets
 const imageStorageTargetsLoaded = imageStorageRuntime.imageStorageTargetsLoaded
 const imageStorageTargetsLoading = imageStorageRuntime.imageStorageTargetsLoading
@@ -448,6 +451,7 @@ const imageStorageTargetTestResult = imageStorageRuntime.imageStorageTargetTestR
 const imageStorageOperationProgress = imageStorageRuntime.operationProgress
 const closeImageStorageOperationProgress = imageStorageRuntime.closeOperationProgress
 const testImageStorageConnection = imageStorageRuntime.testImageStorageConnection
+const testCFBedEndpoint = imageStorageRuntime.testCFBedEndpoint
 const syncImageStorageFiles = imageStorageRuntime.syncImageStorageFiles
 const loadImageStorageTargets = imageStorageRuntime.loadImageStorageTargets
 const openCreateImageStorageTarget = imageStorageRuntime.openCreateImageStorageTarget

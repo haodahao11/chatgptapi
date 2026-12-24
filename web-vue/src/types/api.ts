@@ -233,12 +233,6 @@ export interface VersionInfoResponse {
   commit: string
 }
 
-export interface ManualUpdateMethodResponse {
-  label: string
-  pull_command: string
-  recreate_command: string
-}
-
 export interface VersionCheckResponse {
   current_tag: string
   latest_tag: string
@@ -249,7 +243,10 @@ export interface VersionCheckResponse {
   tone: 'success' | 'muted' | 'warning'
   changelog: string
   can_update: boolean
-  manual_update_methods: ManualUpdateMethodResponse[]
+  repository?: string
+  image?: string
+  update_mode?: 'docker-compose' | string
+  update_command?: string
 }
 
 export interface UpdateTaskEventResponse {

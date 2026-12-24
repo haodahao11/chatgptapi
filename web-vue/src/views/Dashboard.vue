@@ -226,6 +226,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatBeijingDateTime } from '@/lib/timezone'
 import { computed } from 'vue'
 import { Button, ChartCard, HelpTip, HoverCard, StatCard } from 'nanocat-ui'
 import { Icon } from '@iconify/vue'
@@ -371,7 +372,9 @@ const runtimeDetails = computed(() => {
       value: runtime
         ? runtime.runtime_mode === 'docker'
           ? 'Docker'
-          : `Python ${runtime.python_version}`
+          : runtime.python_version.startsWith('go')
+            ? `Go ${runtime.python_version}`
+            : `Python ${runtime.python_version}`
         : '--',
       icon: 'lucide:server-cog',
     },
@@ -469,7 +472,7 @@ function formatUptime(value: number | null | undefined) {
 
 function formatDateTime(value: string | null | undefined) {
   if (!value) return '--'
-  return value.replace('T', ' ').replace(/([+-]\d\d:\d\d|Z)$/, '')
+  return formatBeijingDateTime(value, '--')
 }
 
 function activityCellClass(value: number) {

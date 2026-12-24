@@ -157,7 +157,13 @@ export function useSettingsConfigRuntime(options: SettingsConfigRuntimeOptions) 
     const result = await settingsStore.updateSettingsPatch(payload)
     applySettings(result.settings, false)
     await options.afterSave?.()
-    if (showToast) toast.success('设置保存成功')
+    if (showToast) {
+      if (result.restart_required) {
+        toast.warning('系统设置已保存，部分配置需重启服务后生效')
+      } else {
+        toast.success('设置保存成功')
+      }
+    }
     return result
   }
 
