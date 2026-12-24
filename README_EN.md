@@ -42,6 +42,31 @@ The `v3.3.45` Compose configuration does not include the Docker socket and deplo
 
 Mounting the Docker socket grants the container elevated host privileges. Protect the administrator key and set `CHATGPT2API_UPDATE_ENABLED=false` to disable the one-click update endpoint.
 
+## Upstream requests and account switching
+
+Text conversations switch accounts according to `image_max_account_attempts` and are not disabled by the image retry switch `image_account_retry_enabled`. Image requests use both settings. A client-canceled request stops retries and is recorded as a client cancellation instead of an upstream account failure.
+
+If the log shows `ChatGPT 首页预热失败：HTTP 403` with `egress_mode=direct`, the direct egress path is being rejected by Cloudflare. Configure a working proxy for the account or account group and retry. This is normally not an account quota issue.
+
+## Call log failure semantics
+
+Call logs follow the Python project's `call_outcome` rules so official limits and policy text are not counted as account or upstream failures:
+
+| `outcome` | Trigger | Display | Failure |
+| --- | --- | --- | --- |
+| `success` | Completed normally | Success | No |
+| `partial_success` | Some requested images were generated | Partial success | No |
+| `text_review` | HTTP 400 or content policy, moderation, invalid input, text reply, or unsupported model | Text | No |
+| `rate_limited` | HTTP 429 or image quota, account rate limit, or file-upload throttle | Rate limited | No |
+| `failed` | Auth failure, network error, timeout, upstream 5xx, download or storage failure | Failed | Yes |
+| `client_canceled` | Client or proxy canceled the request (HTTP 499 in logs) | Client canceled | No |
+
+Normal assistant text and policy explanations are logged as text responses; image policy replies use `text_review`, and image quota exhaustion uses `rate_limited`.
+
+## Log detail step timings
+
+Image call details store step timings, stage events, and step states for each account attempt. Failed and account-switched attempts expand the step breakdown by default, while other attempts remain manually expandable. Each step reports success, failed, recovered, skipped, or unobserved state so the stage where the request ended can be verified.
+
 ## User key model catalog access
 
 A valid administrator key or user key can call `GET /api/model-catalog` so the user workspace can load available chat and image models. Model management, system settings, account management, and other administrator endpoints still require the administrator key. An authenticated regular user receives HTTP 403 on administrator endpoints, while an unauthenticated request receives HTTP 401.

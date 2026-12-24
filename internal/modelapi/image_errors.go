@@ -17,6 +17,9 @@ func imageProtocolError(err error) (status int, errorType, code, message string)
 	if err == nil {
 		return http.StatusBadGateway, "server_error", "upstream_error", "上游请求失败"
 	}
+	if errors.Is(err, context.Canceled) || strings.Contains(strings.ToLower(err.Error()), "context canceled") {
+		return 499, "client_error", "client_canceled", "客户端取消"
+	}
 	var generationErr *chatgpt.ImageGenerationError
 	if errors.As(err, &generationErr) {
 		code = strings.TrimSpace(generationErr.Code)
@@ -77,6 +80,9 @@ func imageProtocolError(err error) (status int, errorType, code, message string)
 func textProtocolError(err error) (status int, errorType, code, message string) {
 	if err == nil {
 		return http.StatusBadGateway, "server_error", "upstream_error", "上游请求失败"
+	}
+	if errors.Is(err, context.Canceled) || strings.Contains(strings.ToLower(err.Error()), "context canceled") {
+		return 499, "client_error", "client_canceled", "客户端取消"
 	}
 	var generationErr *chatgpt.ImageGenerationError
 	if errors.As(err, &generationErr) {

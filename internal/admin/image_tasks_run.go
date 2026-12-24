@@ -947,6 +947,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				continue
 			}
 			target := targets[targetIndex]
+			attemptStart := time.Now()
 			acquiredUserKeyForAttempt := false
 			if owner != "" && owner != "admin" && releaseUserKeyTask == nil {
 				var acquireErr error
@@ -978,8 +979,28 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 					previous["switched_account"] = true
 				}
 			}
+			attemptEvents := []map[string]any{}
+			attemptUpstreamTimings := map[string]int{}
+			recordAttemptStage := func(stage string) {
+				progressStage := imageTaskStageCode(stage)
+				activeStage := progressStage
+				if !strings.HasPrefix(activeStage, "image_") && activeStage != "handler_started" {
+					activeStage = "image_" + activeStage
+				}
+				label := imageTaskStageLabels[progressStage]
+				if label == "" {
+					label = imageTaskMonitorStageLabels[activeStage]
+				}
+				if label == "" {
+					label = activeStage
+				}
+				if len(attemptEvents) == 0 || textValue(attemptEvents[len(attemptEvents)-1]["event"]) != activeStage {
+					attemptEvents = append(attemptEvents, map[string]any{"time": beijingTimestamp(time.Now()), "event": activeStage, "label": label, "status": "running"})
+				}
+				h.updateImageTaskStage(task, stage)
+			}
+			attemptEvents = append(attemptEvents, map[string]any{"time": beijingTimestamp(attemptStart), "event": "image_getting_account", "label": "等待账号", "status": "running"})
 			h.updateImageTaskStage(task, "getting_account")
-			attemptStart := time.Now()
 			lastAttemptAccount = target.Account
 			accountEmail := ""
 			if target.Account != nil {
@@ -991,24 +1012,49 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 			attemptFinished := false
 			finishAttempt := func(outcome, code, message string, statusCode int) {
 				attemptFinished = true
+				finishedAt := time.Now()
+				cleanMessage := SanitizeDiagnosticText(truncateText(message, 8192))
+				normalizedOutcome := NormalizeCallOutcome(statusCode, outcome, code)
+				if normalizedOutcome != "success" && normalizedOutcome != "partial_success" {
+					attemptEvents = append(attemptEvents, map[string]any{
+						"time": beijingTimestamp(finishedAt), "event": "image_attempt_failed", "status": normalizedOutcome,
+						"failure_code": code, "status_code": statusCode, "error": cleanMessage,
+					})
+				}
+				timings := imageStageTimings(attemptEvents, attemptStart, finishedAt)
+				for key, value := range attemptUpstreamTimings {
+					if value > timings[key] {
+						timings[key] = value
+					}
+				}
+				duration := finishedAt.Sub(attemptStart).Milliseconds()
+				timings["total_ms"] = max(timings["total_ms"], int(duration))
+				states := imageStageStepStates(attemptEvents, timings, attemptStart, normalizedOutcome)
+				resultStatus := "failed"
+				if normalizedOutcome == "success" {
+					resultStatus = "success"
+				}
 				attemptDetails = append(attemptDetails, map[string]any{
 					"slot": 1, "attempt": attempts, "account_email": accountEmail,
-					"switched_account": false,
-					"status":           outcome, "outcome": outcome, "error_code": code,
-					"public_error": SanitizeDiagnosticText(truncateText(message, 8192)),
-					"status_code":  statusCode, "duration_ms": time.Since(attemptStart).Milliseconds(),
+					"conversation_id":  textValue(task["conversation_id"]),
+					"switched_account": false, "status": outcome, "outcome": normalizedOutcome,
+					"result_status": resultStatus, "error_code": code, "public_error": cleanMessage,
+					"status_code": statusCode, "duration_ms": duration, "timings_ms": timings,
+					"monitor": map[string]any{
+						"metrics": timings, "events": compactRequestEvents(attemptEvents, 40), "step_states": states,
+					},
 				})
 			}
 			if target.ChatGPT != nil {
 				target.ChatGPT.ImageStageCallback = func(stage string) {
-					h.updateImageTaskStage(task, imageTaskStageCode(stage))
+					recordAttemptStage(stage)
 				}
 				task["egress_label"] = "直连"
 				task["egress_mode"] = "direct"
 				generationPrompt := chatgpt.BuildImagePrompt(prompt, textValue(task["size"]), textValue(task["quality"]), textValue(task["output_format"]))
 				references := []chatgpt.UploadedFile(nil)
 				if edit {
-					h.updateImageTaskStage(task, "uploading")
+					recordAttemptStage("uploading")
 					uploadedReferences, uploadErr := uploadTaskEditImages(h.taskContext(), target.ChatGPT, bodyFile, contentType)
 					if uploadErr != nil {
 						lastErrorCode, lastError = "invalid_image_input", uploadErr.Error()
@@ -1022,6 +1068,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				terminalFailure := false
 				for generation := 0; generation < requested && len(results) < requested; generation++ {
 					images, conversationID, err := target.ChatGPT.GenerateImageWithConversation(h.taskContext(), generationPrompt, textValue(task["model"]), references)
+					accumulateImageAttemptTimings(attemptUpstreamTimings, target.ChatGPT.LastImageTimings)
 					for key, value := range target.ChatGPT.LastImageTimings {
 						if strings.HasPrefix(key, "http_") || strings.HasPrefix(key, "sse_") || strings.HasPrefix(key, "poll_") || key == "resolve_ms" || key == "download_ms" || key == "response_ms" {
 							upstreamTimings[key] += value
@@ -1088,9 +1135,9 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 						break
 					}
 					for _, image := range images {
-						h.updateImageTaskStage(task, "resolving")
+						recordAttemptStage("resolving")
 						if item, ok, saveErr := h.saveTaskImage(task, prompt, image.Data, extension, prompt); ok {
-							h.updateImageTaskStage(task, "delivering")
+							recordAttemptStage("delivering")
 							results = append(results, item)
 						} else if saveErr != nil {
 							lastErrorCode, lastError = "image_save_failed", saveErr.Error()
@@ -1098,7 +1145,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 					}
 				}
 				if len(results) > 0 {
-					h.updateImageTaskStage(task, "delivering")
+					recordAttemptStage("delivering")
 					lastErrorCode, lastError = "", ""
 					finishAttempt("success", "", "", 200)
 				} else if lastError != "" && !attemptFinished {
@@ -1115,7 +1162,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				continue
 			}
 			var requestBody io.Reader = bytes.NewReader(originalBody)
-			h.updateImageTaskStage(task, "generating")
+			recordAttemptStage("generating")
 			var editBody *os.File
 			if bodyFile != "" {
 				openedBody, openErr := os.Open(bodyFile)
@@ -1208,7 +1255,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				break
 			}
 			items, _ := payload["data"].([]any)
-			h.updateImageTaskStage(task, "resolving")
+			recordAttemptStage("resolving")
 			extension := normalizeImageExtension(textValue(task["output_format"]))
 			if len(items) == 0 {
 				lastErrorCode, lastError = "no_image_generated", "上游未返回图片"
@@ -1227,7 +1274,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				}
 				if len(imageBytes) == 0 {
 					if link := textValue(item["url"]); link != "" {
-						h.updateImageTaskStage(task, "downloading")
+						recordAttemptStage("downloading")
 						var downloadErr error
 						imageBytes, downloadErr = h.downloadImageBytes(link)
 						if downloadErr != nil {
@@ -1249,7 +1296,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 			items = nil
 			payload = nil
 			if len(results) > 0 {
-				h.updateImageTaskStage(task, "delivering")
+				recordAttemptStage("delivering")
 				lastErrorCode, lastError = "", ""
 				finishAttempt("success", "", "", response.StatusCode)
 			} else if !attemptFinished {
@@ -1491,6 +1538,8 @@ func imageTaskCallStatusCode(status, errorCode string) int {
 }
 func imageFailureStatusCode(errorCode string) int {
 	switch strings.ToLower(strings.TrimSpace(errorCode)) {
+	case "client_canceled":
+		return 499
 	case "content_policy_violation", "invalid_image_input", "upstream_text_reply", "unsupported_model":
 		return http.StatusBadRequest
 	case "auth_invalid":
@@ -1581,6 +1630,7 @@ func (h *Handler) updateImageTaskStage(task map[string]any, stage string) {
 // recordImageTaskCall 将工作台生图的终态投影到统一调用日志。
 // 工作台任务与公开 API 共用同一份日志契约，避免只在任务列表可见而日志页缺失。
 func (h *Handler) recordImageTaskCall(task map[string]any, status, errorCode, publicError string, results []any, start time.Time, attemptDetails []any) {
+	finishedAt := time.Now()
 	imageURLs := make([]string, 0, len(results))
 	maxWidth, maxHeight := 0, 0
 	for _, raw := range results {
@@ -1606,6 +1656,8 @@ func (h *Handler) recordImageTaskCall(task map[string]any, status, errorCode, pu
 	if outcome == "failed" && succeeded > 0 {
 		outcome = "partial_success"
 	}
+	statusCode := imageTaskCallStatusCode(status, errorCode)
+	outcome = NormalizeCallOutcome(statusCode, outcome, errorCode)
 	startedAt := textValue(task["created_at"])
 	if startedAt == "" {
 		startedAt = start.UTC().Format(time.RFC3339Nano)
@@ -1624,7 +1676,7 @@ func (h *Handler) recordImageTaskCall(task map[string]any, status, errorCode, pu
 	if editTask := textValue(task["mode"]) == "edit"; editTask {
 		summaryPrefix = "图生图"
 	}
-	summaryText := summaryPrefix + map[string]string{"success": "调用完成", "partial_success": "部分完成", "failed": "调用失败"}[outcome]
+	summaryText := summaryPrefix + map[string]string{"success": "调用完成", "partial_success": "部分完成", "failed": "调用失败", "rate_limited": "触发限流", "text_review": "返回文本", "client_canceled": "调用已取消"}[outcome]
 	if summaryText == summaryPrefix {
 		summaryText = summaryPrefix + "调用完成"
 	}
@@ -1632,15 +1684,15 @@ func (h *Handler) recordImageTaskCall(task map[string]any, status, errorCode, pu
 		"id":                    fmt.Sprintf("call_image_task_%d", time.Now().UnixNano()),
 		"type":                  "call",
 		"started_at":            startedAt,
-		"ended_at":              beijingTimestamp(time.Now()),
-		"duration_ms":           time.Since(start).Milliseconds(),
+		"ended_at":              beijingTimestamp(finishedAt),
+		"duration_ms":           finishedAt.Sub(start).Milliseconds(),
 		"endpoint":              endpoint,
 		"model":                 textValue(task["model"]),
 		"key_id":                fallbackText(textValue(task["owner_id"]), "admin"),
 		"key_name":              keyName,
 		"role":                  map[bool]string{true: "admin", false: "user"}[textValue(task["owner_id"]) == "" || textValue(task["owner_id"]) == "admin"],
 		"account_email":         textValue(task["account_email"]),
-		"status_code":           imageTaskCallStatusCode(status, errorCode),
+		"status_code":           statusCode,
 		"outcome":               outcome,
 		"business":              map[bool]string{true: "image_edit", false: "image_generation"}[textValue(task["mode"]) == "edit"],
 		"summary":               summaryText,
@@ -1665,12 +1717,15 @@ func (h *Handler) recordImageTaskCall(task map[string]any, status, errorCode, pu
 		"conversation_id":       textValue(task["conversation_id"]),
 		"session_id":            textValue(task["session_id"]),
 	}
+	timings := map[string]int{"total_ms": int(finishedAt.Sub(start).Milliseconds())}
+	events := []map[string]any{}
 	if activeID := textValue(task["active_call_id"]); activeID != "" {
 		for _, active := range h.store.ListActiveCalls() {
 			if textValue(active["id"]) == activeID || textValue(active["call_id"]) == activeID {
-				if events, ok := active["events"]; ok {
-					data["events"] = events
-					timings := imageStageTimings(events, start, time.Now())
+				if rawEvents, ok := active["events"]; ok {
+					data["events"] = rawEvents
+					events = requestStepEvents(rawEvents)
+					timings = imageStageTimings(events, start, finishedAt)
 					if extra, ok := task["upstream_timings_ms"].(map[string]int); ok {
 						for key, value := range extra {
 							if strings.HasPrefix(key, "poll_") || key == "resolve_ms" || key == "download_ms" || key == "response_ms" {
@@ -1680,13 +1735,24 @@ func (h *Handler) recordImageTaskCall(task map[string]any, status, errorCode, pu
 							}
 						}
 					}
-					data["timings_ms"] = timings
-					data["step_states"] = imageStageStepStates(events, data["timings_ms"], start)
 				}
 				break
 			}
 		}
 	}
+	stateEvents := append([]map[string]any(nil), events...)
+	if isTerminalLogOutcome(outcome) && !hasTerminalFailureEvent(stateEvents) {
+		stateEvents = append(stateEvents, map[string]any{
+			"event": "image_attempt_failed", "time": beijingTimestamp(finishedAt), "status": outcome,
+			"failure_code": errorCode, "status_code": statusCode, "error": publicError,
+		})
+	}
+	timings["total_ms"] = max(timings["total_ms"], int(finishedAt.Sub(start).Milliseconds()))
+	stateList := compactRequestEvents(stateEvents, 40)
+	data["events"] = stateList
+	data["timings_ms"] = timings
+	data["step_states"] = imageStageStepStates(stateEvents, timings, start, outcome)
+	data["monitor"] = map[string]any{"metrics": timings, "events": stateList, "step_states": data["step_states"]}
 	if err := h.store.RecordCall(data); err != nil {
 		logging.Errorf("写入图片调用日志失败：%v", err)
 	}
@@ -1709,6 +1775,8 @@ func imageStageTimings(raw any, started, ended time.Time) map[string]int {
 	metrics := map[string]int{}
 	metricForStage := map[string]string{
 		"image_getting_account":        "account_wait_ms",
+		"image_egress_waiting":         "egress_wait_ms",
+		"image_uploading":              "upload_ms",
 		"image_bootstrapping":          "bootstrap_ms",
 		"image_getting_token":          "requirements_ms",
 		"image_preparing_conversation": "prepare_conversation_ms",
@@ -1743,73 +1811,76 @@ func imageStageTimings(raw any, started, ended time.Time) map[string]int {
 	return metrics
 }
 
-func imageStageStepStates(raw any, timings any, started time.Time) map[string]any {
-	metrics := map[string]any{}
-	if typed, ok := timings.(map[string]int); ok {
-		for key, value := range typed {
-			metrics[key] = value
+func accumulateImageAttemptTimings(destination, source map[string]int) {
+	for key, value := range source {
+		if value <= 0 || !strings.HasSuffix(key, "_ms") {
+			continue
 		}
-	} else if typed, ok := timings.(map[string]any); ok {
-		metrics = typed
-	}
-	events := []map[string]any{}
-	if typed, ok := raw.([]map[string]any); ok {
-		events = typed
-	} else if typed, ok := raw.([]any); ok {
-		for _, item := range typed {
-			if event, ok := item.(map[string]any); ok {
-				events = append(events, event)
+		switch key {
+		case "sse_first_event_ms", "sse_max_gap_ms", "sse_last_gap_ms":
+			if value > destination[key] {
+				destination[key] = value
 			}
+		default:
+			destination[key] += value
 		}
 	}
+}
+
+func imageStageStepStates(raw any, timings any, started time.Time, outcomes ...string) map[string]any {
+	outcome := ""
+	if len(outcomes) > 0 {
+		outcome = strings.ToLower(strings.TrimSpace(outcomes[0]))
+	}
+	events := requestStepEvents(raw)
+	states := buildRequestStepStates(events, outcome)
+	metrics := timelineMap(timings)
 	stageMetric := map[string]string{
-		"handler_queue_ms":        "handler_started",
-		"account_wait_ms":         "image_getting_account",
-		"egress_wait_ms":          "image_egress_waiting",
-		"upload_ms":               "image_uploading",
-		"bootstrap_ms":            "image_bootstrapping",
-		"requirements_ms":         "image_getting_token",
-		"prepare_conversation_ms": "image_preparing_conversation",
-		"generation_start_ms":     "image_starting_generation",
-		"conversation_stream_ms":  "image_generating",
-		"poll_wait_ms":            "image_poll_waiting",
-		"poll_request_ms":         "image_poll_querying",
-		"resolve_ms":              "image_resolving",
-		"download_ms":             "image_downloading",
-		"delivery_ms":             "image_delivering",
+		"handler_queue_ms": "handler_started", "account_wait_ms": "image_getting_account",
+		"egress_wait_ms": "image_egress_waiting", "upload_ms": "image_uploading",
+		"bootstrap_ms": "image_bootstrapping", "requirements_ms": "image_getting_token",
+		"prepare_conversation_ms": "image_preparing_conversation", "generation_start_ms": "image_starting_generation",
+		"conversation_stream_ms": "image_generating", "stream_error_ms": "image_generating",
+		"poll_wait_ms": "image_poll_waiting", "poll_request_ms": "image_poll_querying",
+		"resolve_ms": "image_resolving", "download_ms": "image_downloading", "delivery_ms": "image_delivering",
 	}
 	stageTime := map[string]string{}
 	for _, event := range events {
-		name := textValue(event["event"])
-		if name != "" {
+		if name := textValue(event["event"]); name != "" {
 			stageTime[name] = textValue(event["time"])
 		}
 	}
-	result := map[string]any{}
 	for _, definition := range []struct{ key, label string }{
 		{"handler_queue_ms", "等待入口"}, {"stream_first_queue_ms", "读取首包"},
 		{"account_wait_ms", "等待账号"}, {"egress_wait_ms", "等待出口"}, {"egress_acquire_ms", "出口租约"},
 		{"upload_ms", "上传输入图"}, {"bootstrap_ms", "预热页面"}, {"requirements_ms", "获取请求令牌"}, {"prepare_conversation_ms", "准备会话"},
 		{"http_dns_ms", "HTTP DNS"}, {"http_tcp_ms", "HTTP TCP"}, {"http_tls_ms", "HTTP TLS"}, {"http_wait_ms", "HTTP 等待"}, {"http_ttfb_ms", "HTTP 首包"},
 		{"generation_start_ms", "启动生成"}, {"sse_stream_ms", "SSE 流耗时"}, {"sse_first_event_ms", "SSE 首事件"}, {"sse_max_gap_ms", "SSE 最大空窗"}, {"sse_last_gap_ms", "SSE 收尾空窗"},
-		{"conversation_stream_ms", "上游生成"}, {"poll_wait_ms", "等待结果"}, {"poll_request_ms", "查询结果"}, {"resolve_ms", "解析结果"}, {"response_ms", "响应整理"}, {"download_ms", "下载图片"}, {"delivery_ms", "结果交付"}, {"result_validation_ms", "结果校验"},
+		{"conversation_stream_ms", "上游生成"}, {"stream_error_ms", "上游断流"}, {"poll_wait_ms", "等待结果"}, {"poll_request_ms", "查询结果"},
+		{"resolve_ms", "解析结果"}, {"response_ms", "响应整理"}, {"download_ms", "下载图片"}, {"delivery_ms", "结果交付"}, {"result_validation_ms", "结果校验"},
 	} {
 		value := toInt(metrics[definition.key], 0)
-		state := "unknown"
-		if value > 0 {
-			state = "success"
-		}
 		stage := stageMetric[definition.key]
 		timeText := stageTime[stage]
+		if existing := timelineMap(states[definition.key]); len(existing) > 0 {
+			if textValue(existing["time"]) == "" && timeText != "" {
+				existing["time"] = timeText
+			}
+			continue
+		}
 		if value == 0 && timeText == "" {
 			continue
 		}
-		if timeText == "" && value > 0 {
+		state := "unknown"
+		if value > 0 && (outcome == "" || outcome == "success" || outcome == "partial_success") {
+			state = "success"
+		}
+		if timeText == "" && value > 0 && !started.IsZero() {
 			timeText = beijingTimestamp(started)
 		}
-		result[definition.key] = map[string]any{"state": state, "time": timeText}
+		states[definition.key] = map[string]any{"state": state, "time": timeText}
 	}
-	return result
+	return states
 }
 
 func parseImageStageTime(value string) time.Time {

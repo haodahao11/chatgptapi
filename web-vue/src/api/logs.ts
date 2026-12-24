@@ -33,6 +33,7 @@ export type CallOutcome =
   | 'failed'
   | 'rate_limited'
   | 'text_review'
+  | 'client_canceled'
   | 'partial_success'
   | 'unknown'
 

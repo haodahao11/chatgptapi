@@ -1,5 +1,26 @@
 # 更新日志
 
+## 3.3.51 - 上游请求错误处理优化
+
+### [优化]
+
+- 日志详情为每次图片账号尝试独立保存 `timings_ms` 和 `monitor.metrics/events/step_states`，账号切换后每个尝试都能展开查看步骤耗时、失败状态与错误码。
+- 对齐 Python `request_detail_view` 的事件状态推导，补齐成功、失败、异常恢复和已跳过状态，以及步骤说明和分级告警阈值；失败或切换账号的尝试默认展开步骤明细，仍可手动收起。
+- 日志详情兼容 `monitor` 嵌套耗时与事件字段，模型接口图片尝试也会记录阶段事件和上游耗时。
+
+### [修复]
+
+- 修复关闭图片账号重试后，文本对话也只尝试一个账号的问题。文本对话按 `image_max_account_attempts` 切号，图片链路才受 `image_account_retry_enabled` 开关影响，与 Python 实现保持一致。
+- 首页预热请求移除 `Authorization` 和 `X-OpenAI-Target-*`，并对齐公开请求的 `Accept-Language`，减少错误携带登录态导致的 HTTP 403。
+- 客户端取消请求时记录 `499 / client_canceled`，不再继续切换账号或把账号记为上游失败。
+- 流式和非流式请求都会在上下文取消后停止重试。
+- 顶层调用日志对齐 Python `call_outcome`：HTTP 400 和策略/文本回复归类为 `text_review`，HTTP 429 和图片额度/限流归类为 `rate_limited`，不再把这些官方限制计为 `failed`。
+- 图片任务产生的调用日志也使用相同归一化规则，`summary` 会明确显示“返回文本”或“触发限流”。
+
+### [说明]
+
+- 日志中若仍是 `ChatGPT 首页预热失败：HTTP 403` 且 `egress_mode=direct`，通常表示直连出口被 Cloudflare 拒绝，需要为账号或分组配置可用代理，而不是账号额度问题。
+
 ## 3.3.50 - 交互式 Docker 安装
 
 ### [新增]

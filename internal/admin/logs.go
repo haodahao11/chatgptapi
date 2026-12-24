@@ -240,11 +240,11 @@ func (s *Store) RecordCall(data map[string]any) error {
 }
 
 func ensureCallProjection(data map[string]any) {
-	outcome := textValue(data["outcome"])
+	outcome := NormalizeCallOutcome(toInt(data["status_code"], 0), textValue(data["outcome"]), fallbackText(textValue(data["error_code"]), textValue(data["failure_code"])))
 	if outcome == "" {
 		outcome = "unknown"
-		data["outcome"] = outcome
 	}
+	data["outcome"] = outcome
 	statusLabel, statusTone := "记录", "muted"
 	switch outcome {
 	case "success":
@@ -255,6 +255,8 @@ func ensureCallProjection(data map[string]any) {
 		statusLabel, statusTone = "限流", "warning"
 	case "text_review":
 		statusLabel, statusTone = "文本", "warning"
+	case "client_canceled":
+		statusLabel, statusTone = "客户端取消", "muted"
 	case "partial_success":
 		statusLabel, statusTone = "部分成功", "warning"
 	case "running":
@@ -482,6 +484,9 @@ func logResultText(data map[string]any, outcome, business string, requested, suc
 	}
 	if outcome == "text_review" {
 		return "上游返回文本"
+	}
+	if outcome == "client_canceled" {
+		return "客户端已取消"
 	}
 	if outcome == "failed" || outcome == "rate_limited" || outcome == "error" || outcome == "fail" {
 		if publicError != "" {
@@ -1174,22 +1179,56 @@ func detailFromSummary(summary map[string]any) map[string]any {
 		}
 	}
 	// 历史图片记录可能只有阶段事件和耗时，没有持久化 step_states。
-	// 详情读取时复用相同阶段映射补齐可确认状态，避免旧记录把已完成步骤显示成“未采集”。
+	// 详情读取时复用 Python 的步骤状态规则补齐失败、恢复和跳过状态。
 	if textValue(detail["type"]) == "image" || strings.HasPrefix(textValue(detail["business"]), "image_") {
-		if _, ok := detail["step_states"].(map[string]any); !ok {
+		monitor := timelineMap(detail["monitor"])
+		if len(timelineMap(detail["step_states"])) == 0 && len(timelineMap(monitor["step_states"])) == 0 {
+			eventsRaw := detail["events"]
+			if len(anySlice(eventsRaw)) == 0 {
+				eventsRaw = monitor["events"]
+			}
+			timingsRaw := detail["timings_ms"]
+			if len(timelineMap(timingsRaw)) == 0 {
+				timingsRaw = monitor["metrics"]
+			}
 			started, _ := time.Parse(time.RFC3339Nano, textValue(detail["started_at"]))
-			states := imageStageStepStates(detail["events"], detail["timings_ms"], started)
-			if textValue(detail["outcome"]) == "failed" {
-				failureKey := imageFailedStepKey(detail["events"])
-				if imageDeliveryFailed(detail) {
-					failureKey = "delivery_ms"
-				}
-				if failureKey != "" {
-					states[failureKey] = map[string]any{
-						"state": "failed",
-						"time":  textValue(detail["ended_at"]),
-						"error": textValue(detail["public_error"]),
+			outcome := textValue(detail["outcome"])
+			events := requestStepEvents(eventsRaw)
+			if isTerminalLogOutcome(outcome) && !hasTerminalFailureEvent(events) && len(events) > 0 {
+				events = append(events, map[string]any{
+					"event": "image_attempt_failed", "time": textValue(detail["ended_at"]),
+					"failure_code": textValue(detail["error_code"]), "status_code": toInt(detail["status_code"], 0),
+					"error": textValue(detail["public_error"]),
+				})
+			}
+			states := imageStageStepStates(events, timingsRaw, started, outcome)
+			if isTerminalLogOutcome(outcome) && len(states) > 0 {
+				failed := false
+				for _, rawState := range states {
+					if state, ok := rawState.(map[string]any); ok && textValue(state["state"]) == "failed" {
+						failed = true
+						break
 					}
+				}
+				if !failed {
+					failureKey := imageFailedStepKey(eventsRaw)
+					if imageDeliveryFailed(detail) {
+						failureKey = "delivery_ms"
+					}
+					if failureKey != "" {
+						states[failureKey] = map[string]any{
+							"state": "failed", "time": textValue(detail["ended_at"]),
+							"error_code": textValue(detail["error_code"]), "status_code": toInt(detail["status_code"], 0),
+							"error": textValue(detail["public_error"]),
+						}
+					}
+				}
+			}
+			if isTerminalLogOutcome(outcome) && imageDeliveryFailed(detail) {
+				states["delivery_ms"] = map[string]any{
+					"state": "failed", "time": textValue(detail["ended_at"]),
+					"error_code": textValue(detail["error_code"]), "status_code": toInt(detail["status_code"], 0),
+					"error": textValue(detail["public_error"]),
 				}
 			}
 			if len(states) > 0 {
@@ -1415,29 +1454,12 @@ func enrichAttemptPresentations(detail map[string]any) {
 		}
 		outcome = normalizeAttemptOutcome(attempt, outcome)
 		attempt["outcome"] = outcome
-		statusLabel, statusTone := "未知", "muted"
-		switch outcome {
-		case "success":
-			statusLabel, statusTone = "成功", "success"
-		case "partial_success":
-			statusLabel, statusTone = "部分成功", "warning"
-		case "rate_limited":
-			statusLabel, statusTone = "限流", "warning"
-		case "text_review":
-			statusLabel, statusTone = "文本", "warning"
-		case "failed", "error", "fail":
-			statusLabel, statusTone = "失败", "danger"
-		}
-		resultStatus := textValue(attempt["result_status"])
-		if resultStatus == "" {
-			if outcome == "success" {
-				resultStatus = "success"
-			} else {
-				resultStatus = "failed"
-			}
-		}
+		statusLabel, statusTone := attemptStatusPresentation(outcome)
+		resultStatus := attemptResultStatus(attempt, outcome)
 		if resultStatus == "generated_but_delivery_failed" {
 			statusLabel, statusTone = "生成成功", "warning"
+		} else if resultStatus == "success" {
+			statusLabel, statusTone = "成功", "success"
 		}
 		attempt["result_status"] = resultStatus
 		if textValue(attempt["internal_error"]) == "" {
@@ -1454,12 +1476,64 @@ func enrichAttemptPresentations(detail map[string]any) {
 		if textValue(attempt["upstream_text"]) == "" {
 			attempt["upstream_text"] = fallbackText(textValue(attempt["raw_upstream_message"]), textValue(attempt["upstream_message_preview"]))
 		}
+		monitor := timelineMap(attempt["monitor"])
+		eventsRaw := attempt["events"]
+		if len(anySlice(eventsRaw)) == 0 {
+			eventsRaw = monitor["events"]
+		}
+		events := requestStepEvents(eventsRaw)
+		stateEvents := append([]map[string]any(nil), events...)
+		if isTerminalLogOutcome(outcome) && !hasTerminalFailureEvent(stateEvents) {
+			stateEvents = append(stateEvents, map[string]any{
+				"event": "image_attempt_failed", "time": fallbackText(textValue(attempt["ended_at"]), textValue(attempt["time"])),
+				"failure_code": textValue(attempt["error_code"]), "status_code": toInt(attempt["status_code"], 0),
+				"error": fallbackText(textValue(attempt["error"]), textValue(attempt["public_error"])),
+			})
+		}
+		metrics := timelineMetrics(attempt)
+		if len(metrics) == 0 && len(events) > 1 {
+			started := parseImageStageTime(textValue(events[0]["time"]))
+			ended := parseImageStageTime(textValue(events[len(events)-1]["time"]))
+			if !started.IsZero() && ended.After(started) {
+				metrics = imageStageTimings(events, started, ended)
+			}
+		}
+		if len(metrics) > 0 {
+			positive := map[string]int{}
+			for key, value := range metrics {
+				if strings.HasSuffix(key, "_ms") && value > 0 {
+					positive[key] = value
+				}
+			}
+			if len(positive) > 0 {
+				attempt["timings_ms"] = positive
+				monitor["metrics"] = positive
+				metrics = positive
+			}
+		}
+		states := timelineMap(attempt["step_states"])
+		if len(states) == 0 {
+			states = timelineMap(monitor["step_states"])
+		}
+		if len(states) == 0 && (len(stateEvents) > 0 || len(metrics) > 0) {
+			states = imageStageStepStates(stateEvents, metrics, time.Time{}, outcome)
+		}
+		if len(states) > 0 {
+			monitor["step_states"] = states
+		}
+		if len(events) > 0 {
+			monitor["events"] = compactRequestEvents(events, 40)
+		}
+		if len(monitor) > 0 {
+			attempt["monitor"] = monitor
+		}
 		presentation := timelineMap(attempt["presentation"])
 		presentation["status"] = map[string]any{"label": statusLabel, "tone": statusTone}
 		presentation["marker_tone"] = map[bool]string{true: "success", false: "danger"}[resultStatus == "success"]
 		presentation["show_failure"] = resultStatus != "success"
 		errorCode := textValue(attempt["error_code"])
-		failureLabel := imageFailureLabel(errorCode)
+		errorLabel := imageFailureLabel(errorCode)
+		failureLabel := errorLabel
 		if failureLabel == "" {
 			if resultStatus == "generated_but_delivery_failed" {
 				failureLabel = "结果交付失败"
@@ -1467,7 +1541,7 @@ func enrichAttemptPresentations(detail map[string]any) {
 				failureLabel = "生成失败"
 			}
 		}
-		attempt["error_label"] = failureLabel
+		attempt["error_label"] = errorLabel
 		presentation["failure_label"] = failureLabel
 		presentation["switch_label"] = ""
 		if imageTaskBool(attempt["switched_account"]) {
@@ -1486,23 +1560,59 @@ func enrichAttemptPresentations(detail map[string]any) {
 		attempt["presentation"] = presentation
 	}
 }
+
+func attemptStatusPresentation(outcome string) (string, string) {
+	switch outcome {
+	case "success":
+		return "成功", "success"
+	case "partial_success":
+		return "部分成功", "warning"
+	case "rate_limited":
+		return "限流", "warning"
+	case "text_review":
+		return "文本", "warning"
+	case "client_canceled":
+		return "客户端取消", "muted"
+	case "failed", "error", "fail":
+		return "失败", "danger"
+	default:
+		return "未知", "muted"
+	}
+}
+
+func attemptResultStatus(attempt map[string]any, outcome string) string {
+	failureScope := strings.ToLower(textValue(attempt["failure_scope"]))
+	errorCode := strings.ToLower(fallbackText(textValue(attempt["error_code"]), textValue(attempt["failure_code"])))
+	if failureScope == "delivery" || (failureScope == "" && errorCode == "image_download_failed") {
+		return "generated_but_delivery_failed"
+	}
+	if outcome == "success" {
+		return "success"
+	}
+	return "failed"
+}
+
+func isTerminalLogOutcome(outcome string) bool {
+	switch strings.ToLower(strings.TrimSpace(outcome)) {
+	case "failed", "error", "fail", "rate_limited", "text_review", "client_canceled":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasTerminalFailureEvent(events []map[string]any) bool {
+	for _, event := range events {
+		switch textValue(event["event"]) {
+		case "image_attempt_failed", "image_local_rejected", "failed", "rate_limited":
+			return true
+		}
+	}
+	return false
+}
+
 func normalizeAttemptOutcome(attempt map[string]any, outcome string) string {
-	outcome = strings.ToLower(strings.TrimSpace(outcome))
-	if outcome != "" && outcome != "failed" && outcome != "error" && outcome != "fail" {
-		return outcome
-	}
-	statusCode := toInt(attempt["status_code"], 0)
-	errorCode := strings.ToLower(textValue(attempt["error_code"]))
-	if statusCode == http.StatusTooManyRequests || strings.Contains(errorCode, "rate_limit") || errorCode == "rate_limited" {
-		return "rate_limited"
-	}
-	if statusCode == http.StatusBadRequest || errorCode == "upstream_text_reply" || errorCode == "content_policy_violation" || errorCode == "invalid_image_input" || errorCode == "unsupported_model" {
-		return "text_review"
-	}
-	if outcome == "" {
-		return "failed"
-	}
-	return outcome
+	return NormalizeCallOutcome(toInt(attempt["status_code"], 0), outcome, textValue(attempt["error_code"]))
 }
 func buildAttemptInternalError(attempt map[string]any) string {
 	keys := []string{"error_code", "failure_code", "raw_error", "upstream_error", "raw_upstream_error", "last_task_error", "diagnosis", "stream_timeout_followup", "exception_detail", "status", "outcome", "status_code", "error_type", "upstream_error_type", "upstream_request_id", "failure_scope", "failure_capability", "failure_retryable", "failure_retry_after", "reason", "stage"}
@@ -1598,15 +1708,13 @@ func buildDetailPresentation(detail map[string]any) map[string]any {
 	if hasAttemptBreakdown {
 		attemptGroups = buildAttemptGroups(detail)
 	}
-	timings := timelineMap(detail["timings_ms"])
-	if len(timings) == 0 {
-		timings = timelineMap(detail["timings"])
-	}
+	timings := timelineMetrics(detail)
 	duration := toInt(detail["duration_ms"], toInt(detail["elapsed_ms"], 0))
+	switchCount := toInt(detail["switch_count"], 0)
 	return map[string]any{
 		"primary_fields":        primary,
 		"diagnostic_fields":     diagnostic,
-		"auto_expand_timeline":  textValue(detail["outcome"]) == "failed" || duration >= 180000 || toInt(timings["stream_error_ms"], 0) > 0,
+		"auto_expand_timeline":  textValue(detail["outcome"]) == "failed" || switchCount > 0 || duration >= 180000 || timings["stream_error_ms"] > 0,
 		"timeline":              timeline,
 		"has_attempt_breakdown": hasAttemptBreakdown,
 		"attempt_groups":        attemptGroups,
@@ -1709,29 +1817,269 @@ func timelineMap(value any) map[string]any {
 	return result
 }
 
-func timelineMetric(detail map[string]any, key string) int {
-	if value := toInt(timelineMap(detail["timings_ms"])[key], 0); value > 0 {
-		return value
+var requestStepStartEvents = map[string]string{
+	"handler_submitted": "handler_queue_ms", "image_getting_account": "account_wait_ms",
+	"image_egress_waiting": "egress_wait_ms", "image_uploading": "upload_ms",
+	"image_bootstrapping": "bootstrap_ms", "image_getting_token": "requirements_ms",
+	"image_preparing_conversation": "prepare_conversation_ms", "image_starting_generation": "generation_start_ms",
+	"image_generating": "conversation_stream_ms", "image_poll_waiting": "poll_wait_ms",
+	"image_poll_querying": "poll_request_ms", "image_resolving": "resolve_ms",
+	"image_downloading": "download_ms", "image_codex_response_start": "response_ms",
+	"image_delivering": "delivery_ms",
+}
+
+var requestStepDoneEvents = map[string][]string{
+	"handler_started": {"handler_queue_ms"}, "image_account_lookup": {"account_wait_ms"},
+	"image_egress_ready": {"egress_wait_ms"}, "image_stream_resolve_start": {"conversation_stream_ms"},
+	"image_resolve_done":    {"poll_wait_ms", "poll_request_ms", "resolve_ms"},
+	"image_poll_query_done": {"poll_request_ms"}, "image_download_done": {"download_ms"},
+	"image_codex_response_done": {"response_ms"}, "image_delivery_done": {"delivery_ms"},
+}
+
+var requestStepOrder = []string{
+	"handler_queue_ms", "account_wait_ms", "egress_wait_ms", "upload_ms", "bootstrap_ms",
+	"requirements_ms", "prepare_conversation_ms", "generation_start_ms", "conversation_stream_ms",
+	"poll_wait_ms", "poll_request_ms", "resolve_ms", "download_ms", "response_ms", "delivery_ms",
+}
+
+var timelineWarningThresholds = map[string]int{
+	"handler_queue_ms": 1000, "stream_first_queue_ms": 1000, "account_wait_ms": 10000,
+	"egress_wait_ms": 10000, "egress_acquire_ms": 10000, "upload_ms": 60000,
+	"bootstrap_ms": 60000, "requirements_ms": 60000, "prepare_conversation_ms": 60000,
+	"generation_start_ms": 60000, "http_dns_ms": 1000, "http_tcp_ms": 3000,
+	"http_tls_ms": 5000, "http_wait_ms": 30000, "http_ttfb_ms": 30000,
+	"sse_first_event_ms": 30000, "sse_max_gap_ms": 60000, "sse_last_gap_ms": 30000,
+	"poll_wait_ms": 60000, "poll_request_ms": 30000, "download_ms": 60000, "response_ms": 30000,
+}
+
+func requestStepEvents(raw any) []map[string]any {
+	items := anySlice(raw)
+	events := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		if event, ok := item.(map[string]any); ok {
+			events = append(events, event)
+		}
 	}
-	return toInt(timelineMap(detail["timings"])[key], 0)
+	return events
+}
+
+func compactRequestEvents(events []map[string]any, limit int) []any {
+	if limit > 0 && len(events) > limit {
+		events = events[len(events)-limit:]
+	}
+	items := make([]any, 0, len(events))
+	for _, event := range events {
+		if len(event) > 0 {
+			items = append(items, event)
+		}
+	}
+	return items
+}
+
+func buildRequestStepStates(raw any, outcome string) map[string]any {
+	events := requestStepEvents(raw)
+	if len(events) == 0 {
+		return map[string]any{}
+	}
+	steps := map[string]map[string]any{}
+	stepOrder := make([]string, 0, 12)
+	touchOrder := func(key string) {
+		for _, existing := range stepOrder {
+			if existing == key {
+				return
+			}
+		}
+		stepOrder = append(stepOrder, key)
+	}
+	current := ""
+	complete := func(key string) {
+		if key == "" {
+			return
+		}
+		state, ok := steps[key]
+		if !ok || textValue(state["state"]) != "running" {
+			return
+		}
+		if hadFailure, _ := state["had_failure"].(bool); hadFailure {
+			state["state"] = "recovered"
+		} else {
+			state["state"] = "success"
+		}
+	}
+	for _, event := range events {
+		name := textValue(event["event"])
+		if key := requestStepStartEvents[name]; key != "" {
+			if current != key {
+				complete(current)
+			}
+			previous := map[string]any{}
+			if existing, ok := steps[key]; ok {
+				previous = cloneMap(existing)
+			}
+			previous["state"] = "running"
+			previous["time"] = textValue(event["time"])
+			steps[key] = previous
+			touchOrder(key)
+			current = key
+		}
+		for _, key := range requestStepDoneEvents[name] {
+			if _, exists := steps[key]; exists {
+				complete(key)
+			} else if key == "handler_queue_ms" || toInt(event[key], 0) > 0 {
+				steps[key] = map[string]any{"state": "success", "time": textValue(event["time"])}
+				touchOrder(key)
+			}
+			if current == key {
+				current = ""
+			}
+		}
+		failureKey := ""
+		switch name {
+		case "image_stream_failed":
+			failureKey = "conversation_stream_ms"
+		case "image_download_failed":
+			failureKey = "download_ms"
+		case "image_poll_query_failed":
+			failureKey = "poll_request_ms"
+		case "image_resolve_failed":
+			if current == "poll_wait_ms" || current == "poll_request_ms" || current == "resolve_ms" {
+				failureKey = current
+			} else {
+				failureKey = "resolve_ms"
+			}
+		case "image_egress_fallback_retry":
+			failureKey = current
+		}
+		if name == "image_attempt_failed" || name == "image_local_rejected" || name == "failed" || name == "rate_limited" {
+			if current != "" && textValue(steps[current]["state"]) == "running" {
+				failureKey = current
+			} else {
+				for index := len(stepOrder) - 1; index >= 0; index-- {
+					if state, ok := steps[stepOrder[index]]; ok && textValue(state["state"]) == "failed" {
+						failureKey = stepOrder[index]
+						break
+					}
+				}
+			}
+			if failureKey == "" && len(stepOrder) > 0 {
+				failureKey = "result_validation_ms"
+			}
+		}
+		if failureKey != "" {
+			previous := map[string]any{}
+			if existing, ok := steps[failureKey]; ok {
+				previous = cloneMap(existing)
+			}
+			previous["state"] = "failed"
+			previous["had_failure"] = true
+			previous["time"] = textValue(event["time"])
+			previous["error_code"] = fallbackText(textValue(event["failure_code"]), fallbackText(textValue(event["error_code"]), textValue(previous["error_code"])))
+			if statusCode := max(toInt(event["status_code"], 0), toInt(previous["status_code"], 0)); statusCode > 0 {
+				previous["status_code"] = statusCode
+			}
+			previous["error"] = fallbackText(textValue(event["raw_error"]), fallbackText(textValue(event["upstream_error"]), fallbackText(textValue(event["error"]), textValue(previous["error"]))))
+			steps[failureKey] = previous
+			touchOrder(failureKey)
+			if name == "image_poll_query_failed" {
+				current = failureKey
+			}
+		}
+		if name == "image_resolve_done" && toInt(event["url_count"], 0) > 0 {
+			if streamStep, ok := steps["conversation_stream_ms"]; ok && textValue(streamStep["state"]) == "failed" {
+				streamStep["state"] = "recovered"
+			}
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(outcome)) {
+	case "success", "partial_success":
+		complete(current)
+		for _, state := range steps {
+			if textValue(state["state"]) == "failed" {
+				state["state"] = "recovered"
+			}
+		}
+	case "failed", "rate_limited", "text_review", "client_canceled":
+		for _, state := range steps {
+			if textValue(state["state"]) == "running" {
+				state["state"] = "unknown"
+			}
+		}
+		failedIndex := -1
+		for index, key := range requestStepOrder {
+			if state, ok := steps[key]; ok && textValue(state["state"]) == "failed" && index > failedIndex {
+				failedIndex = index
+			}
+		}
+		if failedIndex >= 0 {
+			for _, key := range requestStepOrder[failedIndex+1:] {
+				if key == "response_ms" {
+					continue
+				}
+				if _, exists := steps[key]; !exists {
+					steps[key] = map[string]any{"state": "skipped", "time": ""}
+				}
+			}
+		}
+	}
+	result := make(map[string]any, len(steps))
+	for key, state := range steps {
+		result[key] = state
+	}
+	return result
+}
+
+func requestTimelineEventTime(events []map[string]any, key string) string {
+	for _, event := range events {
+		if toInt(event[key], 0) > 0 {
+			return textValue(event["time"])
+		}
+	}
+	return ""
+}
+
+func timelineMetrics(detail map[string]any) map[string]int {
+	metrics := map[string]int{}
+	add := func(raw any) {
+		for key, value := range timelineMap(raw) {
+			if !strings.HasSuffix(key, "_ms") {
+				continue
+			}
+			if metric := toInt(value, 0); metric > metrics[key] {
+				metrics[key] = metric
+			}
+		}
+	}
+	monitor := timelineMap(detail["monitor"])
+	add(monitor["metrics"])
+	add(detail["metrics"])
+	add(detail["perf"])
+	add(detail["timings"])
+	add(detail["timings_ms"])
+	return metrics
+}
+
+func timelineMetric(detail map[string]any, key string) int {
+	return timelineMetrics(detail)[key]
 }
 
 func timelineDuration(value int) string { return formatDuration(value) }
 
-func timelineState(detail map[string]any, key string) (string, map[string]any) {
-	states := timelineMap(detail["step_states"])
-	state := timelineMap(states[key])
-	status := textValue(state["state"])
-	if status == "" {
-		if textValue(detail["outcome"]) == "success" {
-			status = "success"
-		} else if textValue(detail["outcome"]) == "failed" {
-			status = "unknown"
-		} else {
-			status = "unknown"
-		}
+func timelineStepStates(detail map[string]any, outcome string) map[string]any {
+	monitor := timelineMap(detail["monitor"])
+	if states := timelineMap(detail["step_states"]); len(states) > 0 {
+		return states
 	}
-	return status, state
+	if states := timelineMap(monitor["step_states"]); len(states) > 0 {
+		return states
+	}
+	eventsRaw := detail["events"]
+	if len(anySlice(eventsRaw)) == 0 {
+		eventsRaw = monitor["events"]
+	}
+	if len(anySlice(eventsRaw)) == 0 {
+		return map[string]any{}
+	}
+	return buildRequestStepStates(eventsRaw, outcome)
 }
 
 func timelineStatus(state string) (string, string) {
@@ -1751,21 +2099,48 @@ func timelineStatus(state string) (string, string) {
 	}
 }
 
+func timelineMetricTone(key string, value int) string {
+	if key == "stream_error_ms" {
+		return "danger"
+	}
+	threshold, ok := timelineWarningThresholds[key]
+	if !ok {
+		threshold = 60000
+	}
+	if value >= threshold {
+		return "warning"
+	}
+	return "info"
+}
+
 func buildRequestTimeline(detail map[string]any) map[string]any {
+	metrics := timelineMetrics(detail)
+	states := timelineStepStates(detail, strings.ToLower(textValue(detail["outcome"])))
+	monitor := timelineMap(detail["monitor"])
+	eventsRaw := detail["events"]
+	if len(anySlice(eventsRaw)) == 0 {
+		eventsRaw = monitor["events"]
+	}
+	events := requestStepEvents(eventsRaw)
+
 	segments := []any{}
 	segmentValues := map[string]int{}
+	prepareValue := 0
 	for _, definition := range requestTimelineSegments {
 		value := 0
 		for _, metric := range definition.metrics {
-			value += timelineMetric(detail, metric)
+			value += metrics[metric]
+			if definition.key == "prepare" {
+				prepareValue += metrics[metric]
+			}
 		}
 		if definition.key == "upstream" {
-			envelope := timelineMetric(detail, "conversation_stream_ms")
+			envelope := metrics["conversation_stream_ms"]
 			if envelope == 0 {
-				envelope = timelineMetric(detail, "stream_error_ms")
+				envelope = metrics["stream_error_ms"]
 			}
-			if envelope > value {
-				value = envelope
+			if envelope > 0 && envelope-prepareValue > value {
+				value = envelope - prepareValue
 			}
 		}
 		if value > 0 {
@@ -1778,67 +2153,118 @@ func buildRequestTimeline(detail map[string]any) map[string]any {
 			continue
 		}
 		tone := "info"
-		for _, metric := range definition.metrics {
-			if timelineMetric(detail, metric) >= 60000 {
+		toneMetrics := append([]string(nil), definition.metrics...)
+		if definition.key == "upstream" {
+			toneMetrics = append(toneMetrics, "stream_error_ms")
+		}
+		for _, metric := range toneMetrics {
+			if metrics[metric] <= 0 {
+				continue
+			}
+			metricTone := timelineMetricTone(metric, metrics[metric])
+			if metricTone == "danger" {
+				tone = "danger"
+			} else if metricTone == "warning" && tone != "danger" {
 				tone = "warning"
 			}
-		}
-		if definition.key == "upstream" && timelineMetric(detail, "stream_error_ms") > 0 {
-			tone = "danger"
 		}
 		segments = append(segments, map[string]any{"key": definition.key, "label": definition.label, "category": definition.category, "value_ms": value, "value_text": timelineDuration(value), "tone": tone})
 	}
 
 	byCategory := map[string][]any{}
 	imageCount := toInt(detail["image_succeeded_count"], len(anySlice(detail["image_urls"])))
+	descriptions := map[string]string{
+		"handler_queue_ms": "run_in_threadpool", "stream_first_queue_ms": "首个响应事件",
+		"account_wait_ms": "账号池筛选", "egress_wait_ms": "代理出口准备", "egress_acquire_ms": "代理节点并发",
+		"upload_ms": "参考图上传", "bootstrap_ms": "ChatGPT 页面", "requirements_ms": "requirements / token",
+		"prepare_conversation_ms": "图片会话上下文", "http_dns_ms": "域名解析", "http_tcp_ms": "代理 / TCP 建连",
+		"http_tls_ms": "TLS 握手", "http_wait_ms": "请求发出到首包", "http_ttfb_ms": "请求开始到首包",
+		"generation_start_ms": "提交上游请求", "sse_stream_ms": "data 事件持续时间",
+		"sse_first_event_ms": "首个 data 事件", "sse_max_gap_ms": "两次事件最大间隔",
+		"sse_last_gap_ms": "最后事件到关闭", "conversation_stream_ms": "ChatGPT 会话流",
+		"stream_error_ms": "HTTP2 / SSE", "poll_wait_ms": "首次等待 / 轮询间隔 / 退避",
+		"poll_request_ms": "task / conversation", "resolve_ms": "file ID / 下载地址",
+		"response_ms": "Codex 响应", "download_ms": "图片文件下载", "delivery_ms": "图片处理 / 存储 / 返回格式",
+		"result_validation_ms": "校验是否有可交付图片",
+	}
 	for _, definition := range requestTimelineSteps {
-		value := timelineMetric(detail, definition.key)
-		state, stateData := timelineState(detail, definition.key)
+		value := metrics[definition.key]
+		stateData := timelineMap(states[definition.key])
+		if definition.key == "stream_error_ms" && value > 0 && len(stateData) == 0 {
+			stateData = timelineMap(states["conversation_stream_ms"])
+		}
 		if value == 0 && len(stateData) == 0 {
 			continue
 		}
+		state := textValue(stateData["state"])
+		switch state {
+		case "success", "failed", "skipped", "running", "recovered":
+		default:
+			state = "unknown"
+		}
 		statusLabel, statusTone := timelineStatus(state)
-		tone := statusTone
-		if tone == "success" || tone == "muted" || tone == "info" {
-			tone = "info"
-		}
-		if value >= 60000 {
-			tone = "warning"
-		}
+		tone := timelineMetricTone(definition.key, value)
 		if state == "failed" {
 			tone = "danger"
-		}
-		if state == "recovered" {
+		} else if state == "recovered" {
 			tone = "warning"
 		}
-		description := map[string]string{"handler_queue_ms": "线程池入口", "account_wait_ms": "账号池筛选", "egress_wait_ms": "代理出口准备", "upload_ms": "参考图上传", "bootstrap_ms": "ChatGPT 页面", "requirements_ms": "requirements / token", "prepare_conversation_ms": "图片会话上下文", "generation_start_ms": "提交上游请求", "conversation_stream_ms": "ChatGPT 会话流", "poll_wait_ms": "首次等待 / 轮询间隔 / 退避", "poll_request_ms": "task / conversation", "resolve_ms": "file ID / 下载地址", "response_ms": "整理 API 响应", "download_ms": "图片文件下载", "delivery_ms": "图片处理 / 存储 / 返回格式"}[definition.key]
+		description := descriptions[definition.key]
 		if definition.key == "resolve_ms" && imageCount > 0 {
 			description += fmt.Sprintf(" · 结果图 %d", imageCount)
 		}
 		if definition.key == "download_ms" && imageCount > 0 {
 			description += fmt.Sprintf(" · 下载 %d 张", imageCount)
 		}
-		error := strings.Join(filterNonEmpty(textValue(stateData["error_code"]), textValue(stateData["error"]), textValue(stateData["upstream_error"])), " · ")
-		byCategory[definition.category] = append(byCategory[definition.category], map[string]any{"key": definition.key, "label": definition.label, "category": definition.category, "value_ms": value, "value_text": func() string {
-			if value > 0 {
-				return timelineDuration(value)
-			}
-			if state == "skipped" {
-				return "未执行"
-			}
-			return "未记录耗时"
-		}(), "tone": tone, "state": state, "status_label": statusLabel, "status_tone": statusTone, "error": error, "time": textValue(stateData["time"]), "description": description})
+		statusText := ""
+		if statusCode := toInt(stateData["status_code"], 0); statusCode > 0 {
+			statusText = fmt.Sprintf("HTTP %d", statusCode)
+		}
+		errorText := strings.Join(filterNonEmpty(textValue(stateData["error_code"]), statusText, textValue(stateData["error"])), " · ")
+		timeText := textValue(stateData["time"])
+		if timeText == "" {
+			timeText = requestTimelineEventTime(events, definition.key)
+		}
+		valueText := "未记录耗时"
+		if value > 0 {
+			valueText = timelineDuration(value)
+		} else if state == "skipped" {
+			valueText = "未执行"
+		}
+		byCategory[definition.category] = append(byCategory[definition.category], map[string]any{
+			"key": definition.key, "label": definition.label, "category": definition.category,
+			"value_ms": value, "value_text": valueText, "tone": tone, "state": state,
+			"status_label": statusLabel, "status_tone": statusTone, "error": errorText,
+			"time": timeText, "description": description,
+		})
 	}
+	categories := []struct{ key, label string }{{"entry", "入口与账号"}, {"prepare", "上游准备"}, {"upstream", "上游生成"}, {"resolve", "结果处理"}, {"download", "图片下载"}}
 	groups := []any{}
-	for _, category := range []struct{ key, label string }{{"entry", "入口与账号"}, {"prepare", "上游准备"}, {"upstream", "上游生成"}, {"resolve", "结果处理"}, {"download", "图片下载"}} {
+	for _, category := range categories {
 		if steps := byCategory[category.key]; len(steps) > 0 {
 			groups = append(groups, map[string]any{"key": category.key, "label": category.label, "steps": steps})
 		}
 	}
 	legend := []any{}
 	if len(segments) > 0 {
-		for _, category := range []struct{ key, label string }{{"entry", "入口与账号"}, {"prepare", "上游准备"}, {"upstream", "上游生成"}, {"resolve", "结果处理"}, {"download", "图片下载"}} {
+		for _, category := range categories {
 			legend = append(legend, map[string]any{"key": category.key, "label": category.label, "category": category.key, "tone": "info"})
+		}
+		hasWarning, hasDanger := false, false
+		for _, rawSegment := range segments {
+			segment, _ := rawSegment.(map[string]any)
+			switch textValue(segment["tone"]) {
+			case "warning":
+				hasWarning = true
+			case "danger":
+				hasDanger = true
+			}
+		}
+		if hasWarning {
+			legend = append(legend, map[string]any{"key": "warning", "label": "超过阈值", "category": "state", "tone": "warning"})
+		}
+		if hasDanger {
+			legend = append(legend, map[string]any{"key": "danger", "label": "异常中断", "category": "state", "tone": "danger"})
 		}
 	}
 	return map[string]any{"segments": segments, "legend_items": legend, "groups": groups}

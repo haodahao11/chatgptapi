@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"chatgptapi/internal/admin"
@@ -38,6 +39,51 @@ type upstreamTarget struct {
 	Account                           *admin.UpstreamAccount
 	Client                            *http.Client
 	ChatGPT                           *chatgpt.Client
+	attemptMonitor                    *upstreamAttemptMonitor
+}
+
+type upstreamAttemptMonitor struct {
+	mu     sync.Mutex
+	events []map[string]any
+}
+
+var upstreamAttemptTimeZone = time.FixedZone("Asia/Shanghai", 8*60*60)
+
+func newUpstreamAttemptMonitor() *upstreamAttemptMonitor {
+	return &upstreamAttemptMonitor{events: make([]map[string]any, 0, 16)}
+}
+
+func (m *upstreamAttemptMonitor) recordStage(stage string) {
+	if m == nil {
+		return
+	}
+	stage = strings.TrimSpace(stage)
+	if stage == "" {
+		return
+	}
+	if !strings.HasPrefix(stage, "image_") && stage != "handler_started" {
+		stage = "image_" + stage
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.events) > 0 {
+		if previous, _ := m.events[len(m.events)-1]["event"].(string); previous == stage {
+			return
+		}
+	}
+	m.events = append(m.events, map[string]any{"time": time.Now().In(upstreamAttemptTimeZone).Format(time.RFC3339Nano), "event": stage, "status": "running"})
+	if len(m.events) > 40 {
+		m.events = append([]map[string]any(nil), m.events[len(m.events)-40:]...)
+	}
+}
+
+func (m *upstreamAttemptMonitor) snapshot() []map[string]any {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]map[string]any(nil), m.events...)
 }
 
 func toInt(value any, fallback int) int {
@@ -233,7 +279,7 @@ func (h *Handler) forwardWithFailover(ctx context.Context, method, path string, 
 
 func (h *Handler) forwardWithFailoverTracked(ctx context.Context, method, path string, body []byte, contentType string, image, collectAttempts bool) (upstreamResponse, upstreamTarget, error, []map[string]any) {
 	targets := h.upstreamTargetsWithContext(ctx, image)
-	targets = h.limitTargetAttempts(targets)
+	targets = h.limitTargetAttempts(targets, image)
 	if len(targets) == 0 {
 		return upstreamResponse{}, upstreamTarget{}, fmt.Errorf("未配置可用的 OpenAI 兼容上游。请设置 CHATGPT2API_GO_UPSTREAM_BASE_URL 或为账号配置 base_url"), nil
 	}
@@ -256,6 +302,10 @@ func (h *Handler) forwardWithFailoverTracked(ctx context.Context, method, path s
 	for _, target := range targets {
 		started := time.Now()
 		lastTarget = target
+		target.attemptMonitor = newUpstreamAttemptMonitor()
+		if target.ChatGPT != nil {
+			target.ChatGPT.ImageStageCallback = target.attemptMonitor.recordStage
+		}
 		release := func() {}
 		if image {
 			var acquired bool
@@ -270,6 +320,9 @@ func (h *Handler) forwardWithFailoverTracked(ctx context.Context, method, path s
 			response, err := h.forwardChatGPT(ctx, target, path, body, contentType)
 			release()
 			if err != nil {
+				if ctx.Err() != nil {
+					return upstreamResponse{}, target, ctx.Err(), attempts
+				}
 				statusCode, _, errorCode, _ := imageProtocolError(err)
 				if statusCode == 0 {
 					statusCode = statusCodeFromError(err)
@@ -292,6 +345,9 @@ func (h *Handler) forwardWithFailoverTracked(ctx context.Context, method, path s
 			converted, convertedType, convertErr := buildOpenAICompatibleImageEditMultipart(ctx, target, body)
 			if convertErr != nil {
 				release()
+				if ctx.Err() != nil {
+					return upstreamResponse{}, target, ctx.Err(), attempts
+				}
 				statusCode, _, errorCode, message := imageProtocolError(convertErr)
 				h.recordTargetResult(target, false, statusCode, message)
 				lastErr = convertErr
@@ -307,6 +363,9 @@ func (h *Handler) forwardWithFailoverTracked(ctx context.Context, method, path s
 		response, err := h.doUpstream(ctx, target, method, path, requestBody, requestContentType)
 		release()
 		if err != nil {
+			if ctx.Err() != nil {
+				return upstreamResponse{}, target, ctx.Err(), attempts
+			}
 			statusCode := statusCodeFromError(err)
 			errorCode := "upstream_error"
 			if statusCode > 0 {
@@ -345,20 +404,82 @@ func upstreamAttemptRecord(number int, target upstreamTarget, started time.Time,
 	if outcome == "success" {
 		resultStatus = "success"
 	}
-	return map[string]any{
+	record := map[string]any{
 		"slot": 1, "attempt": number, "account_email": accountEmail,
 		"status": outcome, "outcome": outcome, "result_status": resultStatus,
 		"duration_ms": time.Since(started).Milliseconds(), "status_code": statusCode,
 		"error_code": errorCode, "public_error": publicError, "switched_account": false,
 	}
+	attachUpstreamAttemptMonitor(record, target, outcome, statusCode, publicError, errorCode)
+	return record
 }
-func (h *Handler) limitTargetAttempts(targets []upstreamTarget) []upstreamTarget {
+
+func attachUpstreamAttemptMonitor(record map[string]any, target upstreamTarget, outcome string, statusCode int, publicError, errorCode string) {
+	if target.attemptMonitor == nil {
+		return
+	}
+	events := target.attemptMonitor.snapshot()
+	if outcome != "success" && !hasUpstreamAttemptFailureEvent(events) {
+		events = append(events, map[string]any{
+			"time":  time.Now().In(upstreamAttemptTimeZone).Format(time.RFC3339Nano),
+			"event": "image_attempt_failed", "status": outcome, "failure_code": errorCode,
+			"status_code": statusCode, "error": publicError,
+		})
+	}
+	monitor := map[string]any{}
+	timings := map[string]any{}
+	if target.ChatGPT != nil {
+		for key, value := range target.ChatGPT.LastImageTimings {
+			if value > 0 && strings.HasSuffix(key, "_ms") {
+				timings[key] = value
+			}
+		}
+	}
+	if len(events) > 0 {
+		monitor["events"] = upstreamAttemptEvents(events)
+	}
+	if len(timings) > 0 {
+		monitor["metrics"] = timings
+		record["timings_ms"] = timings
+	}
+	if len(monitor) > 0 {
+		record["monitor"] = monitor
+	}
+}
+
+func hasUpstreamAttemptFailureEvent(events []map[string]any) bool {
+	for _, event := range events {
+		name, _ := event["event"].(string)
+		switch name {
+		case "image_attempt_failed", "image_local_rejected", "failed", "rate_limited":
+			return true
+		}
+	}
+	return false
+}
+
+func upstreamAttemptEvents(events []map[string]any) []any {
+	if len(events) > 40 {
+		events = events[len(events)-40:]
+	}
+	items := make([]any, 0, len(events))
+	for _, event := range events {
+		items = append(items, event)
+	}
+	return items
+}
+
+func (h *Handler) limitTargetAttempts(targets []upstreamTarget, image bool) []upstreamTarget {
 	if h.store == nil || len(targets) <= 1 {
 		return targets
 	}
 	settings := h.store.PublicSettings()
 	maxAttempts := toInt(settings["image_max_account_attempts"], 4)
-	if settings["image_account_retry_enabled"] == false || maxAttempts < 1 {
+	// 对齐 Python：文本对话按最大尝试次数切号，图片链路才受图片重试开关影响。
+	if image && settings["image_account_retry_enabled"] == false {
+		maxAttempts = 1
+	}
+	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
 	if maxAttempts < len(targets) {
@@ -367,7 +488,7 @@ func (h *Handler) limitTargetAttempts(targets []upstreamTarget) []upstreamTarget
 	return targets
 }
 func (h *Handler) limitImageTargetAttempts(targets []upstreamTarget) []upstreamTarget {
-	return h.limitTargetAttempts(targets)
+	return h.limitTargetAttempts(targets, true)
 }
 
 func (h *Handler) recordTargetResult(target upstreamTarget, success bool, statusCode int, detail string) {
@@ -394,7 +515,7 @@ func (h *Handler) forwardImageEditFile(ctx context.Context, path, bodyPath, cont
 
 func (h *Handler) forwardImageEditFileTracked(ctx context.Context, path, bodyPath, contentType string, collectAttempts bool) (upstreamResponse, upstreamTarget, error, []map[string]any) {
 	targets := h.upstreamTargetsWithContext(ctx, true)
-	targets = h.limitTargetAttempts(targets)
+	targets = h.limitTargetAttempts(targets, true)
 	if len(targets) == 0 {
 		return upstreamResponse{}, upstreamTarget{}, fmt.Errorf("未配置可用的 OpenAI 兼容上游。请设置 CHATGPT2API_GO_UPSTREAM_BASE_URL 或为账号配置 base_url"), nil
 	}
@@ -414,6 +535,10 @@ func (h *Handler) forwardImageEditFileTracked(ctx context.Context, path, bodyPat
 	for _, target := range targets {
 		started := time.Now()
 		lastTarget = target
+		target.attemptMonitor = newUpstreamAttemptMonitor()
+		if target.ChatGPT != nil {
+			target.ChatGPT.ImageStageCallback = target.attemptMonitor.recordStage
+		}
 		release, acquired := h.acquireImageTargetSlot(target, imageLimit)
 		if !acquired {
 			lastErr = fmt.Errorf("上游账号图片并发已满")
@@ -446,6 +571,9 @@ func (h *Handler) forwardImageEditFileTracked(ctx context.Context, path, bodyPat
 		}
 		release()
 		if err != nil {
+			if ctx.Err() != nil {
+				return upstreamResponse{}, target, ctx.Err(), attempts
+			}
 			statusCode, _, errorCode, _ := imageProtocolError(err)
 			if statusCode == 0 {
 				statusCode = statusCodeFromError(err)
@@ -1168,13 +1296,18 @@ func (h *Handler) recordCallWithMeta(identity requestIdentity, target upstreamTa
 		if conversationID == "<nil>" {
 			conversationID = ""
 		}
-		for _, key := range []string{"request_meta", "request_shape", "metrics", "perf", "monitor", "image_results", "result_images", "error_code", "image_result_status", "attempts", "attempt_count", "switch_count"} {
+		for _, key := range []string{"request_meta", "request_shape", "metrics", "perf", "monitor", "events", "step_states", "image_results", "result_images", "error_code", "image_result_status", "attempts", "attempt_count", "switch_count"} {
 			if value, exists := meta[key]; exists {
 				recordMeta[key] = value
 			}
 		}
 	}
-	attempt := map[string]any{"slot": 1, "attempt": 1, "account_email": target.Email, "conversation_id": conversationID, "status": outcome, "outcome": outcome, "result_status": map[bool]string{true: "success", false: "failed"}[outcome == "success"], "duration_ms": duration, "status_code": statusCode, "error_code": "", "error_label": "", "public_error": publicError, "internal_error": "", "upstream_error": publicError, "upstream_text": "", "switched_account": false, "presentation": map[string]any{"status": map[string]any{"label": outcome, "tone": map[bool]string{true: "success", false: "danger"}[outcome == "success"]}, "failure_label": "", "marker_tone": map[bool]string{true: "success", false: "danger"}[outcome == "success"], "switch_label": "", "error_code_text": "", "status_code_text": fmt.Sprint(statusCode), "show_failure": outcome != "success", "show_error_details": publicError != "", "timeline": map[string]any{"segments": []any{}, "legend_items": []any{}, "groups": []any{}}}, "timings_ms": timings, "monitor": map[string]any{}}
+	errorCode := textValue(recordMeta["error_code"])
+	if errorCode == "" && meta != nil {
+		errorCode = textValue(meta["failure_code"])
+	}
+	outcome = admin.NormalizeCallOutcome(statusCode, outcome, errorCode)
+	attempt := map[string]any{"slot": 1, "attempt": 1, "account_email": target.Email, "conversation_id": conversationID, "status": outcome, "outcome": outcome, "result_status": map[bool]string{true: "success", false: "failed"}[outcome == "success"], "duration_ms": duration, "status_code": statusCode, "error_code": errorCode, "error_label": "", "public_error": publicError, "internal_error": "", "upstream_error": publicError, "upstream_text": "", "switched_account": false, "presentation": map[string]any{"status": map[string]any{"label": outcome, "tone": map[bool]string{true: "success", false: "danger"}[outcome == "success"]}, "failure_label": "", "marker_tone": map[bool]string{true: "success", false: "danger"}[outcome == "success"], "switch_label": "", "error_code_text": "", "status_code_text": fmt.Sprint(statusCode), "show_failure": outcome != "success", "show_error_details": publicError != "", "timeline": map[string]any{"segments": []any{}, "legend_items": []any{}, "groups": []any{}}}, "timings_ms": timings, "monitor": map[string]any{}}
 	attempts := []any{attempt}
 	if meta != nil {
 		switch values := meta["attempts"].(type) {
@@ -1196,6 +1329,39 @@ func (h *Handler) recordCallWithMeta(identity requestIdentity, target upstreamTa
 		if item, ok := rawAttempt.(map[string]any); ok {
 			if switched, ok := item["switched_account"].(bool); ok && switched {
 				switchCount++
+			}
+		}
+	}
+	if len(attempts) == 1 {
+		if only, ok := attempts[0].(map[string]any); ok {
+			monitor, hasMonitor := only["monitor"].(map[string]any)
+			if hasMonitor && len(monitor) > 0 {
+				if _, exists := recordMeta["monitor"]; !exists {
+					recordMeta["monitor"] = monitor
+				}
+			}
+			mergeTiming := func(raw any) {
+				switch values := raw.(type) {
+				case map[string]int:
+					for key, value := range values {
+						if strings.HasSuffix(key, "_ms") && value > timings[key] {
+							timings[key] = value
+						}
+					}
+				case map[string]any:
+					for key, rawValue := range values {
+						if !strings.HasSuffix(key, "_ms") {
+							continue
+						}
+						if value := toInt(rawValue, 0); value > timings[key] {
+							timings[key] = value
+						}
+					}
+				}
+			}
+			mergeTiming(only["timings_ms"])
+			if hasMonitor {
+				mergeTiming(monitor["metrics"])
 			}
 		}
 	}
@@ -1234,7 +1400,7 @@ func logSummaryText(business, outcome string) string {
 	if prefix == "" {
 		prefix = "调用"
 	}
-	suffix := map[string]string{"success": "调用完成", "failed": "调用失败", "partial_success": "部分完成"}[outcome]
+	suffix := map[string]string{"success": "调用完成", "failed": "调用失败", "partial_success": "部分完成", "rate_limited": "触发限流", "text_review": "返回文本", "client_canceled": "调用已取消"}[outcome]
 	if suffix == "" {
 		suffix = "调用完成"
 	}

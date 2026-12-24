@@ -379,6 +379,11 @@ func (c *Client) Bootstrap(ctx context.Context) error {
 		return err
 	}
 	header := c.headers("/", nil)
+	// 首页预热是公开请求，对齐 Python _bootstrap_headers，不携带登录态和目标接口头。
+	header.Del("Authorization")
+	header.Del("X-OpenAI-Target-Path")
+	header.Del("X-OpenAI-Target-Route")
+	header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
 	header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
 	header.Set("Sec-Fetch-Dest", "document")
 	header.Set("Sec-Fetch-Mode", "navigate")

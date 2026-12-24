@@ -145,6 +145,10 @@ func (h *Handler) serveChat(w http.ResponseWriter, r *http.Request) {
 	done("upstream_request", "请求上游", "正在等待上游响应")
 	response, target, err := h.forwardWithFailover(r.Context(), http.MethodPost, "/chat/completions", body, "application/json", false)
 	if err != nil {
+		if r.Context().Err() != nil {
+			h.recordCall(identity, target, "/v1/chat/completions", model, start, 499, "failed", "客户端取消", requestText, "", nil)
+			return
+		}
 		status, _, _, message := textProtocolError(err)
 		h.recordCall(identity, target, "/v1/chat/completions", model, start, status, "failed", message, requestText, "", nil)
 		writeTextProtocolError(w, err)
@@ -271,6 +275,10 @@ func (h *Handler) serveResponses(w http.ResponseWriter, r *http.Request) {
 	}
 	response, target, err := h.forwardWithFailover(r.Context(), http.MethodPost, "/responses", body, "application/json", false)
 	if err != nil {
+		if r.Context().Err() != nil {
+			h.recordCall(identity, target, "/v1/responses", model, start, 499, "failed", "客户端取消", requestText, "", nil)
+			return
+		}
 		status, _, _, message := textProtocolError(err)
 		h.recordCall(identity, target, "/v1/responses", model, start, status, "failed", message, requestText, "", nil)
 		writeTextProtocolError(w, err)
@@ -326,7 +334,7 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 		}
 	}()
 	targets := h.upstreamTargetsWithContext(r.Context(), kind == "image")
-	targets = h.limitTargetAttempts(targets)
+	targets = h.limitTargetAttempts(targets, kind == "image")
 	if len(targets) == 0 {
 		writeError(w, http.StatusServiceUnavailable, "未配置可用的 OpenAI 兼容上游")
 		return 0, false
@@ -415,6 +423,10 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 			}
 			started, streamErr := h.streamChatGPT(w, r, target, path, model, body)
 			release()
+			if streamErr != nil && r.Context().Err() != nil {
+				h.recordCall(identity, target, "/v1"+path, model, start, 499, "failed", "客户端取消", requestText, "", nil)
+				return 0, false
+			}
 			if started {
 				if streamErr != nil {
 					h.recordImageTargetResult(target, false, statusCodeFromError(streamErr), streamErr.Error(), kind == "image")
@@ -472,6 +484,10 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 		response, err := client.Do(request)
 		if err != nil {
 			release()
+			if r.Context().Err() != nil {
+				h.recordCall(identity, target, "/v1"+path, model, start, 499, "failed", "客户端取消", requestText, "", nil)
+				return 0, false
+			}
 			lastErr = err
 			h.recordImageTargetResult(target, false, statusCodeFromError(err), err.Error(), kind == "image")
 			continue

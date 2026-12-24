@@ -159,7 +159,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Icon } from '@iconify/vue'
 import { type AttemptGroupPresentation, type ImageAttempt } from '@/api/logs'
 import MetaChip from '@/components/ai/MetaChip.vue'
@@ -215,6 +215,23 @@ const displaySwitchCount = computed(() => props.switchCount || 0)
 function attemptKey(attempt: ImageAttempt): string {
   return `${attempt.slot}-${attempt.attempt}-${attempt.accountEmail}`
 }
+
+const attemptKeySignature = computed(() => props.attempts.map((attempt) => attemptKey(attempt)).join('|'))
+
+function shouldAutoExpandAttempt(attempt: ImageAttempt): boolean {
+  return attempt.presentation.show_failure || Boolean(attempt.presentation.switch_label)
+}
+
+watch(
+  attemptKeySignature,
+  () => {
+    // 报错和切换账号的尝试默认展开步骤明细，用户仍可手动收起。
+    visibleAttemptDetails.value = props.attempts
+      .filter((attempt) => shouldAutoExpandAttempt(attempt))
+      .map((attempt) => attemptKey(attempt))
+  },
+  { immediate: true },
+)
 
 function isAttemptDetailsVisible(key: string): boolean {
   return visibleAttemptDetails.value.includes(key)
