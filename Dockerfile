@@ -4,6 +4,7 @@ WORKDIR /src/web-vue
 COPY web-vue/package.json web-vue/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY web-vue ./
+COPY VERSION /src/VERSION
 RUN npm run build
 
 FROM --platform=$BUILDPLATFORM golang:1.25-bookworm AS go-build
