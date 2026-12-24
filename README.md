@@ -22,6 +22,14 @@ docker compose up -d
 
 从 Python 版本切换时，请先在旧面板导出需要保留的数据。Go 与 Python 的数据库结构不同，旧数据库不会自动导入，详见 `docs/deployment.md`。
 
+## 批量账号导入与额度同步
+
+账号管理支持普通 JSON、完整备份、Session、CPA 和 Sub2API 批量导入。前端会按每批最多 200 个账号、单批请求体不超过 4 MiB 自动分批提交；服务端管理 JSON 请求体上限为 32 MiB，超限时返回 HTTP 413 并提示分批处理。
+
+导入记录支持根字段或 `credentials`、`credential`、`tokens`、`auth` 子对象中的 Access Token、Refresh Token 和 ID Token。导入时可指定目标分组，`__ungrouped__` 表示未分组。重复导入会更新本次提供的字段，并保留已有的额度、状态和运行诊断。
+
+账号同步和额度刷新在发送上游请求前执行。同步结果兼容 `image_gen`、`image_generation`、`image`、`images` 等额度字段，以及数字或字符串形式的剩余额度和多种重置时间字段。
+
 ## 用户密钥额度与调用限制
 
 用户密钥可分别设置对话额度、画图额度和并发上限。请求发往上游前会原子预留所需额度，因此并发请求不会因为同时通过余额检查而超出剩余额度；生图请求会按最终生图数量预留额度。

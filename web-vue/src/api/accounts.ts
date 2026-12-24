@@ -371,6 +371,8 @@ type BackendAccountsResponse = {
 const STATUS_NORMAL: AccountBackendStatus = '正常'
 const STATUS_DISABLED: AccountBackendStatus = '禁用'
 const EMPTY_MODEL_IDS: Record<AccountLane, string> = { fast: '', thinking: '', pro: '' }
+const ACCOUNT_IMPORT_BATCH_MAX_ITEMS = 200
+const ACCOUNT_IMPORT_BATCH_MAX_BYTES = 4 * 1024 * 1024
 type AccountStatusOperation = 'enable' | 'disable'
 
 function cleanString(value: unknown): string {
@@ -379,6 +381,40 @@ function cleanString(value: unknown): string {
 
 function uniqueStrings(values: readonly string[]): string[] {
   return Array.from(new Set(values.map(cleanString).filter(Boolean)))
+}
+
+function jsonByteLength(value: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(value)).byteLength
+}
+
+function splitAccountImportPayloads(
+  accountPayloads: AccountImportPayload[],
+  options: AccountImportOptions,
+): AccountImportPayload[][] {
+  const batches: AccountImportPayload[][] = []
+  let current: AccountImportPayload[] = []
+  for (const payload of accountPayloads) {
+    const candidate = [...current, payload]
+    const request = {
+      tokens: [],
+      accounts: candidate,
+      sync_after_import: options.syncAfterImport ?? true,
+      restore: options.restore ?? false,
+      return_items: options.returnItems ?? false,
+      target_group_id: options.targetGroupId ?? null,
+    }
+    if (
+      current.length > 0
+      && (candidate.length > ACCOUNT_IMPORT_BATCH_MAX_ITEMS || jsonByteLength(request) > ACCOUNT_IMPORT_BATCH_MAX_BYTES)
+    ) {
+      batches.push(current)
+      current = [payload]
+      continue
+    }
+    current = candidate
+  }
+  if (current.length > 0) batches.push(current)
+  return batches
 }
 
 type AccountSelectionPayload =
@@ -809,24 +845,53 @@ export const accountsApi = {
         events: [] as AccountOperationEvent[],
       }
     }
-    const response = await apiClient.post<
-      {
-        tokens: string[]
-        accounts: AccountImportPayload[]
-        sync_after_import: boolean
-        restore: boolean
-        return_items: boolean
-        target_group_id: string | null
-      },
-      AccountMutationResponse
-    >('/api/accounts', {
-      tokens: [],
-      accounts,
-      sync_after_import: options.syncAfterImport ?? true,
-      restore: options.restore ?? false,
-      return_items: options.returnItems ?? false,
-      target_group_id: options.targetGroupId ?? null,
-    })
+    const batches = splitAccountImportPayloads(accounts, options)
+    const response: AccountMutationResponse = {
+      added: 0,
+      skipped: 0,
+      synced: 0,
+      updated_ids: [],
+      removed_ids: [],
+      errors: [],
+      events: [],
+      items: [],
+    }
+    let sequence = 0
+    for (const batch of batches) {
+      const result = await apiClient.post<
+        {
+          tokens: string[]
+          accounts: AccountImportPayload[]
+          sync_after_import: boolean
+          restore: boolean
+          return_items: boolean
+          target_group_id: string | null
+        },
+        AccountMutationResponse
+      >('/api/accounts', {
+        tokens: [],
+        accounts: batch,
+        sync_after_import: options.syncAfterImport ?? true,
+        restore: options.restore ?? false,
+        return_items: options.returnItems ?? false,
+        target_group_id: options.targetGroupId ?? null,
+      })
+      response.added = Number(response.added || 0) + Number(result.added || 0)
+      response.skipped = Number(response.skipped || 0) + Number(result.skipped || 0)
+      response.synced = Number(response.synced || 0) + Number(result.synced || 0)
+      response.updated_ids = Array.from(new Set([...(response.updated_ids || []), ...(result.updated_ids || [])]))
+      response.removed_ids = Array.from(new Set([...(response.removed_ids || []), ...(result.removed_ids || [])]))
+      response.errors = [...(response.errors || []), ...(result.errors || [])]
+      response.events = [
+        ...(response.events || []),
+        ...(result.events || []).map((event) => ({ ...event, sequence: ++sequence })),
+      ]
+      response.items = [...(response.items || []), ...(result.items || [])]
+      response.status = result.status
+      response.status_label = result.status_label
+      response.tone = result.tone
+      response.message = result.message
+    }
     return {
       status: 'ok',
       added: Number(response.added || 0),

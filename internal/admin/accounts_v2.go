@@ -245,6 +245,8 @@ func (h *Handler) importAccounts(w http.ResponseWriter, r *http.Request) {
 		Accounts        []map[string]any `json:"accounts"`
 		SyncAfterImport *bool            `json:"sync_after_import"`
 		Refresh         *bool            `json:"refresh"`
+		Restore         bool             `json:"restore"`
+		TargetGroupID   *string          `json:"target_group_id"`
 		ReturnItems     bool             `json:"return_items"`
 	}
 	if !decodeJSON(w, r, &input) {
@@ -263,16 +265,8 @@ func (h *Handler) importAccounts(w http.ResponseWriter, r *http.Request) {
 	targets := []target{}
 	seen := map[string]bool{}
 	for _, account := range input.Accounts {
+		account = normalizeImportedAccountData(account, input.Restore)
 		token := firstText(account, "access_token", "accessToken", "token")
-		if token == "" {
-			for _, key := range []string{"credentials", "credential", "tokens", "auth"} {
-				if nested, ok := account[key].(map[string]any); ok {
-					if token = firstText(nested, "access_token", "accessToken", "token"); token != "" {
-						break
-					}
-				}
-			}
-		}
 		if token == "" || seen[token] {
 			continue
 		}
@@ -283,7 +277,7 @@ func (h *Handler) importAccounts(w http.ResponseWriter, r *http.Request) {
 		token = strings.TrimSpace(token)
 		if token != "" && !seen[token] {
 			seen[token] = true
-			targets = append(targets, target{token: token, data: map[string]any{}})
+			targets = append(targets, target{token: token, data: normalizeImportedAccountData(map[string]any{"access_token": token}, input.Restore)})
 		}
 	}
 	if len(targets) == 0 {
@@ -294,7 +288,15 @@ func (h *Handler) importAccounts(w http.ResponseWriter, r *http.Request) {
 	added, skipped, synced := 0, 0, 0
 	errorsList := []map[string]string{}
 	saved := []UpstreamAccount{}
+	updatedIDs := []string{}
 	for _, target := range targets {
+		if input.TargetGroupID != nil {
+			groupID := strings.TrimSpace(*input.TargetGroupID)
+			if groupID == "__ungrouped__" {
+				groupID = ""
+			}
+			target.data["group_id"] = groupID
+		}
 		account, inserted, err := h.store.SaveUpstreamAccount(target.token, target.data)
 		if err != nil {
 			errorsList = append(errorsList, map[string]string{"id": managementIDForToken(target.token), "code": "import_failed", "message": err.Error()})
@@ -306,6 +308,7 @@ func (h *Handler) importAccounts(w http.ResponseWriter, r *http.Request) {
 			skipped++
 		}
 		saved = append(saved, account)
+		updatedIDs = append(updatedIDs, account.ManagementID)
 	}
 	if syncAfter && len(saved) > 0 {
 		effective, _, _, _ := h.store.settingsSnapshot()
@@ -343,7 +346,7 @@ func (h *Handler) importAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, h.store.accountProjection(account))
 	}
-	payload := accountMutationPayload(added, skipped, synced, 0, 0, len(errorsList), items, nil, errorsList, "导入完成", "账号导入完成")
+	payload := accountMutationPayload(added, skipped, synced, 0, 0, len(errorsList), items, updatedIDs, errorsList, "导入完成", "账号导入完成")
 	if input.ReturnItems {
 		payload["items"] = items
 	}
@@ -1325,12 +1328,10 @@ func (h *Handler) syncAccountOnce(account *UpstreamAccount) error {
 	if limits, ok := quotaPayload["limits_progress"].([]any); ok {
 		for _, raw := range limits {
 			item, _ := raw.(map[string]any)
-			if firstText(item, "feature_name") == "image_gen" {
+			if remaining, reset, matched := imageQuotaLimit(item); matched {
 				quotaKnown = true
-				if remaining, ok := item["remaining"].(float64); ok && remaining > 0 {
-					quota = remaining
-				}
-				if reset := firstText(item, "reset_after"); reset != "" {
+				quota = remaining
+				if reset != "" {
 					account.Data["restore_at"] = reset
 				}
 			}
@@ -1639,20 +1640,12 @@ func (h *Handler) runSessionAutoImport(stored, settings map[string]any) error {
 	}
 	added, skipped, synced := 0, 0, 0
 	for _, raw := range payload.Accounts {
-		token := firstText(raw, "access_token", "accessToken", "token")
-		if token == "" {
-			for _, key := range []string{"credentials", "credential", "tokens", "auth"} {
-				if nested, ok := raw[key].(map[string]any); ok {
-					if token = firstText(nested, "access_token", "accessToken", "token"); token != "" {
-						break
-					}
-				}
-			}
-		}
+		credentials := importCredentials(raw)
+		token := credentials["access_token"]
 		if token == "" {
 			continue
 		}
-		account, inserted, err := h.store.SaveUpstreamAccount(token, raw)
+		account, inserted, err := h.store.SaveUpstreamAccount(token, normalizeImportedAccountData(raw, false))
 		if err != nil {
 			continue
 		}

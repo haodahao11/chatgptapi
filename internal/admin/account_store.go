@@ -626,6 +626,23 @@ func (s *Store) SaveUpstreamAccount(token string, data map[string]any) (Upstream
 	for key, value := range data {
 		copyData[key] = value
 	}
+	// 导入更新只覆盖本次提供的字段，保留已有的额度、状态和运行时诊断。
+	// 这样普通 JSON、完整备份和远程导入都不会因为字段缺失而清空账号生命周期。
+	managementID := managementIDForToken(token)
+	var existingData map[string]any
+	if encodedExisting := ""; s.db.QueryRow(`SELECT data FROM upstream_accounts WHERE management_id=?`, managementID).Scan(&encodedExisting) == nil {
+		_ = json.Unmarshal([]byte(encodedExisting), &existingData)
+		if existingData != nil {
+			merged := make(map[string]any, len(existingData)+len(copyData))
+			for key, value := range existingData {
+				merged[key] = value
+			}
+			for key, value := range copyData {
+				merged[key] = value
+			}
+			copyData = merged
+		}
+	}
 	copyData["access_token"] = token
 	if _, exists := copyData["status"]; !exists {
 		copyData["status"] = "正常"
@@ -645,7 +662,6 @@ func (s *Store) SaveUpstreamAccount(token string, data map[string]any) (Upstream
 		return UpstreamAccount{}, false, fmt.Errorf("账号数据编码失败：%w", err)
 	}
 	refreshToken, _ := copyData["refresh_token"].(string)
-	managementID := managementIDForToken(token)
 	now := time.Now().UTC().Format(time.RFC3339)
 	result, err := s.db.Exec(`INSERT OR IGNORE INTO upstream_accounts(management_id,access_token,refresh_token,data,created_at,updated_at) VALUES(?,?,?,?,?,?)`, managementID, token, refreshToken, string(encoded), now, now)
 	if err != nil {

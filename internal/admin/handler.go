@@ -864,9 +864,15 @@ func (h *Handler) serveWeb(w http.ResponseWriter, r *http.Request) {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, target any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	// 管理面板的账号、备份和远程导入都可能包含较多凭据。保持上限，
+	// 同时由前端按批次发送，避免一次请求占用过多内存。
+	r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
 	decoder := json.NewDecoder(r.Body)
 	if err := decoder.Decode(target); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "request body too large") {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "请求内容超过 32 MiB，请分批处理"})
+			return false
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求内容无效"})
 		return false
 	}

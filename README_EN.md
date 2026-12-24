@@ -2,7 +2,15 @@
 
 The Go rewrite of ChatGPTAPI. It provides an OpenAI-compatible API and the management console, including accounts, chat, image generation, logs, settings, user keys, and image storage.
 
-Use `deploy/install.sh` for the Docker deployment. The installer generates an `sk-` prefixed administrator key. Runtime data stays under `data/` and is reused across image updates.
+Use `deploy/install.sh` for the Docker deployment. The installer generates an administrator key. Runtime data stays under `data/` and is reused across image updates.
+
+## Batch account import and quota synchronization
+
+Account management supports batch import from plain JSON, full backups, Session, CPA, and Sub2API. The console automatically splits submissions into batches of at most 200 accounts and 4 MiB of request JSON. The server accepts management JSON bodies up to 32 MiB and returns HTTP 413 with a batching hint when the limit is exceeded.
+
+Import records can store Access Token, Refresh Token, and ID Token at the root or inside `credentials`, `credential`, `tokens`, or `auth`. Imports can target an account group, with `__ungrouped__` representing the ungrouped state. Re-importing updates fields supplied by the new record while preserving existing quota, status, and runtime diagnostics.
+
+Account synchronization and quota refresh validate the request before contacting upstream services. Quota parsing supports `image_gen`, `image_generation`, `image`, and `images`, numeric or string remaining values, and multiple reset-time field names.
 
 ## User key quotas and request limits
 

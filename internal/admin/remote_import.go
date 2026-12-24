@@ -410,23 +410,17 @@ func (h *Handler) runCPAImport(id string, pool map[string]any, names []string, t
 			appendImportError(job, "fetch", name, err)
 			continue
 		}
-		token := firstText(payload, "access_token", "accessToken", "token")
-		refresh := firstText(payload, "refresh_token", "refreshToken")
-		if token == "" {
-			for _, key := range []string{"credentials", "credential", "tokens", "auth"} {
-				if nested, ok := payload[key].(map[string]any); ok {
-					if token = firstText(nested, "access_token", "accessToken", "token"); token != "" {
-						refresh = firstText(nested, "refresh_token", "refreshToken")
-						break
-					}
-				}
-			}
-		}
+		credentials := importCredentials(payload)
+		token, refresh := credentials["access_token"], credentials["refresh_token"]
 		if token == "" {
 			appendImportError(job, "fetch", name, errors.New("远程凭据缺少 access_token"))
 			continue
 		}
-		data := map[string]any{"source_type": "web", "refresh_token": refresh}
+		data := normalizeImportedAccountData(payload, false)
+		data["source_type"] = "web"
+		if refresh != "" {
+			data["refresh_token"] = refresh
+		}
 		if targetGroupID != "" {
 			data["group_id"] = targetGroupID
 		}
@@ -796,6 +790,9 @@ func (h *Handler) fetchSub2AccountToken(server map[string]any, id string) (strin
 		account = data
 	}
 	meta := map[string]any{"email": firstText(account, "email", "name"), "type": firstText(account, "plan_type", "planType", "type")}
+	for key, value := range importCredentials(account) {
+		meta[key] = value
+	}
 	return token, meta, nil
 }
 
@@ -897,7 +894,8 @@ func (h *Handler) runSub2Import(id string, server map[string]any, accountIDs []s
 			appendImportError(job, "fetch", accountID, err)
 			continue
 		}
-		data := map[string]any{"source_type": "codex"}
+		data := normalizeImportedAccountData(meta, false)
+		data["source_type"] = "codex"
 		for key, value := range meta {
 			data[key] = value
 		}
