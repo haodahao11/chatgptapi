@@ -43,6 +43,7 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	var body []byte
 	var input map[string]any
+	var err error
 	model := "gpt-image-2"
 	prompt := ""
 	n := 1

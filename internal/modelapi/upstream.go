@@ -1101,7 +1101,7 @@ func (h *Handler) acquireConcurrency(identity requestIdentity) (func(), error) {
 	if identity.Admin || limit <= 0 {
 		return func() {}, nil
 	}
-	release, acquired := store.TryAcquireUserKeyConcurrency(identity.Key.ID, limit)
+	release, acquired := h.store.TryAcquireUserKeyConcurrency(identity.Key.ID, limit)
 	if !acquired {
 		return nil, admin.ErrUserKeyConcurrencyLimit
 	}
