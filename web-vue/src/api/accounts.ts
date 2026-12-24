@@ -433,6 +433,34 @@ function selectionPayload(target: AccountSelectionTarget): AccountSelectionPaylo
   }
 }
 
+function mergeAccountOperationTone(
+  current: AccountOperationTone | undefined,
+  next: AccountOperationTone | undefined,
+): AccountOperationTone | undefined {
+  if (!next) return current
+  if (!current) return next
+  const priority: Record<AccountOperationTone, number> = { info: 0, success: 1, warning: 2, danger: 3 }
+  return priority[next] > priority[current] ? next : current
+}
+
+function mergeAccountOperationSummaryItems(
+  target: Map<string, AccountOperationSummaryItem>,
+  incoming: AccountOperationSummaryItem[] | undefined,
+) {
+  for (const item of incoming || []) {
+    const existing = target.get(item.key)
+    if (!existing) {
+      target.set(item.key, { ...item })
+      continue
+    }
+    if (typeof existing.value === 'number' && typeof item.value === 'number') {
+      target.set(item.key, { ...existing, value: existing.value + item.value })
+      continue
+    }
+    target.set(item.key, { ...item })
+  }
+}
+
 function mutationProgress(
   response: AccountMutationResponse,
   total: number,
@@ -850,12 +878,17 @@ export const accountsApi = {
       added: 0,
       skipped: 0,
       synced: 0,
+      refreshed: 0,
+      updated: 0,
+      removed: 0,
       updated_ids: [],
       removed_ids: [],
       errors: [],
       events: [],
+      summary_items: [],
       items: [],
     }
+    const summaryItems = new Map<string, AccountOperationSummaryItem>()
     let sequence = 0
     for (const batch of batches) {
       const result = await apiClient.post<
@@ -879,6 +912,9 @@ export const accountsApi = {
       response.added = Number(response.added || 0) + Number(result.added || 0)
       response.skipped = Number(response.skipped || 0) + Number(result.skipped || 0)
       response.synced = Number(response.synced || 0) + Number(result.synced || 0)
+      response.refreshed = Number(response.refreshed || 0) + Number(result.refreshed || 0)
+      response.updated = Number(response.updated || 0) + Number(result.updated || 0)
+      response.removed = Number(response.removed || 0) + Number(result.removed || 0)
       response.updated_ids = Array.from(new Set([...(response.updated_ids || []), ...(result.updated_ids || [])]))
       response.removed_ids = Array.from(new Set([...(response.removed_ids || []), ...(result.removed_ids || [])]))
       response.errors = [...(response.errors || []), ...(result.errors || [])]
@@ -887,11 +923,17 @@ export const accountsApi = {
         ...(result.events || []).map((event) => ({ ...event, sequence: ++sequence })),
       ]
       response.items = [...(response.items || []), ...(result.items || [])]
+      mergeAccountOperationSummaryItems(summaryItems, result.summary_items)
+      response.summary_items = Array.from(summaryItems.values())
       response.status = result.status
-      response.status_label = result.status_label
-      response.tone = result.tone
-      response.message = result.message
+      response.status_label = result.status_label || response.status_label
+      response.tone = mergeAccountOperationTone(response.tone, result.tone)
+      response.message = result.message || response.message
     }
+    const progressTotal = Math.max(
+      Number(response.updated || 0) + Number(response.removed || 0),
+      Number(response.added || 0) + Number(response.skipped || 0),
+    )
     return {
       status: 'ok',
       added: Number(response.added || 0),
@@ -901,7 +943,7 @@ export const accountsApi = {
       removed_ids: response.removed_ids || [],
       errors: mutationErrorTexts(response.errors),
       events: response.events || [],
-      progress: mutationProgress(response, Math.max(0, Number(response.updated || 0) + Number(response.removed || 0))),
+      progress: mutationProgress(response, progressTotal),
     }
   },
 

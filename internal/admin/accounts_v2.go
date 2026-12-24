@@ -347,8 +347,8 @@ func (h *Handler) importAccounts(w http.ResponseWriter, r *http.Request) {
 		items = append(items, h.store.accountProjection(account))
 	}
 	payload := accountMutationPayload(added, skipped, synced, 0, 0, len(errorsList), items, updatedIDs, errorsList, "导入完成", "账号导入完成")
-	if input.ReturnItems {
-		payload["items"] = items
+	if !input.ReturnItems {
+		delete(payload, "items")
 	}
 	writeJSON(w, http.StatusOK, payload)
 }
