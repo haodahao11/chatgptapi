@@ -26,6 +26,10 @@ The `v3.3.45` Compose configuration does not include the Docker socket and deplo
 
 Mounting the Docker socket grants the container elevated host privileges. Protect the administrator key and set `CHATGPT2API_UPDATE_ENABLED=false` to disable the one-click update endpoint.
 
+## User key model catalog access
+
+A valid administrator key or user key can call `GET /api/model-catalog` so the user workspace can load available chat and image models. Model management, system settings, account management, and other administrator endpoints still require the administrator key. An authenticated regular user receives HTTP 403 on administrator endpoints, while an unauthenticated request receives HTTP 401.
+
 ## User key quotas and request limits
 
 Each user key can have separate chat and image quotas plus a concurrency limit. Required quota is reserved atomically before an upstream call, so concurrent requests cannot collectively exceed the remaining balance. Image requests reserve quota for the final requested image count.

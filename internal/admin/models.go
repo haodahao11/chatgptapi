@@ -204,14 +204,27 @@ func (h *Handler) modelManagementView() map[string]any {
 }
 
 func (h *Handler) serveModelCatalog(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/model-catalog" {
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w)
+			return
+		}
+		if h.identity(r) == "" {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "未授权"})
+			return
+		}
+		writeJSON(w, http.StatusOK, h.modelCatalogView())
+		return
+	}
 	if !h.authorized(r) {
+		if h.identity(r) != "" {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "需要管理员权限才能执行这个操作"})
+			return
+		}
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "未授权"})
 		return
 	}
 	switch {
-	case r.URL.Path == "/api/model-catalog" && r.Method == http.MethodGet:
-		writeJSON(w, http.StatusOK, h.modelCatalogView())
-		return
 	case r.URL.Path == "/api/model-catalog/management" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, h.modelManagementView())
 		return
