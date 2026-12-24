@@ -10,6 +10,22 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 首次安装会生成管理员密钥，并保存到安装目录 `.env`。管理员密钥不要求 `sk-` 前缀。数据保存在安装目录的 `data/`，更新镜像或重新创建容器不会删除该目录。安装脚本会将 `data/` 所有者设置为容器用户 `chatgptapi`（UID `100`、GID `101`），确保 SQLite 可以正常创建和写入数据库。
 
+安装脚本默认进入交互式配置，会依次询问部署目录、Web/API 端口、线程池容量和管理员密钥。管理员密钥留空会自动生成随机密钥；脚本会自动检测已有 Go 数据目录、旧 `docker run` 容器和 Docker socket GID，并配置面板一键更新。旧 `docker run` 容器切换到 Compose 前会先询问，`data/` 不会被删除。
+
+非交互安装：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/install.sh | sudo NON_INTERACTIVE=1 INSTALL_DIR=/opt/chatgpt2api bash
+```
+
+自动化安装并允许删除同名旧容器：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/install.sh | sudo bash -s -- --yes
+```
+
+常用参数：`--install-dir`、`--port`、`--thread-tokens`、`--auth-key`、`--image`、`--branch`、`--disable-update`。使用 `--help` 查看完整说明。
+
 ## 面板一键更新
 
 发现新版本后，管理员可以在版本弹窗点击“立即更新”。服务会启动一个独立的一次性更新容器，由它执行 `docker compose pull && docker compose up -d`。更新容器不属于 Compose 主服务，因此主容器重建期间更新流程不会中断；新版本启动后页面会自动刷新。

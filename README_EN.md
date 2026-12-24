@@ -4,6 +4,22 @@ The Go rewrite of ChatGPTAPI. It provides an OpenAI-compatible API and the manag
 
 Use `deploy/install.sh` for the Docker deployment. The installer generates an administrator key and sets the `data/` owner to the container user `chatgptapi` (UID `100`, GID `101`) so SQLite can create and write its database. Runtime data stays under `data/` and is reused across image updates.
 
+The installer runs interactively by default. It asks for the deployment directory, Web/API port, thread pool capacity, and administrator key. Leave the key empty to generate a random key. It also detects existing Go data, old `docker run` containers, and the Docker socket GID, then configures one-click updates. Switching an old `docker run` container to Compose requires confirmation and preserves `data/`.
+
+Non-interactive installation:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/install.sh | sudo NON_INTERACTIVE=1 INSTALL_DIR=/opt/chatgpt2api bash
+```
+
+Automated installation that also permits replacing a same-name manual container:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/install.sh | sudo bash -s -- --yes
+```
+
+Useful flags include `--install-dir`, `--port`, `--thread-tokens`, `--auth-key`, `--image`, `--branch`, and `--disable-update`. Run with `--help` for the full list.
+
 ## Batch account import and quota synchronization
 
 Account management supports batch import from plain JSON, full backups, Session, CPA, and Sub2API. The console automatically splits submissions into batches of at most 200 accounts and 4 MiB of request JSON. The server accepts management JSON bodies up to 32 MiB and returns HTTP 413 with a batching hint when the limit is exceeded.

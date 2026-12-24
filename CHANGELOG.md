@@ -1,5 +1,18 @@
 # 更新日志
 
+## 3.3.50 - 交互式 Docker 安装
+
+### [新增]
+
+- 安装脚本支持交互式选择部署目录、端口、线程池容量和管理员密钥；管理员密钥留空会自动生成随机密钥。
+- 自动检测已有 Go 数据目录和旧 `docker run` 容器，切换 Compose 前提示删除旧容器并保留 `data/`。
+- 自动配置 Docker socket GID、部署目录和面板一键更新。
+
+### [优化]
+
+- 支持 `--install-dir`、`--port`、`--thread-tokens`、`--auth-key`、`--image`、`--branch`、`--yes`、`--non-interactive` 和 `--disable-update` 参数。
+- README 补充交互式安装、非交互安装和旧容器迁移说明。
+
 ## 3.3.49 - 用户密钥模型目录权限修复
 
 ### [修复]

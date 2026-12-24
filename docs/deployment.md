@@ -4,7 +4,9 @@ Status: current
 
 ## 首次 Docker 部署
 
-执行 `deploy/install.sh`。脚本会创建安装目录、将 `data/` 所有者设置为容器用户 `chatgptapi`（UID `100`、GID `101`）、生成管理员密钥、写入 `.env`，然后拉取并启动 Docker 镜像。管理员密钥不要求 `sk-` 前缀，用户 Key 仍使用 `sk-` 前缀。
+执行 `deploy/install.sh`。脚本默认交互式询问部署目录、端口、线程池容量和管理员密钥；管理员密钥留空会自动生成随机密钥。脚本会创建安装目录、将 `data/` 所有者设置为容器用户 `chatgptapi`（UID `100`、GID `101`）、写入 `.env`，自动配置 Docker socket GID 和面板一键更新，然后拉取并启动 Docker 镜像。管理员密钥不要求 `sk-` 前缀，用户 Key 仍使用 `sk-` 前缀。
+
+非交互部署可使用 `NON_INTERACTIVE=1`，自动化切换同名旧容器可使用 `--yes`。脚本检测到旧 `docker run` 容器时会先提示，`data/` 不会被删除。
 
 ## 数据持久化
 
