@@ -3,12 +3,41 @@ package admin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
 )
 
 var ErrUserKeyConcurrencyLimit = errors.New("用户密钥并发已达到上限")
+
+type UserKeyConcurrency struct {
+	Current *int64 `json:"current"`
+	Label   string `json:"label"`
+	Tone    string `json:"tone"`
+}
+
+// applyUserKeyConcurrency 在一次锁快照中生成列表所需的占用投影。
+func (s *Store) applyUserKeyConcurrency(items []ManagedUserKey) {
+	s.userKeyConcurrencyMu.Lock()
+	defer s.userKeyConcurrencyMu.Unlock()
+
+	for index := range items {
+		limit := items[index].ConcurrencyLimit
+		if limit <= 0 {
+			items[index].Concurrency = &UserKeyConcurrency{Label: "不限", Tone: "muted"}
+			continue
+		}
+		current := s.userKeyConcurrency[items[index].ID]
+		label := fmt.Sprintf("%d / %d", current, limit)
+		tone := "muted"
+		if current >= limit {
+			label += " · 已满"
+			tone = "warning"
+		}
+		items[index].Concurrency = &UserKeyConcurrency{Current: &current, Label: label, Tone: tone}
+	}
+}
 
 type userKeyRateState struct {
 	tokens    float64

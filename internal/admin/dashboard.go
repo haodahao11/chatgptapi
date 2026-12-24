@@ -3,8 +3,6 @@ package admin
 import (
 	"database/sql"
 	"fmt"
-	"os"
-	"runtime"
 	"time"
 )
 
@@ -94,20 +92,6 @@ func (h *Handler) dashboard() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	startedAt := h.startedAt.In(beijingTime).Format(time.RFC3339)
-	hostname, err := os.Hostname()
-	if err != nil {
-		hostname = "unknown"
-	}
-	var memory runtime.MemStats
-	runtime.ReadMemStats(&memory)
-	processMemory, processMemoryPercent, memoryPercent := systemRuntimeMetrics(int64(memory.Sys))
-	var storagePercent *float64
-	if total, available, storageErr := diskSpaceBytes(h.store.dataDirectory); storageErr == nil && total > 0 {
-		value := float64(total-available) * 100 / float64(total)
-		storagePercent = &value
-	}
-
 	ranges, _, _, _, err := h.dashboardCallMetrics()
 	if err != nil {
 		return nil, err
@@ -163,7 +147,7 @@ func (h *Handler) dashboard() (map[string]any, error) {
 		"version":    appVersion,
 		"meta":       map[string]any{"schema_version": 5, "generated_at": time.Now().In(beijingTime).Format(time.RFC3339), "available_ranges": []string{"24h", "7d", "30d"}},
 		"metrics":    dashboardMetrics{Status: status, Ready: metricsReady, Stale: !metricsReady, Source: "go-sqlite-live", RetentionDays: 30},
-		"runtime":    dashboardRuntime{RuntimeMode: "native", InstanceName: hostname, Distribution: runtime.GOOS, KernelVersion: "", Architecture: runtime.GOARCH, PythonVersion: runtime.Version(), CPUCapacity: float64(runtime.NumCPU()), ServiceStartedAt: startedAt, ServiceUptimeSeconds: int64(time.Since(h.startedAt).Seconds()), ProcessMemoryBytes: &processMemory, ProcessMemoryPercent: processMemoryPercent, MemoryScope: "system", MemoryPercent: memoryPercent, StoragePercent: storagePercent},
+		"runtime":    runtimeEnvironmentSnapshot(h.store.dataDirectory),
 		"operations": map[string]int{"active_requests": len(h.store.ListActiveCalls())},
 		"accounts":   map[string]any{"total": accountCounts.total, "cumulative_total": accountCounts.total, "active": accountCounts.active, "limited": accountCounts.limited, "abnormal": accountCounts.abnormal, "disabled": accountCounts.disabled, "total_quota": totalQuota, "unlimited_quota_count": unlimitedQuota, "unknown_quota_count": unknownQuota, "total_success": totalSuccess, "total_fail": totalFail, "by_type": byType, "healthy": accountHealthy},
 		// 与 Python 概览一致：只投影配置，不在概览轮询时检查图片存储或扫描图片目录。

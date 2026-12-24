@@ -43,6 +43,7 @@ type ManagedUserKey struct {
 	ChatUsed         int64   `json:"chat_used"`
 	ImageUsed        int64   `json:"image_used"`
 	ConcurrencyLimit int64   `json:"concurrency_limit"`
+	Concurrency      *UserKeyConcurrency `json:"concurrency"`
 	ImageCooldown    any     `json:"image_cooldown,omitempty"`
 	KeyValue         string  `json:"key_value,omitempty"`
 	CreatedAt        string  `json:"created_at"`
@@ -305,6 +306,7 @@ func (s *Store) ListManagedUserKeys(keyword string) ([]ManagedUserKey, error) {
 	for index := range items {
 		s.applyUserKeyCooldownState(&items[index], enabled, states[items[index].ID])
 	}
+	s.applyUserKeyConcurrency(items)
 	return items, nil
 }
 
@@ -452,6 +454,38 @@ func (s *Store) getManagedUserKey(id string) (ManagedUserKey, error) {
 	}
 	s.applyUserKeyCooldown(&item)
 	return item, err
+}
+
+// userKeyLogName 仅读取可展示名称与已保存的脱敏前缀，避免日志路径解密或记录原始 Key。
+func (s *Store) userKeyLogName(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return "用户密钥"
+	}
+	var name, prefix string
+	err := s.db.QueryRow(`SELECT name,key_prefix FROM user_keys WHERE id=?`, id).Scan(&name, &prefix)
+	if err != nil {
+		return "用户密钥"
+	}
+	name = strings.TrimSpace(name)
+	if name != "" {
+		return name
+	}
+	if prefix = strings.TrimSpace(prefix); prefix != "" {
+		return prefix
+	}
+	return "用户密钥"
+}
+
+func (s *Store) normalizeLegacyUserKeyLogName(data map[string]any) {
+	if data == nil || textValue(data["role"]) != "user" {
+		return
+	}
+	id := textValue(data["key_id"])
+	keyName := textValue(data["key_name"])
+	if id != "" && (keyName == "" || keyName == id) {
+		data["key_name"] = s.userKeyLogName(id)
+	}
 }
 
 func (s *Store) DeleteUserKeyString(id string) error {

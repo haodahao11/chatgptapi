@@ -890,7 +890,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 	role, keyName := "admin", "管理员"
 	owner := textValue(task["owner_id"])
 	if owner != "" && owner != "admin" {
-		role, keyName = "user", owner
+		role, keyName = "user", h.store.userKeyLogName(owner)
 	}
 	activeID := h.store.RegisterActiveCall(endpoint, textValue(task["model"]), "", keyName, role)
 	task["active_call_id"] = activeID
@@ -931,12 +931,26 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 	var lastAttemptAccount *UpstreamAccount
 	attempts := 0
 	attemptDetails := make([]any, 0, maxAttempts)
+	slotAttemptCounts := make(map[int]int, requested)
+	attemptSlot := 1
 	attemptedTargets := make([]bool, len(targets))
 	waitTimeoutSecs := toInt(effective["image_stream_timeout_secs"], 80) + toInt(effective["image_poll_timeout_secs"], 60) + 30
 	if waitTimeoutSecs < 30 {
 		waitTimeoutSecs = 30
 	}
 	waitDeadline := start.Add(time.Duration(waitTimeoutSecs) * time.Second)
+	markPreviousSlotAttemptSwitched := func(slot int) {
+		for index := len(attemptDetails) - 1; index >= 0; index-- {
+			previous, ok := attemptDetails[index].(map[string]any)
+			if !ok || toInt(previous["slot"], 0) != slot {
+				continue
+			}
+			if textValue(previous["outcome"]) != "success" {
+				previous["switched_account"] = true
+			}
+			return
+		}
+	}
 	for attempts < maxAttempts {
 		stopSwitching := false
 		for targetIndex := 0; targetIndex < len(targets); targetIndex++ {
@@ -974,13 +988,11 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 			}
 			attemptedTargets[targetIndex] = true
 			attempts++
-			if attempts > 1 && len(attemptDetails) > 0 {
-				if previous, ok := attemptDetails[len(attemptDetails)-1].(map[string]any); ok {
-					previous["switched_account"] = true
-				}
-			}
+			attemptSlot = min(requested, len(results)+1)
+			markPreviousSlotAttemptSwitched(attemptSlot)
 			attemptEvents := []map[string]any{}
 			attemptUpstreamTimings := map[string]int{}
+			slotResultStart := len(results)
 			recordAttemptStage := func(stage string) {
 				progressStage := imageTaskStageCode(stage)
 				activeStage := progressStage
@@ -1010,6 +1022,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				h.store.UpdateActiveCall(activeID, accountEmail)
 			}
 			attemptFinished := false
+			chatGenerationAttempt := false
 			finishAttempt := func(outcome, code, message string, statusCode int) {
 				attemptFinished = true
 				finishedAt := time.Now()
@@ -1034,16 +1047,30 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				if normalizedOutcome == "success" {
 					resultStatus = "success"
 				}
-				attemptDetails = append(attemptDetails, map[string]any{
-					"slot": 1, "attempt": attempts, "account_email": accountEmail,
-					"conversation_id":  textValue(task["conversation_id"]),
-					"switched_account": false, "status": outcome, "outcome": normalizedOutcome,
-					"result_status": resultStatus, "error_code": code, "public_error": cleanMessage,
-					"status_code": statusCode, "duration_ms": duration, "timings_ms": timings,
-					"monitor": map[string]any{
-						"metrics": timings, "events": compactRequestEvents(attemptEvents, 40), "step_states": states,
-					},
-				})
+				slotCount := max(1, requested-len(results))
+				if target.ChatGPT != nil && chatGenerationAttempt {
+					slotCount = 1
+					if normalizedOutcome == "success" {
+						slotCount = max(1, len(results)-slotResultStart)
+					}
+				} else if normalizedOutcome == "success" {
+					slotCount = max(1, len(results)-slotResultStart)
+				}
+				for offset := 0; offset < slotCount; offset++ {
+					slot := attemptSlot + offset
+					slotAttemptCounts[slot]++
+					attemptDetails = append(attemptDetails, map[string]any{
+						"slot": slot, "attempt": slotAttemptCounts[slot], "account_email": accountEmail,
+						"conversation_id":  textValue(task["conversation_id"]),
+						"switched_account": false, "status": outcome, "outcome": normalizedOutcome,
+						"result_status": resultStatus, "error_code": code, "public_error": cleanMessage,
+						"status_code": statusCode, "duration_ms": duration, "timings_ms": timings,
+						"monitor": map[string]any{
+							"metrics": timings, "events": compactRequestEvents(attemptEvents, 40), "step_states": states,
+						},
+					})
+				}
+				chatGenerationAttempt = false
 			}
 			if target.ChatGPT != nil {
 				target.ChatGPT.ImageStageCallback = func(stage string) {
@@ -1066,7 +1093,15 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				}
 				extension := normalizeImageExtension(textValue(task["output_format"]))
 				terminalFailure := false
-				for generation := 0; generation < requested && len(results) < requested; generation++ {
+				for generation := len(results); generation < requested && len(results) < requested; generation++ {
+					attemptSlot = generation + 1
+					markPreviousSlotAttemptSwitched(attemptSlot)
+					attemptStart = time.Now()
+					attemptEvents = []map[string]any{{"time": beijingTimestamp(attemptStart), "event": "image_getting_account", "label": "等待账号", "status": "running"}}
+					attemptUpstreamTimings = map[string]int{}
+					attemptFinished = false
+					slotResultStart = len(results)
+					chatGenerationAttempt = true
 					images, conversationID, err := target.ChatGPT.GenerateImageWithConversation(h.taskContext(), generationPrompt, textValue(task["model"]), references)
 					accumulateImageAttemptTimings(attemptUpstreamTimings, target.ChatGPT.LastImageTimings)
 					for key, value := range target.ChatGPT.LastImageTimings {
@@ -1134,22 +1169,29 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 						}
 						break
 					}
+					generationSucceeded := false
 					for _, image := range images {
+						if len(results) >= requested {
+							break
+						}
 						recordAttemptStage("resolving")
 						if item, ok, saveErr := h.saveTaskImage(task, prompt, image.Data, extension, prompt); ok {
 							recordAttemptStage("delivering")
 							results = append(results, item)
+							generationSucceeded = true
 						} else if saveErr != nil {
 							lastErrorCode, lastError = "image_save_failed", saveErr.Error()
 						}
 					}
-				}
-				if len(results) > 0 {
-					recordAttemptStage("delivering")
-					lastErrorCode, lastError = "", ""
-					finishAttempt("success", "", "", 200)
-				} else if lastError != "" && !attemptFinished {
-					finishAttempt("failed", lastErrorCode, lastError, imageFailureStatusCode(lastErrorCode))
+					if generationSucceeded {
+						finishAttempt("success", "", "", 200)
+					} else if !attemptFinished {
+						if lastErrorCode == "" || lastError == "" {
+							lastErrorCode, lastError = "no_image_generated", "上游未返回图片"
+						}
+						finishAttempt("failed", lastErrorCode, lastError, imageFailureStatusCode(lastErrorCode))
+						break
+					}
 				}
 				release()
 				if terminalFailure {
@@ -1162,6 +1204,10 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				continue
 			}
 			var requestBody io.Reader = bytes.NewReader(originalBody)
+			attemptSlot = 1
+			for slot := len(results) + 1; slot <= requested; slot++ {
+				markPreviousSlotAttemptSwitched(slot)
+			}
 			recordAttemptStage("generating")
 			var editBody *os.File
 			if bodyFile != "" {
@@ -1627,6 +1673,17 @@ func (h *Handler) updateImageTaskStage(task map[string]any, stage string) {
 	}
 }
 
+func countSwitchedImageAttempts(attemptDetails []any) int {
+	count := 0
+	for _, raw := range attemptDetails {
+		attempt, ok := raw.(map[string]any)
+		if ok && imageTaskBool(attempt["switched_account"]) {
+			count++
+		}
+	}
+	return count
+}
+
 // recordImageTaskCall 将工作台生图的终态投影到统一调用日志。
 // 工作台任务与公开 API 共用同一份日志契约，避免只在任务列表可见而日志页缺失。
 func (h *Handler) recordImageTaskCall(task map[string]any, status, errorCode, publicError string, results []any, start time.Time, attemptDetails []any) {
@@ -1671,6 +1728,8 @@ func (h *Handler) recordImageTaskCall(task map[string]any, status, errorCode, pu
 	keyName := textValue(task["owner_id"])
 	if keyName == "" || keyName == "admin" {
 		keyName = "管理员"
+	} else {
+		keyName = h.store.userKeyLogName(keyName)
 	}
 	summaryPrefix := "文生图"
 	if editTask := textValue(task["mode"]) == "edit"; editTask {
@@ -1707,7 +1766,7 @@ func (h *Handler) recordImageTaskCall(task map[string]any, status, errorCode, pu
 		"image_failed_count":    max(0, requested-succeeded),
 		"image_result_status":   resultStatus,
 		"attempt_count":         max(1, len(attemptDetails)),
-		"switch_count":          max(0, len(attemptDetails)-1),
+		"switch_count":          countSwitchedImageAttempts(attemptDetails),
 		"width":                 maxWidth,
 		"height":                maxHeight,
 		"request_meta":          map[string]any{"size": task["size"], "quality": task["quality"], "output_format": task["output_format"], "response_format": task["response_format"], "n": requested},

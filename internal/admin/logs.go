@@ -216,6 +216,7 @@ func (s *Store) RecordCall(data map[string]any) error {
 	if _, ok := data["duration_ms"]; !ok {
 		data["duration_ms"] = 0
 	}
+	s.normalizeLegacyUserKeyLogName(data)
 	ensureCallProjection(data)
 	encoded, err := json.Marshal(data)
 	if err != nil {
@@ -240,6 +241,9 @@ func (s *Store) RecordCall(data map[string]any) error {
 }
 
 func ensureCallProjection(data map[string]any) {
+	if textValue(data["role"]) == "user" && (textValue(data["key_name"]) == "" || textValue(data["key_name"]) == textValue(data["key_id"])) {
+		data["key_name"] = "用户密钥"
+	}
 	outcome := NormalizeCallOutcome(toInt(data["status_code"], 0), textValue(data["outcome"]), fallbackText(textValue(data["error_code"]), textValue(data["failure_code"])))
 	if outcome == "" {
 		outcome = "unknown"
@@ -694,6 +698,7 @@ func (s *Store) getCallRecord(id string) (map[string]any, error) {
 	if err := json.Unmarshal([]byte(raw), &data); err != nil {
 		return nil, err
 	}
+	s.normalizeLegacyUserKeyLogName(data)
 	ensureCallProjection(data)
 	return data, nil
 }
@@ -1125,6 +1130,7 @@ func (h *Handler) serveLogs(w http.ResponseWriter, r *http.Request) {
 			}
 			var item map[string]any
 			if json.Unmarshal([]byte(raw), &item) == nil {
+				h.store.normalizeLegacyUserKeyLogName(item)
 				ensureCallProjection(item)
 				pageByID[id] = item
 			}
@@ -1679,7 +1685,7 @@ func buildDetailPresentation(detail map[string]any) map[string]any {
 	if !identityLivesInAttempts {
 		add("账号", textValue(detail["account_email"]), true, false)
 	}
-	add("密钥", maskLogKey(strings.Join(filterNonEmpty(textValue(detail["key_name"]), textValue(detail["key_id"])), " / ")), false, false)
+	add("密钥", maskLogKey(fallbackText(textValue(detail["key_name"]), textValue(detail["key_id"]))), false, false)
 	add("出口", fallbackText(textValue(detail["egress_label"]), "直连"), false, false)
 	if !identityLivesInAttempts {
 		add("会话 ID", textValue(detail["conversation_id"]), true, false)
@@ -1708,13 +1714,10 @@ func buildDetailPresentation(detail map[string]any) map[string]any {
 	if hasAttemptBreakdown {
 		attemptGroups = buildAttemptGroups(detail)
 	}
-	timings := timelineMetrics(detail)
-	duration := toInt(detail["duration_ms"], toInt(detail["elapsed_ms"], 0))
-	switchCount := toInt(detail["switch_count"], 0)
 	return map[string]any{
 		"primary_fields":        primary,
 		"diagnostic_fields":     diagnostic,
-		"auto_expand_timeline":  textValue(detail["outcome"]) == "failed" || switchCount > 0 || duration >= 180000 || timings["stream_error_ms"] > 0,
+		"auto_expand_timeline":  false,
 		"timeline":              timeline,
 		"has_attempt_breakdown": hasAttemptBreakdown,
 		"attempt_groups":        attemptGroups,

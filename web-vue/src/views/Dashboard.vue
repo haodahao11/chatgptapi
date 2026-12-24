@@ -372,8 +372,8 @@ const runtimeDetails = computed(() => {
       value: runtime
         ? runtime.runtime_mode === 'docker'
           ? 'Docker'
-          : runtime.python_version.startsWith('go')
-            ? `Go ${runtime.python_version}`
+          : runtime.python_version.toLowerCase().startsWith('go')
+            ? `Go ${runtime.python_version.replace(/^go/i, '')}`
             : `Python ${runtime.python_version}`
         : '--',
       icon: 'lucide:server-cog',

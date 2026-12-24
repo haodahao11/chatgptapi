@@ -1,5 +1,7 @@
 # ChatGPTAPI Go
 
+Current release **v3.3.52** includes runtime monitoring, image-attempt log details, and user-key concurrency display fixes.
+
 The Go rewrite of ChatGPTAPI. It provides an OpenAI-compatible API and the management console, including accounts, chat, image generation, logs, settings, user keys, and image storage.
 
 Use `deploy/install.sh` for the Docker deployment. The installer generates an administrator key and sets the `data/` owner to the container user `chatgptapi` (UID `100`, GID `101`) so SQLite can create and write its database. Runtime data stays under `data/` and is reused across image updates.
@@ -65,13 +67,19 @@ Normal assistant text and policy explanations are logged as text responses; imag
 
 ## Log detail step timings
 
-Image call details store step timings, stage events, and step states for each account attempt. Failed and account-switched attempts expand the step breakdown by default, while other attempts remain manually expandable. Each step reports success, failed, recovered, skipped, or unobserved state so the stage where the request ended can be verified.
+Image call details store step timings, stage events, and step states per image slot and account attempt, including multi-image requests and account switches. All step breakdowns are collapsed by default and can be expanded manually. The execution column and detail fields show the user-key name or masked prefix, including older logs that stored only a key ID.
+
+## Runtime environment monitoring
+
+The dashboard runtime card is sampled by the service. Docker and Linux report cgroup memory and CPU limits when available, together with the distribution, kernel, architecture, system memory, process memory, process CPU, data-disk usage, and NIC throughput. Windows uses system APIs for working-set memory, process CPU, and active network interfaces. Process CPU and network throughput require two samples, so these fields initially show an empty baseline.
 
 ## User key model catalog access
 
 A valid administrator key or user key can call `GET /api/model-catalog` so the user workspace can load available chat and image models. Model management, system settings, account management, and other administrator endpoints still require the administrator key. An authenticated regular user receives HTTP 403 on administrator endpoints, while an unauthenticated request receives HTTP 401.
 
 ## User key quotas and request limits
+
+The user-key concurrency column shows current-instance usage and the configured limit, such as `0 / 4`. A full limit is highlighted, and unlimited keys display “不限”. Usage is read from existing runtime counters when the list loads or refreshes, without additional persistence or background sampling.
 
 Each user key can have separate chat and image quotas plus a concurrency limit. Required quota is reserved atomically before an upstream call, so concurrent requests cannot collectively exceed the remaining balance. Image requests reserve quota for the final requested image count.
 

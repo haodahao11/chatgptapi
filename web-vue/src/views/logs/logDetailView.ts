@@ -12,10 +12,6 @@ export {
   type DetailTone,
 } from '@/views/logs/requestDetailView'
 
-export function shouldAutoExpandTimeline(item: SystemLogRow | null): boolean {
-  return item?.detailPresentation.auto_expand_timeline === true
-}
-
 export function buildPrimaryDetailFields(item: SystemLogRow | null): RequestDetailField[] {
   return item?.detailPresentation.primary_fields || []
 }

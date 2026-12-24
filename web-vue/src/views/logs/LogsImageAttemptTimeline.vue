@@ -218,20 +218,9 @@ function attemptKey(attempt: ImageAttempt): string {
 
 const attemptKeySignature = computed(() => props.attempts.map((attempt) => attemptKey(attempt)).join('|'))
 
-function shouldAutoExpandAttempt(attempt: ImageAttempt): boolean {
-  return attempt.presentation.show_failure || Boolean(attempt.presentation.switch_label)
-}
-
-watch(
-  attemptKeySignature,
-  () => {
-    // 报错和切换账号的尝试默认展开步骤明细，用户仍可手动收起。
-    visibleAttemptDetails.value = props.attempts
-      .filter((attempt) => shouldAutoExpandAttempt(attempt))
-      .map((attempt) => attemptKey(attempt))
-  },
-  { immediate: true },
-)
+watch(attemptKeySignature, () => {
+  visibleAttemptDetails.value = []
+}, { immediate: true })
 
 function isAttemptDetailsVisible(key: string): boolean {
   return visibleAttemptDetails.value.includes(key)

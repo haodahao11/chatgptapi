@@ -6,7 +6,6 @@ import {
   buildDiagnosticDetailFields,
   buildPrimaryDetailFields,
   buildTimelineView,
-  shouldAutoExpandTimeline,
 } from '@/views/logs/logDetailView'
 import {
   buildLogPreviewGalleryFile,
@@ -115,8 +114,7 @@ export function useLogDetailRuntime(options: LogDetailRuntimeOptions) {
   watch(
     () => selectedLog.value?.id || '',
     () => {
-      // 失败、切换账号或慢请求按后端投影自动展开，其余日志默认折叠。
-      timelineDetailsExpanded.value = shouldAutoExpandTimeline(selectedLog.value)
+      timelineDetailsExpanded.value = false
     },
   )
 
