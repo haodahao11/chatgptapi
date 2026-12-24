@@ -31,8 +31,10 @@ jobs:
         run: npm ci --no-audit --no-fund && npm run build
       - name: Check Go
         run: go test ./...
-      - name: Build Go binary
-        run: CGO_ENABLED=0 go build -trimpath -o /tmp/chatgptapi ./cmd/server
+      - name: Build Go binaries
+        run: |
+          CGO_ENABLED=0 go build -trimpath -o /tmp/chatgptapi ./cmd/server
+          CGO_ENABLED=0 go build -trimpath -o /tmp/updater ./cmd/updater
 
   docker:
     if: startsWith(github.ref, 'refs/tags/v')

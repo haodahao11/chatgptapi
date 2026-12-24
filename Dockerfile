@@ -14,16 +14,18 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=web-build /src/web-vue/dist ./internal/admin/web_dist
-RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/chatgptapi ./cmd/server
+RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/chatgptapi ./cmd/server \
+    && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/updater ./cmd/updater
 
 FROM alpine:3.21
 
-RUN apk add --no-cache ca-certificates tzdata \
+RUN apk add --no-cache ca-certificates tzdata docker-cli docker-cli-compose \
     && addgroup -S chatgptapi \
     && adduser -S -G chatgptapi chatgptapi
 
 WORKDIR /app
 COPY --from=go-build /out/chatgptapi /app/chatgptapi
+COPY --from=go-build /out/updater /app/updater
 COPY models.json /app/models.json
 
 RUN mkdir -p /app/data && chown -R chatgptapi:chatgptapi /app

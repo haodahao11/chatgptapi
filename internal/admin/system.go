@@ -184,6 +184,7 @@ func (h *Handler) serveSystem(w http.ResponseWriter, r *http.Request) {
 	if image == "" {
 		image = "ghcr.io/haodahao11/chatgptapi:latest"
 	}
+	_, _, _, canUpdate, updateReason := h.updateRuntimeConfig()
 	updateCommand := "docker compose pull && docker compose up -d"
 	switch {
 	case r.URL.Path == "/api/system/update-status" && r.Method == http.MethodGet:
@@ -202,9 +203,14 @@ func (h *Handler) serveSystem(w http.ResponseWriter, r *http.Request) {
 		}
 		label, message, tone := "已是最新", "当前 Docker 镜像无需更新", "success"
 		if available {
-			label, message, tone = "发现新版本", "发现新版本 "+latest+"，请在部署目录执行 docker compose pull && docker compose up -d 更新镜像", "warning"
+			label, tone = "发现新版本", "warning"
+			if canUpdate {
+				message = "发现新版本 " + latest + "，点击“立即更新”即可自动拉取镜像并重启服务"
+			} else {
+				message = "发现新版本 " + latest + "，但当前部署未启用一键更新：" + updateReason
+			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"current_tag": current, "latest_tag": latest, "update_available": available, "release_url": releaseURL, "repository": repository, "image": image, "update_mode": "docker-compose", "update_command": updateCommand, "status_label": label, "status_message": message, "tone": tone, "changelog": changelog, "can_update": false})
+		writeJSON(w, http.StatusOK, map[string]any{"current_tag": current, "latest_tag": latest, "update_available": available, "release_url": releaseURL, "repository": repository, "image": image, "update_mode": "docker-compose", "update_command": updateCommand, "status_label": label, "status_message": message, "tone": tone, "changelog": changelog, "can_update": available && canUpdate})
 	case r.URL.Path == "/api/system/update-task" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, h.updateTaskView(current, latest))
 	case r.URL.Path == "/api/system/update" && r.Method == http.MethodPost:

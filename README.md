@@ -10,10 +10,24 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 首次安装会生成管理员密钥，并保存到安装目录 `.env`。管理员密钥不要求 `sk-` 前缀。数据保存在安装目录的 `data/`，更新镜像或重新创建容器不会删除该目录。
 
+## 面板一键更新
+
+发现新版本后，管理员可以在版本弹窗点击“立即更新”。服务会启动一个独立的一次性更新容器，由它执行 `docker compose pull && docker compose up -d`。更新容器不属于 Compose 主服务，因此主容器重建期间更新流程不会中断；新版本启动后页面会自动刷新。
+
+该功能需要主容器挂载 `/var/run/docker.sock` 和部署目录。`deploy/install.sh` 会自动检测 Docker socket GID，并把实际部署目录写入 `.env`，默认目录为 `/opt/chatgpt2api`。如果使用自定义目录，请以实际目录执行安装脚本，例如：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/install.sh | sudo INSTALL_DIR=/opt/chatgpt2api bash
+```
+
+旧版 `v3.3.45` 的 Compose 配置没有 Docker socket 和部署目录挂载，升级到 `v3.3.46` 时需要先执行一次上述安装脚本完成引导，脚本会保留已有 `.env` 和 `data/`。之后的新版本可以直接在面板点击“立即更新”。
+
+挂载 Docker socket 会赋予容器较高的宿主机权限，请妥善保护管理员密钥。设置 `CHATGPT2API_UPDATE_ENABLED=false` 可以关闭面板一键更新接口。
+
 ## Docker 更新
 
 ```bash
-cd /opt/chatgptapi
+cd /opt/chatgpt2api
 docker compose pull
 docker compose up -d
 ```

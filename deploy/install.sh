@@ -11,6 +11,7 @@ AUTH_KEY="${CHATGPT2API_AUTH_KEY:-}"
 IMAGE="${CHATGPT2API_IMAGE:-ghcr.io/${REPO_OWNER}/${REPO_NAME}:latest}"
 GIT_REPOSITORY="${CHATGPT2API_GIT_REPOSITORY:-https://github.com/${REPO_OWNER}/${REPO_NAME}}"
 RELEASE_REPOSITORY="${CHATGPT2API_RELEASE_REPOSITORY:-${REPO_OWNER}/${REPO_NAME}}"
+DOCKER_GID="${CHATGPT2API_DOCKER_GID:-}"
 
 read_existing() {
   local name="$1"
@@ -54,6 +55,13 @@ fi
 need_cmd curl
 need_cmd docker
 docker compose version >/dev/null 2>&1 || { echo '未找到 Docker Compose v2。' >&2; exit 1; }
+if [[ "${INSTALL_DIR}" != /* ]]; then
+  INSTALL_DIR="$(pwd)/${INSTALL_DIR}"
+fi
+if [[ -z "${DOCKER_GID}" && -S /var/run/docker.sock ]]; then
+  DOCKER_GID="$(stat -c '%g' /var/run/docker.sock 2>/dev/null || true)"
+fi
+DOCKER_GID="${DOCKER_GID:-999}"
 
 mkdir -p "${INSTALL_DIR}/data"
 curl -fsSL "https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${BRANCH}/docker-compose.yml" -o "${INSTALL_DIR}/docker-compose.yml"
@@ -77,6 +85,8 @@ upsert_env CHATGPT2API_AUTH_KEY "${AUTH_KEY}"
 upsert_env CHATGPT2API_GO_API_KEY "${AUTH_KEY}"
 upsert_env CHATGPT2API_THREAD_TOKENS "${THREAD_TOKENS}"
 upsert_env CHATGPT2API_IMAGE "${IMAGE}"
+upsert_env CHATGPT2API_INSTALL_DIR "${INSTALL_DIR}"
+upsert_env CHATGPT2API_DOCKER_GID "${DOCKER_GID}"
 upsert_env CHATGPT2API_GIT_REPOSITORY "${GIT_REPOSITORY}"
 upsert_env CHATGPT2API_RELEASE_REPOSITORY "${RELEASE_REPOSITORY}"
 upsert_env CHATGPT2API_DATA_DIR "./data"

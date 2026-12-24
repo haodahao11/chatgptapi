@@ -12,14 +12,18 @@ Status: current
 
 ## 版本升级
 
-在安装目录执行：
+新版支持在管理面板版本弹窗点击“立即更新”。服务会启动一个独立的一次性更新容器，由它执行 `docker compose pull && docker compose up -d`；主容器重建期间更新流程不会中断，服务恢复后页面会自动刷新。
+
+一键更新要求 Compose 配置挂载 `/var/run/docker.sock` 和实际部署目录，并写入 Docker socket 的 GID。`deploy/install.sh` 会自动完成这些配置，默认安装目录为 `/opt/chatgpt2api`；自定义目录使用 `INSTALL_DIR` 执行安装脚本。旧版 `v3.3.45` 需要先重新执行一次安装脚本完成引导，脚本会保留已有 `.env` 和 `data/`。
+
+也可以在安装目录手动执行：
 
 ```bash
 docker compose pull
 docker compose up -d
 ```
 
-升级不会覆盖 `.env` 和 `data/`。如果需要回滚，将 `CHATGPT2API_IMAGE` 改为旧版本 tag 后重新执行 `docker compose up -d`。
+升级不会覆盖 `.env` 和 `data/`。如果需要回滚，将 `CHATGPT2API_IMAGE` 改为旧版本 tag 后重新执行 `docker compose up -d`。设置 `CHATGPT2API_UPDATE_ENABLED=false` 可以关闭面板一键更新接口。挂载 Docker socket 会赋予容器较高的宿主机权限，请保护管理员密钥。
 
 只要安装目录已经存在 Go 数据库 `data/go-admin.db`，再次运行安装脚本会复用 `.env` 中的 `CHATGPT2API_AUTH_KEY` 或 `CHATGPT2API_GO_API_KEY`，管理员 Key 保持不变。只有首次部署、没有已有 Go 配置时才会生成新 Key。
 
@@ -29,4 +33,4 @@ docker compose up -d
 
 用户密钥 TXT 备份采用相同的 12 列字段顺序，Python 导出的文件可导入 Go，Go 导出的文件也沿用该格式。切换后请在 Go 面板导入用户密钥 TXT，并复核导入数量及额度、权限、状态。账号与系统设置应使用各自页面提供的导出/导入功能。
 
-版本检测读取 `CHATGPT2API_RELEASE_REPOSITORY` 对应 GitHub 仓库的最新 Release。管理面板只提示镜像更新方式，不在容器内替换程序或访问宿主 Docker socket。
+版本检测读取 `CHATGPT2API_RELEASE_REPOSITORY` 对应 GitHub 仓库的最新 Release。管理面板通过独立的一次性更新容器调用宿主机 Docker Compose 完成镜像更新。

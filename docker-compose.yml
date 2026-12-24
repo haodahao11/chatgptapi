@@ -7,6 +7,10 @@ services:
       - "${CHATGPT2API_PORT:-3000}:80"
     volumes:
       - ${CHATGPT2API_DATA_DIR:-./data}:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${CHATGPT2API_INSTALL_DIR:-/opt/chatgpt2api}:${CHATGPT2API_INSTALL_DIR:-/opt/chatgpt2api}:ro
+    group_add:
+      - "${CHATGPT2API_DOCKER_GID:-999}"
     environment:
       CHATGPT2API_AUTH_KEY: ${CHATGPT2API_AUTH_KEY:-}
       CHATGPT2API_GO_API_KEY: ${CHATGPT2API_GO_API_KEY:-}
@@ -16,5 +20,9 @@ services:
       CHATGPT2API_GIT_REPOSITORY: ${CHATGPT2API_GIT_REPOSITORY:-https://github.com/haodahao11/chatgptapi}
       CHATGPT2API_RELEASE_REPOSITORY: ${CHATGPT2API_RELEASE_REPOSITORY:-haodahao11/chatgptapi}
       CHATGPT2API_IMAGE: ${CHATGPT2API_IMAGE:-ghcr.io/haodahao11/chatgptapi:latest}
+      CHATGPT2API_UPDATE_DIR: ${CHATGPT2API_INSTALL_DIR:-/opt/chatgpt2api}
+      CHATGPT2API_UPDATE_ENABLED: ${CHATGPT2API_UPDATE_ENABLED:-true}
+      CHATGPT2API_DOCKER_SOCKET: /var/run/docker.sock
+      CHATGPT2API_DOCKER_GID: ${CHATGPT2API_DOCKER_GID:-999}
       CHATGPT2API_THREAD_TOKENS: ${CHATGPT2API_THREAD_TOKENS:-120}
       TZ: ${TZ:-Asia/Shanghai}

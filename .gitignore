@@ -8,3 +8,5 @@
 *.db
 *.db-shm
 *.db-wal
+.chatgpt2api-update-status.json
+.chatgpt2api-update-status.json.tmp

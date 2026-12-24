@@ -12,6 +12,20 @@ Import records can store Access Token, Refresh Token, and ID Token at the root o
 
 Account synchronization and quota refresh validate the request before contacting upstream services. Quota parsing supports `image_gen`, `image_generation`, `image`, and `images`, numeric or string remaining values, and multiple reset-time field names.
 
+## One-click console updates
+
+When a new version is available, an administrator can click **Update now** in the version dialog. The service starts a one-shot helper container that runs `docker compose pull && docker compose up -d`. The helper is outside the Compose service set, so recreating the main container does not interrupt the update. The console reloads automatically after the new version starts.
+
+This feature requires the main container to mount `/var/run/docker.sock` and the deployment directory. `deploy/install.sh` detects the Docker socket GID and records the actual deployment directory in `.env`; the default is `/opt/chatgpt2api`. For a custom directory, run the installer with the real path, for example:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/install.sh | sudo INSTALL_DIR=/opt/chatgpt2api bash
+```
+
+The `v3.3.45` Compose configuration does not include the Docker socket and deployment directory mounts. Run the installer once to bootstrap `v3.3.46`; existing `.env` and `data/` are preserved. Later releases can then be updated directly from the console.
+
+Mounting the Docker socket grants the container elevated host privileges. Protect the administrator key and set `CHATGPT2API_UPDATE_ENABLED=false` to disable the one-click update endpoint.
+
 ## User key quotas and request limits
 
 Each user key can have separate chat and image quotas plus a concurrency limit. Required quota is reserved atomically before an upstream call, so concurrent requests cannot collectively exceed the remaining balance. Image requests reserve quota for the final requested image count.
