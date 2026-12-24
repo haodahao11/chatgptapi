@@ -4,7 +4,7 @@ Status: current
 
 ## 首次 Docker 部署
 
-执行 `deploy/install.sh`。脚本会创建安装目录、生成管理员密钥、写入 `.env`，然后拉取并启动 Docker 镜像。管理员密钥不要求 `sk-` 前缀，用户 Key 仍使用 `sk-` 前缀。
+执行 `deploy/install.sh`。脚本会创建安装目录、将 `data/` 所有者设置为容器用户 `chatgptapi`（UID `100`、GID `101`）、生成管理员密钥、写入 `.env`，然后拉取并启动 Docker 镜像。管理员密钥不要求 `sk-` 前缀，用户 Key 仍使用 `sk-` 前缀。
 
 ## 数据持久化
 

@@ -64,6 +64,10 @@ fi
 DOCKER_GID="${DOCKER_GID:-999}"
 
 mkdir -p "${INSTALL_DIR}/data"
+if ! chown -R 100:101 "${INSTALL_DIR}/data"; then
+  echo "无法设置 ${INSTALL_DIR}/data 的容器用户权限（100:101），请以 root 执行安装脚本。" >&2
+  exit 1
+fi
 curl -fsSL "https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${BRANCH}/docker-compose.yml" -o "${INSTALL_DIR}/docker-compose.yml"
 ENV_FILE="${INSTALL_DIR}/.env"
 upsert_env() {

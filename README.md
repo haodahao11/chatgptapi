@@ -8,7 +8,7 @@ ChatGPTAPI 的 Go 重构版本，提供 OpenAI 兼容接口和管理面板。账
 curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/install.sh | sudo bash
 ```
 
-首次安装会生成管理员密钥，并保存到安装目录 `.env`。管理员密钥不要求 `sk-` 前缀。数据保存在安装目录的 `data/`，更新镜像或重新创建容器不会删除该目录。
+首次安装会生成管理员密钥，并保存到安装目录 `.env`。管理员密钥不要求 `sk-` 前缀。数据保存在安装目录的 `data/`，更新镜像或重新创建容器不会删除该目录。安装脚本会将 `data/` 所有者设置为容器用户 `chatgptapi`（UID `100`、GID `101`），确保 SQLite 可以正常创建和写入数据库。
 
 ## 面板一键更新
 

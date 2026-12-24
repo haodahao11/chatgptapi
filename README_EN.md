@@ -2,7 +2,7 @@
 
 The Go rewrite of ChatGPTAPI. It provides an OpenAI-compatible API and the management console, including accounts, chat, image generation, logs, settings, user keys, and image storage.
 
-Use `deploy/install.sh` for the Docker deployment. The installer generates an administrator key. Runtime data stays under `data/` and is reused across image updates.
+Use `deploy/install.sh` for the Docker deployment. The installer generates an administrator key and sets the `data/` owner to the container user `chatgptapi` (UID `100`, GID `101`) so SQLite can create and write its database. Runtime data stays under `data/` and is reused across image updates.
 
 ## Batch account import and quota synchronization
 
