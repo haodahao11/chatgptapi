@@ -855,6 +855,7 @@ func chatGPTMessagesFromChat(ctx context.Context, store *admin.Store, target ups
 const (
 	chatContextCharBudget   = 24000
 	chatContextKeepMessages = 12
+	chatContextKeepTurns    = 6
 )
 
 // compactChatGPTMessages 只压缩发送给上游的副本，不修改前端会话历史。
@@ -864,36 +865,44 @@ func compactChatGPTMessages(messages []chatgpt.Message) []chatgpt.Message {
 	for _, message := range messages {
 		total += len(message.Content)
 	}
-	if total <= chatContextCharBudget || len(messages) <= chatContextKeepMessages {
+	if total <= chatContextCharBudget {
 		return messages
 	}
-	keepFrom := len(messages) - chatContextKeepMessages
-	kept := make([]chatgpt.Message, 0, len(messages))
-	summaryParts := make([]string, 0, keepFrom)
-	for index, message := range messages {
-		if index >= keepFrom || message.Role == "system" {
-			kept = append(kept, message)
+	systemMessages := make([]chatgpt.Message, 0)
+	turns := make([][]chatgpt.Message, 0)
+	var current []chatgpt.Message
+	for _, message := range messages {
+		if message.Role == "system" {
+			systemMessages = append(systemMessages, message)
 			continue
 		}
-		if text := strings.TrimSpace(message.Content); text != "" && len(strings.Join(summaryParts, "\n"))+len(text) < 4000 {
-			summaryParts = append(summaryParts, message.Role+": "+text)
+		if message.Role == "user" || current == nil {
+			if current != nil {
+				turns = append(turns, current)
+			}
+			current = []chatgpt.Message{message}
+			continue
 		}
+		current = append(current, message)
 	}
-	if len(summaryParts) == 0 {
-		return kept
+	if current != nil {
+		turns = append(turns, current)
 	}
-	// 系统摘要放在保留的近期消息之前，避免破坏最近一轮的顺序。
-	result := make([]chatgpt.Message, 0, len(kept)+1)
-	inserted := false
-	for _, message := range kept {
-		if !inserted && message.Role != "system" {
-			result = append(result, chatgpt.Message{Role: "system", Content: "较早对话摘要：\n" + strings.Join(summaryParts, "\n")})
-			inserted = true
-		}
-		result = append(result, message)
+	keepTurns := chatContextKeepTurns
+	if keepTurns > len(turns) {
+		keepTurns = len(turns)
 	}
-	if !inserted {
-		result = append(result, chatgpt.Message{Role: "system", Content: "较早对话摘要：\n" + strings.Join(summaryParts, "\n")})
+	keepFrom := len(turns) - keepTurns
+	result := make([]chatgpt.Message, 0, len(systemMessages)+chatContextKeepMessages+1)
+	result = append(result, systemMessages...)
+	if keepFrom > 0 {
+		result = append(result, chatgpt.Message{
+			Role:    "system",
+			Content: fmt.Sprintf("较早对话已省略 %d 轮。请优先、直接回答最后一条用户消息，除非当前问题明确要求，否则不要复述历史回答。", keepFrom),
+		})
+	}
+	for _, turn := range turns[keepFrom:] {
+		result = append(result, turn...)
 	}
 	return result
 }
@@ -1169,7 +1178,7 @@ func (h *Handler) streamChatGPT(w http.ResponseWriter, r *http.Request, target u
 		return false, err
 	}
 	defer stream.Body.Close()
-	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)

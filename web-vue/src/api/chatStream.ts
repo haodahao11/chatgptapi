@@ -58,9 +58,13 @@ function extractStreamError(payload: unknown) {
 
 function normalizeFinalStreamText(value: string) {
   const text = String(value || '')
-  if (text.length < 64 || text.length % 2 !== 0) return text
-  const half = text.length / 2
-  if (text.slice(0, half) === text.slice(half)) return text.slice(0, half)
+  if (text.length < 64) return text
+  for (let repeat = 2; repeat <= 4; repeat += 1) {
+    if (text.length % repeat !== 0) continue
+    const unitLength = text.length / repeat
+    const unit = text.slice(0, unitLength)
+    if (unit && unit.repeat(repeat) === text) return unit
+  }
   return text
 }
 
@@ -99,6 +103,7 @@ function parseSseEvent(eventText: string) {
     .map((line) => line.slice(5).trimStart())
     .join('\n')
     .trim()
+    .replace(/^\uFEFF/, '')
   return data
 }
 
@@ -139,7 +144,7 @@ export async function streamChatCompletion(input: ChatStreamInput): Promise<Chat
   }
 
   const reader = response.body.getReader()
-  const decoder = new TextDecoder()
+  const decoder = new TextDecoder('utf-8')
   let buffer = ''
   let content = ''
   let finalContent = ''
@@ -179,7 +184,7 @@ export async function streamChatCompletion(input: ChatStreamInput): Promise<Chat
     let boundary = buffer.search(/\r?\n\r?\n/)
     while (boundary >= 0) {
       const eventText = buffer.slice(0, boundary)
-      const separatorLength = buffer.startsWith('\r\n\r\n', boundary) ? 4 : 2
+      const separatorLength = buffer.slice(boundary).startsWith('\r\n\r\n') ? 4 : 2
       buffer = buffer.slice(boundary + separatorLength)
       if (handleEvent(eventText)) {
         await reader.cancel().catch(() => {})

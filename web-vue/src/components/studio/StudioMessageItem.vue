@@ -156,6 +156,15 @@
                 :status="message.status"
                 @citation-click="$emit('citation-click', $event)"
               />
+              <button
+                v-if="message.role === 'assistant' && message.content && message.status !== 'streaming'"
+                type="button"
+                class="studio-message-copy"
+                @click="$emit('action', 'copy', message)"
+              >
+                <Icon icon="lucide:copy" class="h-3.5 w-3.5" />
+                复制内容
+              </button>
               <span v-if="message.status === 'streaming'" class="studio-cursor"></span>
               <p v-if="message.error && !message.content.includes(message.error)" class="studio-error-text">
                 {{ message.error }}
@@ -629,6 +638,24 @@ async function handleFileTaskDownload(
   padding: 0.625rem 0.875rem;
   font-size: 0.875rem;
   line-height: 1.75;
+}
+
+.studio-message-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-top: 0.65rem;
+  border: 0;
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+  cursor: pointer;
+  font-size: 0.75rem;
+}
+
+.studio-message-copy:hover,
+.studio-message-copy:focus-visible {
+  color: hsl(var(--foreground));
+  text-decoration: underline;
 }
 
 .chat-message-bubble-wrap {

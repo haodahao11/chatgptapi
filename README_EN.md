@@ -1,6 +1,6 @@
 # ChatGPTAPI Go
 
-Current release **v3.3.60** unifies image and chat-file upload limits to reduce memory peaks during large-input parsing.
+Current release **v3.3.61** improves long-conversation context retention, SSE stream parsing, and assistant message copying.
 
 The Go rewrite of ChatGPTAPI. It provides an OpenAI-compatible API and the management console, including accounts, chat, image generation, logs, settings, user keys, and image storage.
 

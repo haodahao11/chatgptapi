@@ -432,7 +432,7 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 					h.recordCallWithMeta(identity, target, "/v1"+path, model, start, http.StatusBadGateway, "failed", processErr.Error(), requestText, "", imageURLs, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), len(imageURLs)))
 					return 0, false
 				}
-				w.Header().Set("Content-Type", "text/event-stream")
+				w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 				w.Header().Set("Cache-Control", "no-cache")
 				w.WriteHeader(http.StatusOK)
 				var payload map[string]any
@@ -552,7 +552,7 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 			}
 			continue
 		}
-		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
 		w.WriteHeader(response.StatusCode)
