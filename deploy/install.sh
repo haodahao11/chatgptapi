@@ -190,11 +190,6 @@ if [[ "${INTERACTIVE}" == "1" ]]; then
   if [[ -z "${AUTH_KEY}" ]]; then
     AUTH_KEY="$(prompt_input "管理员密钥（留空自动生成）" "")"
   fi
-  UPDATE_DEFAULT="Y"
-  if [[ "${UPDATE_ENABLED}" == "false" ]]; then
-    UPDATE_DEFAULT="N"
-  fi
-  UPDATE_ENABLED="$(normalize_bool "$(prompt_input "启用面板一键更新（需要 Docker socket）[Y/n]" "${UPDATE_DEFAULT}")")"
 fi
 
 if [[ -z "${IMAGE}" ]]; then

@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"chatgptapi/internal/admin"
 )
 
 func (h *Handler) serveMessages(w http.ResponseWriter, r *http.Request) {
@@ -161,7 +163,12 @@ func (h *Handler) serveMessages(w http.ResponseWriter, r *http.Request) {
 	done("upstream_request", "请求上游", "正在等待上游响应")
 	response, target, err := h.forwardWithFailover(r.Context(), http.MethodPost, "/chat/completions", encoded, "application/json", false)
 	if err != nil {
-		status, _, _, message := textProtocolError(err)
+		status, _, code, message := textProtocolError(err)
+		if admin.IsContentPolicyViolation(code, message) {
+			if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, message, fmt.Sprint(time.Now().UnixNano())); settleErr == nil {
+				quotaSettled = true
+			}
+		}
 		h.recordCall(identity, target, "/v1/messages", model, start, status, "failed", message, messagesText(messages), "", nil)
 		writeTextProtocolError(w, err)
 		return
@@ -201,8 +208,13 @@ func (h *Handler) serveMessages(w http.ResponseWriter, r *http.Request) {
 	if len(contentBlocks) == 0 {
 		contentBlocks = append(contentBlocks, map[string]any{"type": "text", "text": text})
 	}
-	h.recordCall(identity, target, "/v1/messages", model, start, response.Status, "success", "", messagesText(messages), text, nil)
-	if err := h.settleQuota(quotaReservation, 1); err != nil {
+	policyFailure := admin.IsContentPolicyViolation("", text)
+	logOutcome, publicError := "success", ""
+	if policyFailure {
+		logOutcome, publicError = "text_review", "上游返回内容安全策略拒绝"
+	}
+	h.recordCall(identity, target, "/v1/messages", model, start, response.Status, logOutcome, publicError, messagesText(messages), text, nil)
+	if err := h.settleQuotaWithPolicy(quotaReservation, 1, policyFailure, text, fmt.Sprint(time.Now().UnixNano())); err != nil {
 		writeError(w, http.StatusInternalServerError, "额度结算失败")
 		return
 	}

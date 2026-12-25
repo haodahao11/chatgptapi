@@ -54,3 +54,23 @@ func isTextReviewOutcomeCode(code string) bool {
 		return false
 	}
 }
+
+// IsContentPolicyViolation 仅识别上游明确的内容安全策略拒绝，避免把普通 400 或网络错误计为违规。
+func IsContentPolicyViolation(errorCode, message string) bool {
+	code := strings.ToLower(strings.TrimSpace(errorCode))
+	switch code {
+	case "content_policy_violation", "moderation_blocked", "safety_blocked":
+		return true
+	}
+	text := strings.ToLower(strings.TrimSpace(message))
+	if text == "" {
+		return false
+	}
+	markers := []string{"content policy", "safety policy", "moderation", "violates our policy", "违反政策", "内容安全策略", "不符合安全政策"}
+	for _, marker := range markers {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}

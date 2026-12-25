@@ -270,6 +270,8 @@ export interface UpdateTaskResponse {
   current_tag: string
   latest_tag: string
   error: string
+  rollback_status?: string
+  rollback_message?: string
   updated_at: string
   events: UpdateTaskEventResponse[]
 }

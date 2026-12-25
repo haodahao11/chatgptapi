@@ -18,6 +18,7 @@ export const preferenceKeys = {
   studioFullscreen: 'studio-fullscreen',
   studioFileKind: 'studio-file-kind',
   studioImageModel: 'studio-image-model',
+  studioChatModel: 'studio-chat-model',
   studioSidebarWidth: 'studio-sidebar-width',
   themeMode: 'theme-mode',
   updateActiveTaskId: 'update-active-task-id',

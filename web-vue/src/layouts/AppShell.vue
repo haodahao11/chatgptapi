@@ -638,7 +638,7 @@
       :status-label="updateProgressState.statusLabel"
       :error="updateProgressState.error"
       :busy="updateProgressState.busy"
-      :close-disabled="updateProgressState.busy"
+      :close-disabled="false"
       :tone="updateProgressState.tone"
       :events="updateProgressState.events"
       :summary-items="updateProgressSummary"
@@ -714,6 +714,7 @@ const updateRequestError = ref('')
 const updateTargetTag = ref('')
 const updateProgressRuntime = useOperationProgressRuntime()
 const updateProgressState = updateProgressRuntime.state
+const updateProgressDismissed = ref(false)
 const releaseEntries = ref<ReleaseInfo[]>([])
 const currentAuthToken = ref('')
 const themeMode = ref<ThemeMode>(getStoredThemeMode())
@@ -1190,23 +1191,31 @@ function applyUpdateTask(task: UpdateTaskResponse, open: boolean) {
   if (task.state === 'idle') return
   updateTargetTag.value = normalizeVersionTag(task.latest_tag || updateTargetTag.value)
   currentVersionTag.value = normalizeVersionTag(task.current_tag || currentVersionTag.value)
-  updateProgressState.open = open
+  updateProgressState.open = open && !updateProgressDismissed.value
   updateProgressState.title = task.busy ? '正在更新 ChatGPT2API' : 'ChatGPT2API 更新'
   updateProgressState.subtitle = task.latest_tag ? `目标版本 ${normalizeVersionTag(task.latest_tag)}` : ''
   updateProgressState.total = task.total
   updateProgressState.current = task.current
   updateProgressState.statusLabel = task.status_label
-  updateProgressState.message = task.message
+  updateProgressState.message = task.rollback_message ? `${task.message} · ${task.rollback_message}` : task.message
   updateProgressState.error = task.error
   updateProgressState.busy = task.busy
   updateProgressState.tone = task.tone
-  updateProgressState.events = task.events.map(event => ({
-    key: event.id,
-    timestamp: event.timestamp,
-    label: event.label,
-    message: event.message,
-    tone: event.tone,
-  }))
+  updateProgressState.events = task.events.length
+    ? task.events.map(event => ({
+      key: `${task.task_id}:${event.id}`,
+      timestamp: event.timestamp,
+      label: event.label,
+      message: event.message,
+      tone: event.tone,
+    }))
+    : [{
+      key: `${task.task_id}:status`,
+      timestamp: task.updated_at,
+      label: task.status_label || '任务状态',
+      message: task.message || '正在读取更新状态。',
+      tone: task.tone,
+    }]
 }
 
 function scheduleUpdateTaskPoll() {
@@ -1236,6 +1245,7 @@ async function startUpdate() {
   if (!confirmed) return
 
   clearUpdateTaskPollTimer()
+  updateProgressDismissed.value = false
   updateTargetTag.value = targetTag
   isUpdateDialogOpen.value = false
 
@@ -1255,13 +1265,14 @@ async function pollUpdateTask() {
   try {
     const task = await versionApi.updateTask()
     const activeTaskId = getStringPreference(preferenceKeys.updateActiveTaskId)
-    const shouldOpen = task.busy || Boolean(task.task_id && task.task_id === activeTaskId)
+    const shouldOpen = !updateProgressDismissed.value && (task.busy || Boolean(task.task_id && task.task_id === activeTaskId))
     applyUpdateTask(task, shouldOpen)
     if (task.busy) {
       scheduleUpdateTaskPoll()
       return
     }
     clearUpdateTaskPollTimer()
+    removePreference(preferenceKeys.updateActiveTaskId)
     await checkForUpdates(false)
     const targetTag = normalizeVersionTag(task.latest_tag)
     if (
@@ -1279,9 +1290,13 @@ async function pollUpdateTask() {
 }
 
 function closeUpdateProgress() {
-  if (!updateProgressRuntime.close()) return
-  clearUpdateTaskPollTimer()
-  removePreference(preferenceKeys.updateActiveTaskId)
+  // 关闭侧栏只隐藏界面，后台更新任务继续运行并由轮询跟踪。
+  updateProgressDismissed.value = true
+  updateProgressState.open = false
+  if (!updateProgressState.busy) {
+    clearUpdateTaskPollTimer()
+    removePreference(preferenceKeys.updateActiveTaskId)
+  }
 }
 
 async function checkForUpdates(showMessage = true, openAvailable = false) {

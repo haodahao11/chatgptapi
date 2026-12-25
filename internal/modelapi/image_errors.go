@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"chatgptapi/internal/admin"
 	"chatgptapi/internal/chatgpt"
 )
 
@@ -92,6 +93,9 @@ func textProtocolError(err error) (status int, errorType, code, message string) 
 	if errors.As(err, &statusErr) {
 		switch statusErr.StatusCode {
 		case http.StatusBadRequest:
+			if admin.IsContentPolicyViolation("", statusErr.Body) {
+				return http.StatusBadRequest, "invalid_request_error", "content_policy_violation", statusErr.Error()
+			}
 			return http.StatusBadRequest, "invalid_request_error", "invalid_request", statusErr.Error()
 		case http.StatusUnauthorized:
 			return http.StatusUnauthorized, "authentication_error", "auth_invalid", "账号认证失败"

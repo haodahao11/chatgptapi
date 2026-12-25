@@ -1,12 +1,12 @@
 # ChatGPTAPI Go
 
-Current release **v3.3.53** includes runtime monitoring, image-attempt log details, and user-key concurrency display fixes.
+Current release **v3.3.54** includes update-progress fixes, update drawer lifecycle improvements, and automatic rollback after a failed Docker update.
 
 The Go rewrite of ChatGPTAPI. It provides an OpenAI-compatible API and the management console, including accounts, chat, image generation, logs, settings, user keys, and image storage.
 
 Use `deploy/install.sh` for the Docker deployment. The installer generates an administrator key and sets the `data/` owner to the container user `chatgptapi` (UID `100`, GID `101`) so SQLite can create and write its database. Runtime data stays under `data/` and is reused across image updates.
 
-The installer runs interactively by default. It asks for the deployment directory, Web/API port, thread pool capacity, and administrator key. Leave the key empty to generate a random key. It also detects existing Go data, old `docker run` containers, and the Docker socket GID, then configures one-click updates. Switching an old `docker run` container to Compose requires confirmation and preserves `data/`.
+The installer runs interactively by default. It asks for the deployment directory, Web/API port, thread pool capacity, and administrator key. Leave the key empty to generate a random key. One-click console updates are enabled by default. The installer detects existing Go data, old `docker run` containers, and the Docker socket GID, then configures the update integration. Switching an old `docker run` container to Compose requires confirmation and preserves `data/`.
 
 Non-interactive installation:
 
@@ -32,7 +32,7 @@ Account synchronization and quota refresh validate the request before contacting
 
 ## One-click console updates
 
-When a new version is available, an administrator can click **Update now** in the version dialog. The service starts a one-shot helper container that runs `docker compose pull && docker compose up -d`. The helper is outside the Compose service set, so recreating the main container does not interrupt the update. The console reloads automatically after the new version starts.
+When a new version is available, an administrator can click **Update now** in the version dialog. The service starts a one-shot helper container that runs `docker compose pull && docker compose up -d`. The helper is outside the Compose service set, so recreating the main container does not interrupt the update. The first task event is shown immediately, closing the drawer only hides it while the update continues in the background, and the console reloads automatically after the new version starts. If rebuilding fails, the helper attempts to restore the image that was running before the update and reports the rollback result.
 
 This feature requires the main container to mount `/var/run/docker.sock` and the deployment directory. `deploy/install.sh` detects the Docker socket GID and records the actual deployment directory in `.env`; the default is `/opt/chatgpt2api`. For a custom directory, run the installer with the real path, for example:
 

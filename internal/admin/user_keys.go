@@ -32,23 +32,23 @@ type UserKeyInput struct {
 }
 
 type ManagedUserKey struct {
-	ID               string  `json:"id"`
-	Name             string  `json:"name"`
-	Role             string  `json:"role"`
-	Enabled          bool    `json:"enabled"`
-	AllowChat        bool    `json:"allow_chat"`
-	AllowImage       bool    `json:"allow_image"`
-	ChatLimit        int64   `json:"chat_limit"`
-	ImageLimit       int64   `json:"image_limit"`
-	ChatUsed         int64   `json:"chat_used"`
-	ImageUsed        int64   `json:"image_used"`
-	ConcurrencyLimit int64   `json:"concurrency_limit"`
+	ID               string              `json:"id"`
+	Name             string              `json:"name"`
+	Role             string              `json:"role"`
+	Enabled          bool                `json:"enabled"`
+	AllowChat        bool                `json:"allow_chat"`
+	AllowImage       bool                `json:"allow_image"`
+	ChatLimit        int64               `json:"chat_limit"`
+	ImageLimit       int64               `json:"image_limit"`
+	ChatUsed         int64               `json:"chat_used"`
+	ImageUsed        int64               `json:"image_used"`
+	ConcurrencyLimit int64               `json:"concurrency_limit"`
 	Concurrency      *UserKeyConcurrency `json:"concurrency"`
-	ImageCooldown    any     `json:"image_cooldown,omitempty"`
-	KeyValue         string  `json:"key_value,omitempty"`
-	CreatedAt        string  `json:"created_at"`
-	FirstUsedAt      *string `json:"first_used_at"`
-	Status           string  `json:"status"`
+	ImageCooldown    any                 `json:"image_cooldown,omitempty"`
+	KeyValue         string              `json:"key_value,omitempty"`
+	CreatedAt        string              `json:"created_at"`
+	FirstUsedAt      *string             `json:"first_used_at"`
+	Status           string              `json:"status"`
 }
 
 type CreatedManagedUserKeys struct {
@@ -848,7 +848,7 @@ func (s *Store) CheckUserKeyImageCooldown(id string) error {
 	state := s.userKeyCooldownState(id)
 	until := int64(toInt(state["blocked_until"], 0))
 	if until > time.Now().Unix() {
-		return fmt.Errorf("%w: 图片违规冷却中，请稍后重试", ErrUserKeyImageCooldown)
+		return fmt.Errorf("%w: 内容策略违规冷却中，请稍后重试", ErrUserKeyImageCooldown)
 	}
 	return nil
 }

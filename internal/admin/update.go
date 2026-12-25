@@ -21,19 +21,21 @@ const (
 )
 
 type hostUpdateStatus struct {
-	TaskID      string `json:"task_id"`
-	State       string `json:"state"`
-	Stage       string `json:"stage"`
-	Current     int    `json:"current"`
-	Total       int    `json:"total"`
-	StatusLabel string `json:"status_label"`
-	Message     string `json:"message"`
-	Tone        string `json:"tone"`
-	Busy        bool   `json:"busy"`
-	CurrentTag  string `json:"current_tag"`
-	LatestTag   string `json:"latest_tag"`
-	Error       string `json:"error"`
-	UpdatedAt   string `json:"updated_at"`
+	TaskID          string `json:"task_id"`
+	State           string `json:"state"`
+	Stage           string `json:"stage"`
+	Current         int    `json:"current"`
+	Total           int    `json:"total"`
+	StatusLabel     string `json:"status_label"`
+	Message         string `json:"message"`
+	Tone            string `json:"tone"`
+	Busy            bool   `json:"busy"`
+	CurrentTag      string `json:"current_tag"`
+	LatestTag       string `json:"latest_tag"`
+	Error           string `json:"error"`
+	RollbackStatus  string `json:"rollback_status"`
+	RollbackMessage string `json:"rollback_message"`
+	UpdatedAt       string `json:"updated_at"`
 }
 
 func (h *Handler) idleUpdateTask(current, latest string) map[string]any {
@@ -103,7 +105,7 @@ func (h *Handler) startUpdate(current, latest, _, _ string) map[string]any {
 
 func (h *Handler) newUpdateTask(current, latest string) map[string]any {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	return map[string]any{"task_id": newID("update_"), "state": "queued", "stage": "queued", "current": 0, "total": 3, "status_label": "准备更新", "message": "正在准备更新任务", "tone": "info", "busy": true, "current_tag": current, "latest_tag": latest, "error": "", "updated_at": now, "events": []any{}}
+	return map[string]any{"task_id": newID("update_"), "state": "queued", "stage": "queued", "current": 0, "total": 3, "status_label": "更新任务已排队", "message": "更新任务已创建，等待更新容器启动。", "tone": "info", "busy": true, "current_tag": current, "latest_tag": latest, "error": "", "rollback_status": "not_started", "rollback_message": "", "updated_at": now, "events": []any{map[string]any{"id": "1", "timestamp": now, "label": "任务已创建", "message": "更新任务已创建，正在启动更新容器。", "tone": "info"}}}
 }
 
 func (h *Handler) failUpdateTask(taskID, label, message string) map[string]any {
@@ -166,6 +168,22 @@ func (h *Handler) refreshUpdateTaskLocked(current, latest string) bool {
 		}
 		if status.Error != "" {
 			h.updateTask["error"] = status.Error
+		}
+		if status.RollbackStatus != "" && status.RollbackStatus != textValue(h.updateTask["rollback_status"]) {
+			if status.RollbackMessage != "" {
+				tone := "info"
+				if status.RollbackStatus == "failed" {
+					tone = "danger"
+				} else if status.RollbackStatus == "succeeded" {
+					tone = "warning"
+				}
+				appendUpdateEvent(h.updateTask, "自动回滚", status.RollbackMessage, tone)
+			}
+			changed = true
+			h.updateTask["rollback_status"] = status.RollbackStatus
+		}
+		if status.RollbackMessage != "" {
+			h.updateTask["rollback_message"] = status.RollbackMessage
 		}
 		if status.UpdatedAt != "" {
 			h.updateTask["updated_at"] = status.UpdatedAt

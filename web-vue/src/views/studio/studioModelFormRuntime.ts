@@ -1,4 +1,4 @@
-import { computed, reactive, watch, type Ref } from 'vue'
+import { computed, reactive, ref, watch, type Ref } from 'vue'
 import {
   DEFAULT_IMAGE_MODEL,
   DEFAULT_IMAGE_OUTPUT_FORMAT,
@@ -20,7 +20,7 @@ import {
 import type { StudioImageForm } from '@/components/studio/types'
 
 export function useStudioModelFormRuntime(hasReferences: Readonly<Ref<boolean>>) {
-  const { catalog, imageModels, loadModelCatalog } = useModelCatalog()
+  const { catalog, chatModels, imageModels, loadModelCatalog } = useModelCatalog()
   const imageForm = reactive<StudioImageForm>({
     model: getStringPreference(preferenceKeys.studioImageModel, DEFAULT_IMAGE_MODEL) || DEFAULT_IMAGE_MODEL,
     size: DEFAULT_IMAGE_SIZE,
@@ -30,6 +30,10 @@ export function useStudioModelFormRuntime(hasReferences: Readonly<Ref<boolean>>)
     frameCount: '',
     frameDurationMs: '',
   })
+
+  // 对话默认使用 auto，其他选项遵循系统设置中已保存的上游模型顺序。
+  const chatModel = ref(getStringPreference(preferenceKeys.studioChatModel, 'auto') || 'auto')
+  const chatModelOptions = computed(() => uniqueStrings(['auto', ...chatModels.value]))
 
   // 模型目录不可用时回退到内置预设（含新增的 gpt-image-2.6），保证新模型可选
   const imageModelOptions = computed(() => (
@@ -52,9 +56,9 @@ export function useStudioModelFormRuntime(hasReferences: Readonly<Ref<boolean>>)
     const formatsByModel = catalog.value?.capabilities.image_output_formats
     const formats = formatsByModel && Object.hasOwn(formatsByModel, model) ? formatsByModel[model] : []
     const displayFormats = [
-      { value: 'jpeg', label: 'JPG' },
-      { value: 'webp', label: 'WebP' },
       { value: 'png', label: 'PNG' },
+      { value: 'webp', label: 'WebP' },
+      { value: 'jpeg', label: 'JPEG' },
       { value: 'gif', label: 'GIF' },
       { value: 'svg', label: 'SVG' },
     ]
@@ -102,6 +106,12 @@ export function useStudioModelFormRuntime(hasReferences: Readonly<Ref<boolean>>)
       : (formats.find((item) => item.value === DEFAULT_IMAGE_OUTPUT_FORMAT) || formats[0]).value
   }, { immediate: true, flush: 'sync' })
 
+  watch(chatModel, (model) => {
+    setStringPreference(preferenceKeys.studioChatModel, model || 'auto')
+  })
+  watch(catalog, (value) => {
+    if (value && !chatModelOptions.value.includes(chatModel.value)) chatModel.value = 'auto'
+  }, { immediate: true })
   watch(() => imageForm.model, (model) => {
     setStringPreference(preferenceKeys.studioImageModel, model || DEFAULT_IMAGE_MODEL)
   })
@@ -117,6 +127,8 @@ export function useStudioModelFormRuntime(hasReferences: Readonly<Ref<boolean>>)
   }, { immediate: true, flush: 'sync' })
 
   return {
+    chatModel,
+    chatModelOptions,
     imageForm,
     imageModelOptions,
     imageHighResolutionEnabled,

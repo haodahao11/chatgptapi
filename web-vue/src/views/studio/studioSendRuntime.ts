@@ -20,8 +20,6 @@ import type { useStudioMessageRuntime } from './studioMessageRuntime'
 import type { useStudioReferenceRuntime } from './studioReferenceRuntime'
 import type { useStudioAttachmentRuntime } from './studioAttachmentRuntime'
 
-const STUDIO_CHAT_MODEL = 'auto'
-
 export type StudioSendRuntimeHooks = {
   activeConversationId: Ref<string>
   ensureConversation: (content?: string) => StudioConversation
@@ -40,6 +38,7 @@ export type StudioSendRuntimeInput = {
   imageTaskRuntime: Pick<ReturnType<typeof useStudioImageTaskRuntime>, 'rememberTask' | 'merge' | 'schedulePoll'>
   fileTaskRuntime: Pick<ReturnType<typeof useStudioFileTaskRuntime>, 'merge' | 'schedulePoll'>
   imageForm: StudioImageForm
+  chatModel: Readonly<Ref<string>>
   imageMaxN: Readonly<Ref<number>>
   resolveImageOutputFormatForRequest: (model: string, format: string, withReferences: boolean) => Promise<string>
   toast: Pick<ReturnType<typeof useToast>, 'success' | 'error'>
@@ -329,13 +328,13 @@ export function useStudioSendRuntime(input: StudioSendRuntimeInput) {
       mode: 'chat',
       content: '',
       status: 'streaming',
-      model: STUDIO_CHAT_MODEL,
+      model: input.chatModel.value,
     })
 
     await chatStreamRuntime.stream({
       conversation,
       assistantMessage,
-      model: STUDIO_CHAT_MODEL,
+      model: input.chatModel.value,
     })
   }
 

@@ -1154,6 +1154,19 @@ func (h *Handler) settleQuota(reservation *admin.QuotaReservation, actualUnits i
 	return store.SettleUserKeyQuota(reservation.ID, actualUnits)
 }
 
+func (h *Handler) settleQuotaWithPolicy(reservation *admin.QuotaReservation, actualUnits int64, policyFailure bool, reason, requestID string) error {
+	if reservation == nil || reservation.ID == "" {
+		return nil
+	}
+	h.mu.RLock()
+	store := h.store
+	h.mu.RUnlock()
+	if store == nil {
+		return fmt.Errorf("用户密钥存储未初始化")
+	}
+	return store.SettleUserKeyQuotaWithPolicy(reservation.ID, actualUnits, policyFailure, reason, requestID)
+}
+
 func (h *Handler) releaseQuota(reservation *admin.QuotaReservation) error {
 	if reservation == nil {
 		return nil

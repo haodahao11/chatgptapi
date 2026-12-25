@@ -38,6 +38,7 @@ type Store struct {
 	userKeyRateMu             sync.Mutex
 	userKeyRate               map[string]userKeyRateState
 	userKeyRateChecks         uint64
+	userKeyPolicyMu           sync.Mutex
 	accountSyncLocks          sync.Map
 	editableTasksMu           sync.Mutex
 	activeCallsMu             sync.Mutex
@@ -226,6 +227,7 @@ CREATE TABLE IF NOT EXISTS quota_reservations (
   settled_units INTEGER NOT NULL DEFAULT 0 CHECK(settled_units >= 0),
   state TEXT NOT NULL DEFAULT 'reserved' CHECK(state IN ('reserved','committed','released')),
   recovery_state TEXT NOT NULL DEFAULT '',
+  policy_epoch TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -307,6 +309,7 @@ CREATE TABLE IF NOT EXISTS prompt_sources (
 		`ALTER TABLE user_keys ADD COLUMN first_used_at TEXT`,
 		`ALTER TABLE user_keys ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE quota_reservations ADD COLUMN recovery_state TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE quota_reservations ADD COLUMN policy_epoch TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := db.Exec(statement); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 			_ = db.Close()

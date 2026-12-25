@@ -1,6 +1,6 @@
 # ChatGPTAPI Go
 
-当前发布版本为 **v3.3.53**，本次更新包含运行环境监测、日志步骤明细和用户密钥并发占用展示修复。
+当前发布版本为 **v3.3.54**，本次更新包含更新进度显示修复、更新侧栏生命周期优化和更新失败自动回滚。
 
 ChatGPTAPI 的 Go 重构版本，提供 OpenAI 兼容接口和管理面板。账号管理、对话、生图、日志、设置、用户密钥和图片存储等主要功能保持原项目行为。
 
@@ -12,7 +12,7 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 首次安装会生成管理员密钥，并保存到安装目录 `.env`。管理员密钥不要求 `sk-` 前缀。数据保存在安装目录的 `data/`，更新镜像或重新创建容器不会删除该目录。安装脚本会将 `data/` 所有者设置为容器用户 `chatgptapi`（UID `100`、GID `101`），确保 SQLite 可以正常创建和写入数据库。
 
-安装脚本默认进入交互式配置，会依次询问部署目录、Web/API 端口、线程池容量和管理员密钥。管理员密钥留空会自动生成随机密钥；脚本会自动检测已有 Go 数据目录、旧 `docker run` 容器和 Docker socket GID，并配置面板一键更新。旧 `docker run` 容器切换到 Compose 前会先询问，`data/` 不会被删除。
+安装脚本默认进入交互式配置，会依次询问部署目录、Web/API 端口、线程池容量和管理员密钥。管理员密钥留空会自动生成随机密钥；面板一键更新默认启用，脚本会自动检测已有 Go 数据目录、旧 `docker run` 容器和 Docker socket GID 并完成配置。旧 `docker run` 容器切换到 Compose 前会先询问，`data/` 不会被删除。
 
 非交互安装：
 
@@ -30,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 ## 面板一键更新
 
-发现新版本后，管理员可以在版本弹窗点击“立即更新”。服务会启动一个独立的一次性更新容器，由它执行 `docker compose pull && docker compose up -d`。更新容器不属于 Compose 主服务，因此主容器重建期间更新流程不会中断；新版本启动后页面会自动刷新。
+发现新版本后，管理员可以在版本弹窗点击“立即更新”。服务会启动一个独立的一次性更新容器，由它执行 `docker compose pull && docker compose up -d`。更新容器不属于 Compose 主服务，因此主容器重建期间更新流程不会中断。任务创建后立即显示进度记录，关闭侧栏只隐藏界面，后台任务继续运行；新版本启动后页面会自动刷新。重建失败时会尝试恢复更新前的镜像，并在任务记录中显示回滚结果。
 
 该功能需要主容器挂载 `/var/run/docker.sock` 和部署目录。`deploy/install.sh` 会自动检测 Docker socket GID，并把实际部署目录写入 `.env`，默认目录为 `/opt/chatgpt2api`。如果使用自定义目录，请以实际目录执行安装脚本，例如：
 

@@ -179,15 +179,15 @@
               <span>Skill</span>
             </StudioToolbarSelectButton>
 
-            <span
-              v-if="mode === 'chat'"
-              class="chat-auto-model"
-              aria-label="当前模型：自动模型"
-              title="聊天固定使用自动模型"
-            >
-              <Icon icon="lucide:sparkles" class="h-3.5 w-3.5" />
-              <span>自动模型</span>
-            </span>
+            <div v-if="mode === 'chat'" class="chat-select-wrap chat-select-wrap--mode">
+              <GroupedSelectMenu
+                v-model="chatModelValue"
+                :options="chatModelSelectOptions"
+                placement="top"
+                selected-indicator="none"
+                aria-label="选择对话模型"
+              />
+            </div>
 
             <template v-else-if="mode === 'image'">
               <div ref="settingsAnchorRef" class="chat-settings-anchor">
@@ -418,6 +418,8 @@ const props = defineProps<{
   fileKind: StudioFileKind
   text: string
   imageForm: StudioImageForm
+  chatModel: string
+  chatModelOptions: string[]
   imageModelOptions: string[]
   imageHighResolutionEnabled: boolean
   imageResolutionTiers: Array<'2K' | '4K'>
@@ -435,6 +437,7 @@ const emit = defineEmits<{
   'update:mode': [mode: StudioComposeMode]
   'update:fileKind': [kind: StudioFileKind]
   'update:text': [text: string]
+  'update:chatModel': [model: string]
   'update:imageModel': [model: string]
   'update:imageSize': [size: string]
   'update:imageCount': [count: number]
@@ -513,6 +516,16 @@ const imageModelValue = computed({
   get: () => props.imageForm.model,
   set: (value: string | string[]) => emit('update:imageModel', String(Array.isArray(value) ? value[0] : value || '')),
 })
+
+const chatModelValue = computed({
+  get: () => props.chatModel,
+  set: (value: string | string[]) => emit('update:chatModel', String(Array.isArray(value) ? value[0] : value || 'auto')),
+})
+
+const chatModelSelectOptions = computed(() => props.chatModelOptions.map((model) => ({
+  label: model,
+  value: model,
+})))
 
 const imageModelSelectOptions = computed(() => props.imageModelOptions.map((model) => ({
   label: model,
@@ -923,23 +936,6 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
 }
 
-.chat-auto-model {
-  display: inline-flex;
-  height: 1.9rem;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 0.35rem;
-  border: 1px solid hsl(var(--border) / 0.72);
-  border-radius: 999px;
-  background: hsl(var(--secondary) / 0.62);
-  padding: 0 0.7rem;
-  color: hsl(var(--muted-foreground));
-  font-size: 0.75rem;
-  font-weight: 650;
-  cursor: default;
-  user-select: none;
-  white-space: nowrap;
-}
 
 .chat-summary-button,
 :deep(.chat-summary-button) {

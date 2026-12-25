@@ -316,10 +316,12 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 	}
 	applyImageAttemptMeta(callMeta, attempts)
 	if err != nil {
-		if h.store != nil && !identity.Admin && identity.Key.ID != "" && looksLikeImagePolicyFailure(err.Error()) {
-			_ = h.store.RecordUserKeyImageResult(identity.Key.ID, false, err.Error(), fmt.Sprint(time.Now().UnixNano()))
-		}
 		status, _, code, message := imageProtocolError(err)
+		if code == "content_policy_violation" {
+			if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, message, fmt.Sprint(time.Now().UnixNano())); settleErr == nil {
+				quotaSettled = true
+			}
+		}
 		callMeta["error_code"] = code
 		h.recordCallWithMeta(identity, target, endpoint, model, start, status, "failed", message, prompt, "", nil, callMeta)
 		writeImageProtocolError(w, err)
@@ -327,9 +329,6 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 	}
 	if target.Email != "" {
 		done("account_selected", "已选择账号", "已选择上游账号", target.Email)
-	}
-	if h.store != nil && !identity.Admin && identity.Key.ID != "" {
-		_ = h.store.RecordUserKeyImageResult(identity.Key.ID, true, "", "")
 	}
 	processed, images, resultImages, processErr := h.processImageResponseWithResults(response.Body, outputFormat, responseFormat, prompt, size)
 	response.Body = nil
@@ -340,7 +339,13 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 			callMeta[key] = value
 		}
 		callMeta["image_succeeded_count"] = len(images)
-		h.recordCallWithMeta(identity, target, endpoint, model, start, http.StatusBadGateway, "failed", processErr.Error(), prompt, "", images, callMeta)
+		processStatus, _, processCode, processMessage := imageProtocolError(processErr)
+		if processCode == "content_policy_violation" {
+			if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, processMessage, fmt.Sprint(time.Now().UnixNano())); settleErr == nil {
+				quotaSettled = true
+			}
+		}
+		h.recordCallWithMeta(identity, target, endpoint, model, start, processStatus, "failed", processMessage, prompt, "", images, callMeta)
 		writeImageProtocolError(w, processErr)
 		return
 	}
@@ -371,7 +376,7 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 		publicLogError = "未生成图片"
 	}
 	h.recordCallWithMeta(identity, target, endpoint, model, start, response.Status, logOutcome, publicLogError, prompt, "", images, callMeta)
-	if err := h.settleQuota(quotaReservation, int64(max(1, len(images)))); err != nil {
+	if err := h.settleQuotaWithPolicy(quotaReservation, int64(max(1, len(images))), false, "", ""); err != nil {
 		writeError(w, http.StatusInternalServerError, "额度结算失败")
 		return
 	}

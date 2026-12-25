@@ -110,6 +110,8 @@ export function parseUpdateTaskResponse(value: unknown): UpdateTaskResponse {
     current_tag: expectString(root.current_tag, 'response.current_tag'),
     latest_tag: expectString(root.latest_tag, 'response.latest_tag'),
     error: expectString(root.error, 'response.error'),
+    rollback_status: typeof root.rollback_status === 'string' ? root.rollback_status : undefined,
+    rollback_message: typeof root.rollback_message === 'string' ? root.rollback_message : undefined,
     updated_at: expectString(root.updated_at, 'response.updated_at'),
     events: expectArray(root.events, 'response.events').map(parseUpdateTaskEvent),
   }

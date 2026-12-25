@@ -108,6 +108,8 @@
             v-model:text="composerText"
             v-model:file-kind="fileKind"
             :image-form="imageForm"
+            :chat-model="modelFormRuntime.chatModel.value"
+            :chat-model-options="modelFormRuntime.chatModelOptions.value"
             :image-model-options="imageModelOptions"
             :image-high-resolution-enabled="imageHighResolutionEnabled"
             :image-resolution-tiers="modelFormRuntime.imageResolutionTiers.value"
@@ -118,6 +120,7 @@
             :is-sending="isSending"
             :is-streaming="isStreaming"
             :is-editing="Boolean(editingMessageId)"
+            @update:chat-model="modelFormRuntime.chatModel.value = $event"
             @update:image-model="imageForm.model = $event"
             @update:image-size="imageForm.size = $event"
             @update:image-count="setImageCount"
@@ -592,6 +595,7 @@ const sendRuntime = useStudioSendRuntime({
   imageTaskRuntime,
   fileTaskRuntime,
   imageForm,
+  chatModel: modelFormRuntime.chatModel,
   imageMaxN,
   resolveImageOutputFormatForRequest: modelFormRuntime.resolveImageOutputFormatForRequest,
   toast,

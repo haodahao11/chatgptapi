@@ -149,7 +149,12 @@ func (h *Handler) serveChat(w http.ResponseWriter, r *http.Request) {
 			h.recordCall(identity, target, "/v1/chat/completions", model, start, 499, "failed", "客户端取消", requestText, "", nil)
 			return
 		}
-		status, _, _, message := textProtocolError(err)
+		status, _, code, message := textProtocolError(err)
+		if admin.IsContentPolicyViolation(code, message) {
+			if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, message, fmt.Sprint(time.Now().UnixNano())); settleErr == nil {
+				quotaSettled = true
+			}
+		}
 		h.recordCall(identity, target, "/v1/chat/completions", model, start, status, "failed", message, requestText, "", nil)
 		writeTextProtocolError(w, err)
 		return
@@ -160,8 +165,13 @@ func (h *Handler) serveChat(w http.ResponseWriter, r *http.Request) {
 	var result map[string]any
 	_ = json.Unmarshal(response.Body, &result)
 	content := chatResponseText(result)
-	h.recordCall(identity, target, "/v1/chat/completions", model, start, response.Status, "success", "", requestText, content, nil)
-	if err := h.settleQuota(quotaReservation, 1); err != nil {
+	policyFailure := admin.IsContentPolicyViolation("", content)
+	logOutcome, publicError := "success", ""
+	if policyFailure {
+		logOutcome, publicError = "text_review", "上游返回内容安全策略拒绝"
+	}
+	h.recordCall(identity, target, "/v1/chat/completions", model, start, response.Status, logOutcome, publicError, requestText, content, nil)
+	if err := h.settleQuotaWithPolicy(quotaReservation, 1, policyFailure, content, fmt.Sprint(time.Now().UnixNano())); err != nil {
 		writeError(w, http.StatusInternalServerError, "额度结算失败")
 		return
 	}
@@ -279,7 +289,12 @@ func (h *Handler) serveResponses(w http.ResponseWriter, r *http.Request) {
 			h.recordCall(identity, target, "/v1/responses", model, start, 499, "failed", "客户端取消", requestText, "", nil)
 			return
 		}
-		status, _, _, message := textProtocolError(err)
+		status, _, code, message := textProtocolError(err)
+		if admin.IsContentPolicyViolation(code, message) {
+			if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, message, fmt.Sprint(time.Now().UnixNano())); settleErr == nil {
+				quotaSettled = true
+			}
+		}
 		h.recordCall(identity, target, "/v1/responses", model, start, status, "failed", message, requestText, "", nil)
 		writeTextProtocolError(w, err)
 		return
@@ -287,8 +302,14 @@ func (h *Handler) serveResponses(w http.ResponseWriter, r *http.Request) {
 	if target.Email != "" {
 		done("account_selected", "已选择账号", "已选择上游账号", target.Email)
 	}
-	h.recordCall(identity, target, "/v1/responses", model, start, response.Status, "success", "", requestText, string(response.Body), nil)
-	if err := h.settleQuota(quotaReservation, 1); err != nil {
+	responseText := string(response.Body)
+	policyFailure := admin.IsContentPolicyViolation("", responseText)
+	logOutcome, publicError := "success", ""
+	if policyFailure {
+		logOutcome, publicError = "text_review", "上游返回内容安全策略拒绝"
+	}
+	h.recordCall(identity, target, "/v1/responses", model, start, response.Status, logOutcome, publicError, requestText, responseText, nil)
+	if err := h.settleQuotaWithPolicy(quotaReservation, 1, policyFailure, responseText, fmt.Sprint(time.Now().UnixNano())); err != nil {
 		writeError(w, http.StatusInternalServerError, "额度结算失败")
 		return
 	}

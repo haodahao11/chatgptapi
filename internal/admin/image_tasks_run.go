@@ -1379,9 +1379,6 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 		}
 		classifiedCode, _ := classifyImageFailure(lastErrorCode, lastError)
 		_ = lastAttemptAccount
-		if owner := textValue(task["owner_id"]); owner != "" && owner != "admin" && isImagePolicyFailure(lastError) {
-			_ = h.store.RecordUserKeyImageResult(owner, false, lastError, textValue(task["id"]))
-		}
 		h.finishImageTask(task, "failed", classifiedCode, lastError, []any{}, start, attemptDetails)
 		return
 	}
@@ -1392,9 +1389,6 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 		status = "partial_success"
 	}
 	h.finishImageTask(task, status, "", "", results, start, attemptDetails)
-	if owner := textValue(task["owner_id"]); owner != "" && owner != "admin" {
-		_ = h.store.RecordUserKeyImageResult(owner, true, "", textValue(task["id"]))
-	}
 }
 
 func (h *Handler) runResumeImageTask(task map[string]any, timeout time.Duration) {
@@ -1500,9 +1494,6 @@ func (h *Handler) runResumeImageTask(task map[string]any, timeout time.Duration)
 		status = "success"
 	}
 	h.finishImageTask(task, status, "", "", results, start)
-	if owner := textValue(task["owner_id"]); owner != "" && owner != "admin" {
-		_ = h.store.RecordUserKeyImageResult(owner, true, "", textValue(task["id"]))
-	}
 }
 
 func imageTaskSettingDuration(value any, fallback time.Duration) time.Duration {
@@ -1566,8 +1557,12 @@ func (h *Handler) finishImageTask(task map[string]any, status, errorCode, public
 	reservationID := textValue(task["quota_reservation_id"])
 	if reservationID != "" {
 		if status == "success" || status == "partial_success" {
-			if err := h.store.SettleUserKeyQuota(reservationID, int64(len(results))); err != nil {
+			if err := h.store.SettleUserKeyQuotaWithPolicy(reservationID, int64(len(results)), false, "", textValue(task["id"])); err != nil {
 				logging.Errorf("结算图片任务额度失败：%v", err)
+			}
+		} else if errorCode == "content_policy_violation" {
+			if err := h.store.SettleUserKeyQuotaWithPolicy(reservationID, 0, true, publicError, textValue(task["id"])); err != nil {
+				logging.Errorf("结算图片违规次数失败：%v", err)
 			}
 		} else if err := h.store.ReleaseUserKeyQuota(reservationID); err != nil {
 			logging.Errorf("释放图片任务额度失败：%v", err)

@@ -18,6 +18,85 @@ type QuotaReservation struct {
 	Units  int64
 }
 
+// SettleUserKeyQuotaWithPolicy 在额度终态结算时同步处理明确的策略拒绝。
+// 策略计数与额度预留绑定，并按 reservation 状态保证重复完成回调幂等。
+func (s *Store) SettleUserKeyQuotaWithPolicy(reservationID string, actualUnits int64, policyFailure bool, reason, requestID string) error {
+	s.userKeyPolicyMu.Lock()
+	defer s.userKeyPolicyMu.Unlock()
+	var userID, kind, epoch, state string
+	if err := s.db.QueryRow(`SELECT user_key_id,kind,policy_epoch,state FROM quota_reservations WHERE id=?`, reservationID).Scan(&userID, &kind, &epoch, &state); err != nil {
+		return err
+	}
+	if state != "reserved" {
+		return nil
+	}
+	if err := s.SettleUserKeyQuota(reservationID, actualUnits); err != nil {
+		return err
+	}
+	if kind != "image" && kind != "chat" {
+		return nil
+	}
+	return s.applyUserKeyImagePolicySettlementLocked(userID, epoch, actualUnits, policyFailure, reason, requestID)
+}
+
+func (s *Store) applyUserKeyImagePolicySettlement(id, epoch string, actualUnits int64, policyFailure bool, reason, requestID string) error {
+	s.userKeyPolicyMu.Lock()
+	defer s.userKeyPolicyMu.Unlock()
+	return s.applyUserKeyImagePolicySettlementLocked(id, epoch, actualUnits, policyFailure, reason, requestID)
+}
+
+func (s *Store) applyUserKeyImagePolicySettlementLocked(id, epoch string, actualUnits int64, policyFailure bool, reason, requestID string) error {
+	if id == "" || (!policyFailure && actualUnits <= 0) {
+		return nil
+	}
+	effective, _, _, _ := s.settingsSnapshot()
+	if effective["image_policy_cooldown_enabled"] != true {
+		return nil
+	}
+	state := s.userKeyCooldownState(id)
+	if current := textValue(state["policy_epoch"]); current != "" && epoch != "" && current != epoch {
+		return nil
+	}
+	now := time.Now().Unix()
+	if int64(toInt(state["blocked_until"], 0)) > now {
+		return nil
+	}
+	if !policyFailure {
+		// 成功请求只清理当前 epoch 的违规状态，保留 epoch，避免旧请求完成后影响新一轮策略状态。
+		clean := map[string]any{}
+		if epoch != "" {
+			clean["policy_epoch"] = epoch
+		}
+		return s.saveUserKeyCooldownState(id, clean)
+	}
+	state["violations"] = toInt(state["violations"], 0) + 1
+	state["last_failure_code"] = "content_policy_violation"
+	state["last_failure_reason"] = truncateText(reason, 500)
+	state["last_request_id"] = requestID
+	threshold := toInt(effective["image_policy_violation_threshold"], 3)
+	if threshold < 1 {
+		threshold = 3
+	}
+	if toInt(state["violations"], 0) >= threshold {
+		minutes := toInt(effective["image_policy_cooldown_minutes"], 10)
+		if minutes < 1 {
+			minutes = 1
+		}
+		state["triggered_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+		state["blocked_until"] = now + int64(minutes*60)
+		state["policy_epoch"] = newPolicyEpoch()
+	}
+	return s.saveUserKeyCooldownState(id, state)
+}
+
+func newPolicyEpoch() string {
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("epoch_%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
+}
+
 func (s *Store) SaveImageBytes(data []byte, extension string, metadata map[string]any) (map[string]any, error) {
 	return s.saveImageAsset(data, extension, metadata)
 }
@@ -44,7 +123,7 @@ func (s *Store) AuthorizeUserKey(key, kind string) (ManagedUserKey, error) {
 	if err != nil {
 		return item, err
 	}
-	if kind == "image" {
+	if kind == "image" || kind == "chat" {
 		if err := s.CheckUserKeyImageCooldown(item.ID); err != nil {
 			return item, err
 		}
@@ -109,12 +188,27 @@ func (s *Store) ReserveUserKeyQuota(id, kind string, units int64) (*QuotaReserva
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	limitColumn, usedColumn := kind+"_limit", kind+"_used"
 	label := map[string]string{"chat": "对话", "image": "画图"}[kind]
+	policyEpoch := ""
+	if kind == "image" || kind == "chat" {
+		s.userKeyPolicyMu.Lock()
+		state := s.userKeyCooldownState(id)
+		policyEpoch = textValue(state["policy_epoch"])
+		if policyEpoch == "" {
+			policyEpoch = newPolicyEpoch()
+			state["policy_epoch"] = policyEpoch
+			if err := s.saveUserKeyCooldownState(id, state); err != nil {
+				s.userKeyPolicyMu.Unlock()
+				return nil, err
+			}
+		}
+		s.userKeyPolicyMu.Unlock()
+	}
 	for {
-		result, err := s.db.Exec(`INSERT INTO quota_reservations(id,user_key_id,kind,units,created_at,updated_at)
-SELECT ?,id,?,?,?,? FROM user_keys
+		result, err := s.db.Exec(`INSERT INTO quota_reservations(id,user_key_id,kind,units,created_at,updated_at,policy_epoch)
+SELECT ?,id,?,?,?, ?,? FROM user_keys
 WHERE id=? AND enabled=1 AND (`+limitColumn+`=0 OR `+usedColumn+`+
 COALESCE((SELECT SUM(units-settled_units) FROM quota_reservations WHERE user_key_id=? AND kind=? AND state='reserved'),0)+?<=`+limitColumn+`)`,
-			reservation.ID, kind, units, now, now, id, id, kind, units)
+			reservation.ID, kind, units, now, now, policyEpoch, id, id, kind, units)
 		if err != nil {
 			return nil, err
 		}

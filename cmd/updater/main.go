@@ -20,19 +20,21 @@ const (
 )
 
 type updateStatus struct {
-	TaskID      string `json:"task_id"`
-	State       string `json:"state"`
-	Stage       string `json:"stage"`
-	Current     int    `json:"current"`
-	Total       int    `json:"total"`
-	StatusLabel string `json:"status_label"`
-	Message     string `json:"message"`
-	Tone        string `json:"tone"`
-	Busy        bool   `json:"busy"`
-	CurrentTag  string `json:"current_tag"`
-	LatestTag   string `json:"latest_tag"`
-	Error       string `json:"error"`
-	UpdatedAt   string `json:"updated_at"`
+	TaskID          string `json:"task_id"`
+	State           string `json:"state"`
+	Stage           string `json:"stage"`
+	Current         int    `json:"current"`
+	Total           int    `json:"total"`
+	StatusLabel     string `json:"status_label"`
+	Message         string `json:"message"`
+	Tone            string `json:"tone"`
+	Busy            bool   `json:"busy"`
+	CurrentTag      string `json:"current_tag"`
+	LatestTag       string `json:"latest_tag"`
+	Error           string `json:"error"`
+	RollbackStatus  string `json:"rollback_status"`
+	RollbackMessage string `json:"rollback_message"`
+	UpdatedAt       string `json:"updated_at"`
 }
 
 type limitedBuffer struct {
@@ -79,6 +81,7 @@ func run() error {
 	taskID := strings.TrimSpace(os.Getenv("CHATGPT2API_UPDATE_TASK_ID"))
 	latestTag := strings.TrimSpace(os.Getenv("CHATGPT2API_UPDATE_LATEST"))
 	targetImage := strings.TrimSpace(os.Getenv("CHATGPT2API_UPDATE_IMAGE"))
+	previousImage := currentContainerImage()
 	statusFile := strings.TrimSpace(os.Getenv("CHATGPT2API_UPDATE_STATUS_FILE"))
 	if statusFile == "" {
 		statusFile = filepath.Join(absoluteDirectory, ".chatgpt2api-update-status.json")
@@ -104,13 +107,41 @@ func run() error {
 	writeStatus(base)
 	if output, upErr := runCompose(absoluteDirectory, composeFile, targetImage, 5*time.Minute, "up", "-d"); upErr != nil {
 		base.State, base.Stage, base.StatusLabel, base.Message, base.Tone, base.Busy, base.Error = "failed", "failed", "更新失败", "重建服务失败："+truncate(output+upErr.Error(), 1200), "danger", false, "重建服务失败"
+		if previousImage != "" && previousImage != targetImage {
+			base.RollbackStatus = "running"
+			base.RollbackMessage = "正在恢复更新前的镜像"
+			writeStatus(base)
+			if rollbackOutput, rollbackErr := runCompose(absoluteDirectory, composeFile, previousImage, 5*time.Minute, "up", "-d"); rollbackErr != nil {
+				base.RollbackStatus = "failed"
+				base.RollbackMessage = "自动回滚失败：" + truncate(rollbackOutput+rollbackErr.Error(), 800)
+			} else {
+				base.RollbackStatus = "succeeded"
+				base.RollbackMessage = "已恢复更新前的镜像"
+			}
+		} else {
+			base.RollbackStatus = "unavailable"
+			base.RollbackMessage = "无法识别更新前镜像，未执行自动回滚"
+		}
 		writeStatus(base)
 		return upErr
 	}
 
 	base.State, base.Stage, base.Current, base.StatusLabel, base.Message, base.Tone, base.Busy, base.Error = "succeeded", "completed", 3, "更新完成", "服务已更新到 "+latestTag, "success", false, ""
+	base.RollbackStatus = "not_needed"
+	base.RollbackMessage = ""
 	writeStatus(base)
 	return nil
+}
+
+func currentContainerImage() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, "docker", "inspect", "chatgpt2api", "--format", "{{.Config.Image}}")
+	output, err := command.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(output))
 }
 
 func resolveComposeFile(directory string) (string, error) {
