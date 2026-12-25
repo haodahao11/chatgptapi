@@ -130,7 +130,7 @@ function prefersReducedDashboardMotion() {
 
 export function useDashboardPage() {
   type ChartInstance = DashboardChartInstance
-  type RenderMode = 'initial' | 'entry' | 'range' | 'refresh'
+  type RenderMode = 'initial' | 'entry' | 'range' | 'refresh' | 'restore'
   const pageRuntime = usePageRuntime('dashboard')
   const DASHBOARD_DATA_REQUEST_KEY = 'dashboard:data'
   const CHART_BOOTSTRAP_TIMER_KEY = 'dashboard:chart-bootstrap'
@@ -289,6 +289,7 @@ export function useDashboardPage() {
     entry: { duration: 560, updateDuration: 460, delayStep: 8, lazyUpdate: false },
     range: { duration: 560, updateDuration: 460, delayStep: 8, lazyUpdate: false },
     refresh: { duration: 260, updateDuration: 220, delayStep: 0, lazyUpdate: true },
+    restore: { duration: 0, updateDuration: 0, delayStep: 0, lazyUpdate: false },
   }
   const chartFirstRenderState = ref<Record<ChartKey, boolean>>({
     trend: true,
@@ -356,7 +357,7 @@ export function useDashboardPage() {
     const profile = renderProfiles[activeMode]
     const optionWithAnimation = {
       ...option,
-      animation: true,
+      animation: activeMode !== 'restore' && !prefersReducedDashboardMotion(),
       animationDuration: profile.duration,
       animationDurationUpdate: profile.updateDuration,
       animationEasing: 'cubicOut',
@@ -384,7 +385,7 @@ export function useDashboardPage() {
   ) {
     if (!ref || charts[key]) return
     charts[key] = echarts.init(ref)
-    updateFn('initial')
+    updateFn(chartFirstRenderState.value[key] ? 'initial' : 'restore')
   }
 
   async function bootstrapCharts() {
@@ -412,15 +413,6 @@ export function useDashboardPage() {
     }
   }
 
-  function resetChartFirstRenderState() {
-    chartFirstRenderState.value = {
-      trend: true,
-      model: true,
-      responseTime: true,
-      modelResponseTime: true,
-    }
-  }
-
   function disposeCharts() {
     chartBootstrapEpoch += 1
     chartBootstrapPending = false
@@ -429,7 +421,6 @@ export function useDashboardPage() {
       charts[key] = null
     })
     chartsBootstrapped.value = false
-    resetChartFirstRenderState()
   }
 
   function clearChartBootstrapTimer() {
@@ -473,25 +464,21 @@ export function useDashboardPage() {
   })
 
   let applyDefaultTimeRangeWhenShown = false
-  let replayEntryAnimationWhenShown = false
 
-  pageRuntime.onActivate(({ initial, visible }) => {
+  pageRuntime.onActivate(({ visible }) => {
     if (!visible) {
       applyDefaultTimeRangeWhenShown = true
-      replayEntryAnimationWhenShown = !initial
       return
     }
     applyDefaultTimeRangeWhenShown = false
-    replayEntryAnimationWhenShown = false
     applyDashboardDefaultTimeRange()
     bindResizeListener()
-    void reloadDashboardOnEnter({ replay: !initial })
+    void reloadDashboardOnEnter()
   })
 
   pageRuntime.onDeactivate(() => {
     disposeCharts()
     applyDefaultTimeRangeWhenShown = false
-    replayEntryAnimationWhenShown = false
     dashboardPolling.stop()
     unbindResizeListener()
     dashboardEntrySeq += 1
@@ -509,14 +496,12 @@ export function useDashboardPage() {
   })
 
   pageRuntime.onShow(() => {
-    const replay = replayEntryAnimationWhenShown
-    replayEntryAnimationWhenShown = false
     if (applyDefaultTimeRangeWhenShown) {
       applyDefaultTimeRangeWhenShown = false
       applyDashboardDefaultTimeRange()
     }
     bindResizeListener()
-    void reloadDashboardOnEnter({ replay })
+    void reloadDashboardOnEnter()
   })
 
   onBeforeUnmount(() => {

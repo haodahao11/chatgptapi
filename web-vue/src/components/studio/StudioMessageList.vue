@@ -141,11 +141,16 @@ function buildMessageView(message: StudioMessage): StudioMessageView {
   const imageSlotCount = computeImageSlotCount(message, task)
   const isCollapsible = computeIsCollapsibleMessage(message)
   const isCollapsed = isCollapsible ? computeIsMessageCollapsed(message) : false
-  const parsedContent = splitStudioSearchCalls(buildMarkdownDisplayContent(message))
+  const cached = messageViewCache.get(message.id)
+  // 复用已有视图中的解析结果，流式增量只解析内容发生变化的消息。
+  const parsedContent = cached
+    && cached.view.content === message.content
+    && computeShouldRenderMarkdown(cached.view) === computeShouldRenderMarkdown(message)
+    ? { content: cached.view.markdownContent, queries: cached.view.searchQueries }
+    : splitStudioSearchCalls(buildMarkdownDisplayContent(message))
   const markdownContent = parsedContent.content
   const searchQueries = parsedContent.queries
   const signature = messageViewSignature(message, task, fileTask, taskAssets, imageSlotCount, isCollapsed, isCollapsible, markdownContent, searchQueries)
-  const cached = messageViewCache.get(message.id)
   if (cached && sameMessageViewSignature(cached.signature, signature)) {
     messageViewCache.delete(message.id)
     messageViewCache.set(message.id, cached)

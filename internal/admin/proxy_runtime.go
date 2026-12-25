@@ -14,6 +14,16 @@ import (
 	"time"
 )
 
+const (
+	proxyTransportCacheMax = 128
+	proxyTransportIdleTTL  = 10 * time.Minute
+)
+
+type proxyTransportEntry struct {
+	transport *http.Transport
+	lastUsed  time.Time
+}
+
 // proxyResolution 描述一次请求最终解析到的代理出口。
 type proxyResolution struct {
 	ProxyURL      string
@@ -263,8 +273,13 @@ func (s *Store) httpClientForResolution(resolution proxyResolution, timeout time
 
 func (s *Store) transportForResolution(resolution proxyResolution) *http.Transport {
 	key := resolution.ProxyURL + "|" + fmt.Sprint(resolution.SkipSSLVerify)
-	if cached, ok := s.proxyTransports.Load(key); ok {
-		return cached.(*http.Transport)
+	s.proxyTransportMu.Lock()
+	defer s.proxyTransportMu.Unlock()
+	now := time.Now()
+	if cached, ok := s.proxyTransports[key]; ok {
+		cached.lastUsed = now
+		s.proxyTransports[key] = cached
+		return cached.transport
 	}
 	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{
@@ -288,18 +303,26 @@ func (s *Store) transportForResolution(resolution proxyResolution) *http.Transpo
 			transport.Proxy = http.ProxyURL(parsed)
 		}
 	}
-	// 代理节点可能由导入配置持续增长；超过上限时使用短生命周期 transport，
-	// 避免 sync.Map 和连接池无限保留历史代理地址。
-	if s.proxyTransportCount.Load() >= 128 {
+	// 仅在缓存满时回收长期未获取的连接池，不增加后台定时任务。
+	if len(s.proxyTransports) >= proxyTransportCacheMax {
+		for cachedKey, cached := range s.proxyTransports {
+			if now.Sub(cached.lastUsed) >= proxyTransportIdleTTL {
+				// 只关闭空闲连接，已发出的请求继续执行。
+				cached.transport.CloseIdleConnections()
+				delete(s.proxyTransports, cachedKey)
+			}
+		}
+	}
+	if len(s.proxyTransports) >= proxyTransportCacheMax {
 		// 超出常驻池的历史代理使用一次性连接，避免空闲连接继续占用句柄。
 		transport.DisableKeepAlives = true
 		return transport
 	}
-	actual, _ := s.proxyTransports.LoadOrStore(key, transport)
-	if actual == transport {
-		s.proxyTransportCount.Add(1)
+	if s.proxyTransports == nil {
+		s.proxyTransports = make(map[string]proxyTransportEntry)
 	}
-	return actual.(*http.Transport)
+	s.proxyTransports[key] = proxyTransportEntry{transport: transport, lastUsed: now}
+	return transport
 }
 
 // proxyRuntimeStatus 返回代理运行时的真实状态，供 /api/proxy/runtime 使用。

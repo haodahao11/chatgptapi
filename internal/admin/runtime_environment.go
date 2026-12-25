@@ -76,6 +76,8 @@ func runtimeEnvironmentSnapshot(dataDirectory string) dashboardRuntime {
 	cpuCapacity = roundRuntimeValue(math.Max(0.01, cpuCapacity), 2)
 
 	var processCPUPercent *float64
+	var memStats runtime.MemStats
+	runtime.ReadMemStats(&memStats)
 	if platform.ProcessCPUSeconds != nil {
 		if cache.hasProcessCPU {
 			elapsed := now.Sub(cache.processCPUAt).Seconds()
@@ -131,6 +133,13 @@ func runtimeEnvironmentSnapshot(dataDirectory string) dashboardRuntime {
 		StoragePercent:       runtimeStoragePercent(dataDirectory),
 		NetworkRxBytesPerSec: networkRxBytesPerSec,
 		NetworkTxBytesPerSec: networkTxBytesPerSec,
+		HeapAllocBytes:       runtimeInt64Value(int64(memStats.HeapAlloc)),
+		HeapInuseBytes:       runtimeInt64Value(int64(memStats.HeapInuse)),
+		HeapIdleBytes:        runtimeInt64Value(int64(memStats.HeapIdle)),
+		HeapReleasedBytes:    runtimeInt64Value(int64(memStats.HeapReleased)),
+		HeapSysBytes:         runtimeInt64Value(int64(memStats.HeapSys)),
+		NumGoroutine:         runtime.NumGoroutine(),
+		NumGC:                memStats.NumGC,
 	}
 	cache.snapshot = snapshot
 	cache.capturedAt = now

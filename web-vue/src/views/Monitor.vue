@@ -377,7 +377,7 @@ function stopPolling() {
 
 function activateMonitor(refresh = false) {
   if (refresh) {
-    void refreshMonitor(false, 'manual')
+    void refreshMonitor(monitorQuery.hasSnapshot.value, 'manual')
   }
   startPolling()
 }
@@ -440,7 +440,7 @@ function applyRefreshInterval(restart = true) {
   }
 }
 
-pageRuntime.onActivate(({ initial }) => {
+pageRuntime.onActivate(() => {
   activateMonitor(true)
 })
 

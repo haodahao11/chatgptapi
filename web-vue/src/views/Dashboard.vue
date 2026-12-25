@@ -419,6 +419,23 @@ const runtimeDetails = computed(() => {
       value: formatRate(runtime?.network_tx_bytes_per_sec),
       icon: 'lucide:arrow-up-from-line',
     },
+    {
+      label: 'Go 堆已用',
+      value: formatBytes(runtime?.heap_alloc_bytes),
+      icon: 'lucide:memory-stick',
+    },
+    {
+      label: 'Go 堆空闲',
+      value: formatBytes(runtime?.heap_idle_bytes),
+      icon: 'lucide:memory-stick',
+    },
+    {
+      label: 'GC / 协程',
+      value: runtime?.num_gc === undefined || runtime?.num_goroutine === undefined
+        ? '--'
+        : `${runtime.num_gc} / ${runtime.num_goroutine}`,
+      icon: 'lucide:activity',
+    },
   ]
 })
 

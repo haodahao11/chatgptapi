@@ -37,6 +37,13 @@ type dashboardRuntime struct {
 	StoragePercent       *float64 `json:"storage_percent"`
 	NetworkRxBytesPerSec *float64 `json:"network_rx_bytes_per_sec"`
 	NetworkTxBytesPerSec *float64 `json:"network_tx_bytes_per_sec"`
+	HeapAllocBytes       *int64   `json:"heap_alloc_bytes"`
+	HeapInuseBytes       *int64   `json:"heap_inuse_bytes"`
+	HeapIdleBytes        *int64   `json:"heap_idle_bytes"`
+	HeapReleasedBytes    *int64   `json:"heap_released_bytes"`
+	HeapSysBytes         *int64   `json:"heap_sys_bytes"`
+	NumGoroutine         int      `json:"num_goroutine"`
+	NumGC                uint32   `json:"num_gc"`
 }
 
 type dashboardBucket struct {

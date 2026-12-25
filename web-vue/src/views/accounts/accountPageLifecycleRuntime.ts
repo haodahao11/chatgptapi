@@ -90,9 +90,9 @@ export function useAccountPageLifecycleRuntime(options: AccountPageLifecycleRunt
     clearListReloadTimer()
   }
 
-  async function refresh(silentErrorToast = true) {
+  async function refresh(silentErrorToast = true, silentLoading = false) {
     await Promise.all([
-      options.loadData({ silentErrorToast }),
+      options.loadData({ silentErrorToast, silentLoading }),
       options.loadGroups({ silentErrorToast }),
     ])
   }
@@ -135,7 +135,7 @@ export function useAccountPageLifecycleRuntime(options: AccountPageLifecycleRunt
     }
     statusPolling.start()
     if (options.shouldSkipRefresh()) return
-    void refresh(true)
+    void refresh(true, ready)
   })
 
   options.runtime.onDeactivate(() => {

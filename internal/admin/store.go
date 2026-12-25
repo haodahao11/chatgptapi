@@ -27,8 +27,8 @@ type Store struct {
 	proxyRoundRobin           sync.Map
 	proxyRoundRobinCount      atomic.Int64
 	proxyRoundRobinFallback   atomic.Uint64
-	proxyTransports           sync.Map
-	proxyTransportCount       atomic.Int64
+	proxyTransports           map[string]proxyTransportEntry
+	proxyTransportMu          sync.Mutex
 	imageAccountSlots         sync.Map
 	imageSlotWaitMu           sync.Mutex
 	imageSlotWaitCh           chan struct{}

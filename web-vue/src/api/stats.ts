@@ -163,6 +163,20 @@ function validateRuntime(value: unknown) {
   if (runtime.process_memory_bytes !== null && Number(runtime.process_memory_bytes) < 0) {
     contractError('response.runtime.process_memory_bytes', 'non-negative integer')
   }
+  ;[
+    'heap_alloc_bytes', 'heap_inuse_bytes', 'heap_idle_bytes', 'heap_released_bytes', 'heap_sys_bytes',
+  ].forEach((field) => {
+    if (runtime[field] !== undefined && runtime[field] !== null) {
+      expectNullableInteger(runtime[field], `response.runtime.${field}`)
+      if (Number(runtime[field]) < 0) contractError(`response.runtime.${field}`, 'non-negative integer')
+    }
+  })
+  ;['num_goroutine', 'num_gc'].forEach((field) => {
+    if (runtime[field] !== undefined) {
+      expectNumber(runtime[field], `response.runtime.${field}`, true)
+      if (Number(runtime[field]) < 0) contractError(`response.runtime.${field}`, 'non-negative integer')
+    }
+  })
 }
 
 function validateOperations(value: unknown) {

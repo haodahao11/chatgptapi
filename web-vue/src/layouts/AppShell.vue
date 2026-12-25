@@ -301,14 +301,12 @@
                     { 'h-full': isImmersivePage },
                   ]"
                 >
-                  <Transition name="route-view">
-                    <KeepAlive :include="cachedRouteNames" :max="cachedRouteMax">
-                      <component
-                        :is="Component"
-                        :key="String(currentRoute.name || currentRoute.path)"
-                      />
-                    </KeepAlive>
-                  </Transition>
+                  <KeepAlive :key="`${authStore.subjectId}:${authStore.isAdmin}`" :include="cachedRouteNames" :max="cachedRouteMax">
+                    <component
+                      :is="Component"
+                      :key="String(currentRoute.name || currentRoute.path)"
+                    />
+                  </KeepAlive>
                 </div>
               </template>
               <template #fallback>
@@ -920,7 +918,7 @@ const latestVersionLabel = computed(() => normalizeVersionTag(
   updateStatus.value?.latest_tag || currentVersionTag.value || '',
 ))
 const hasNewVersion = computed(() => updateStatus.value?.update_available === true)
-const canStartUpdate = computed(() => updateStatus.value?.can_update === true && !updateProgressState.busy)
+const canStartUpdate = computed(() => authStore.isAdmin && updateStatus.value?.can_update === true && !updateProgressState.busy)
 const updateProgressSummary = computed(() => [
   {
     key: 'current-version',
@@ -1167,6 +1165,7 @@ function cycleThemeMode() {
 }
 
 function openUpdateDialog() {
+  if (!authStore.isAdmin) return
   isUpdateDialogOpen.value = true
 }
 
@@ -1265,6 +1264,10 @@ async function startUpdate() {
 }
 
 async function pollUpdateTask() {
+  if (!authStore.isAdmin) {
+    clearUpdateTaskPollTimer()
+    return
+  }
   const activeTaskId = getStringPreference(preferenceKeys.updateActiveTaskId)
   // 没有当前浏览器发起的活动任务时，不读取后端历史任务。
   // 历史任务可能仍保存 busy=true，不能覆盖版本检查结果并隐藏“立即更新”。
@@ -1386,6 +1389,7 @@ function closeUpdateProgress() {
 }
 
 async function checkForUpdates(showMessage = true, openAvailable = false) {
+  if (!authStore.isAdmin) return
   if (isCheckingUpdate.value) return
   isCheckingUpdate.value = true
   updateRequestError.value = ''
@@ -1415,6 +1419,7 @@ async function checkForUpdates(showMessage = true, openAvailable = false) {
 }
 
 async function loadCurrentVersion() {
+  if (!authStore.isAdmin) return
   try {
     const result = await versionApi.current()
     const runtimeVersion = String(result.tag || '').trim()
@@ -1496,6 +1501,8 @@ function finishRouteNavigation(path?: string) {
 
 function prefetchRouteView(path: string) {
   const normalizedPath = normalizedRoutePath(path)
+  const item = menuItems.find(item => normalizedRoutePath(item.path) === normalizedPath)
+  if (!item || !authStore.hasCapability(item.capability)) return
   const loader = routeViewLoaders[normalizedPath]
   if (!loader || prefetchedRoutePaths.has(normalizedPath)) return
   prefetchedRoutePaths.add(normalizedPath)
@@ -1525,8 +1532,8 @@ onMounted(() => {
   setupViewportListener()
   window.addEventListener(PUBLIC_SETTINGS_CHANGED_EVENT, handlePublicSettingsChanged)
   window.addEventListener('keydown', handleWindowKeydown)
-  void loadCurrentVersion()
   if (authStore.isAdmin) {
+    void loadCurrentVersion()
     void pollUpdateTask()
   }
   void loadPublicRuntimeConfig()
@@ -1556,14 +1563,6 @@ onBeforeUnmount(() => {
 
 .route-view-content {
   min-width: 0;
-}
-
-.route-view-enter-active {
-  transition: opacity 140ms ease-out;
-}
-
-.route-view-enter-from {
-  opacity: 0.88;
 }
 
 .route-progress-enter-active,
@@ -1719,7 +1718,6 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .route-view-enter-active,
   .route-progress-enter-active,
   .route-progress-leave-active,
   .shell-route-progress-bar,

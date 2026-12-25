@@ -315,6 +315,13 @@ export interface DashboardRuntime {
   storage_percent: number | null
   network_rx_bytes_per_sec: number | null
   network_tx_bytes_per_sec: number | null
+  heap_alloc_bytes?: number | null
+  heap_inuse_bytes?: number | null
+  heap_idle_bytes?: number | null
+  heap_released_bytes?: number | null
+  heap_sys_bytes?: number | null
+  num_goroutine?: number
+  num_gc?: number
 }
 
 export interface DashboardOperations {

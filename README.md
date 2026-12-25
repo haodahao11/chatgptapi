@@ -1,6 +1,6 @@
 # ChatGPTAPI Go
 
-当前发布版本为 **v3.3.61**，本次更新优化长对话上下文保留、SSE 流解析和助手消息复制。
+当前发布版本为 **v3.3.62**，本次更新优化代理连接池回收和 Go 运行时内存诊断。
 
 ChatGPTAPI 的 Go 重构版本，提供 OpenAI 兼容接口和管理面板。账号管理、对话、生图、日志、设置、用户密钥和图片存储等主要功能保持原项目行为。
 
@@ -27,6 +27,12 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 ```
 
 常用参数：`--install-dir`、`--port`、`--thread-tokens`、`--auth-key`、`--image`、`--branch`、`--disable-update`。使用 `--help` 查看完整说明。
+
+## 3.3.62 更新说明
+
+- 代理 Transport 缓存统一受并发锁保护，最多保留 128 个出口连接池。
+- 缓存达到上限时回收超过 10 分钟未使用的空闲连接，不影响正在执行的请求。
+- 管理面板运行环境增加 Go 堆内存、GC 次数和协程数诊断，便于定位闲置内存和突发增长。
 
 ## 3.3.60 更新说明
 
