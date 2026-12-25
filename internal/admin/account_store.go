@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -711,6 +712,29 @@ func (s *Store) ListUpstreamAccounts() ([]UpstreamAccount, error) {
 		accounts = append(accounts, account)
 	}
 	return accounts, rows.Err()
+}
+
+// ForEachUpstreamAccount 按数据库顺序逐条读取账号，避免列表投影为分页时同时保留全部账号对象。
+func (s *Store) ForEachUpstreamAccount(ctx context.Context, visit func(UpstreamAccount) error) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT management_id,access_token,refresh_token,data,created_at,updated_at FROM upstream_accounts ORDER BY created_at DESC,management_id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var account UpstreamAccount
+		var encoded string
+		if err := rows.Scan(&account.ManagementID, &account.AccessToken, &account.RefreshToken, &encoded, &account.CreatedAt, &account.UpdatedAt); err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(encoded), &account.Data); err != nil {
+			return fmt.Errorf("账号 %s 数据损坏：%w", account.ManagementID, err)
+		}
+		if err := visit(account); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 func (s *Store) GetUpstreamAccount(id string) (UpstreamAccount, error) {

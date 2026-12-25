@@ -503,6 +503,9 @@ func (h *Handler) serveSettings(w http.ResponseWriter, r *http.Request) {
 		if _, changed := patch["account_processing_concurrency"]; changed {
 			h.notifyAccountProcessingSettingsChanged()
 		}
+		if _, changed := patch["thread_tokens"]; changed {
+			h.notifyRequestLimiterSettingsChanged()
+		}
 		effective, stored, revision, err := h.store.settingsSnapshot()
 		if err != nil {
 			writeStoreError(w, err)
@@ -623,6 +626,7 @@ func (h *Handler) serveSettingsBackup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.notifyAccountProcessingSettingsChanged()
+		h.notifyRequestLimiterSettingsChanged()
 		if err := h.restoreBackupConfiguration(backup.Configuration); err != nil {
 			writeStoreError(w, err)
 			return

@@ -350,6 +350,14 @@ type AccountImportOptions = {
   restore?: boolean
   returnItems?: boolean
   targetGroupId?: string | null
+  onBatchProgress?: (progress: {
+    batchIndex: number
+    batchTotal: number
+    batchSize: number
+    processed: number
+    total: number
+    result: AccountMutationResponse
+  }) => void
 }
 type AccountImportCleanupResponse = {
   checked?: number
@@ -371,7 +379,7 @@ type BackendAccountsResponse = {
 const STATUS_NORMAL: AccountBackendStatus = '正常'
 const STATUS_DISABLED: AccountBackendStatus = '禁用'
 const EMPTY_MODEL_IDS: Record<AccountLane, string> = { fast: '', thinking: '', pro: '' }
-const ACCOUNT_IMPORT_BATCH_MAX_ITEMS = 200
+const ACCOUNT_IMPORT_BATCH_MAX_ITEMS = 100
 const ACCOUNT_IMPORT_BATCH_MAX_BYTES = 4 * 1024 * 1024
 type AccountStatusOperation = 'enable' | 'disable'
 
@@ -890,7 +898,8 @@ export const accountsApi = {
     }
     const summaryItems = new Map<string, AccountOperationSummaryItem>()
     let sequence = 0
-    for (const batch of batches) {
+    let processed = 0
+    for (const [batchIndex, batch] of batches.entries()) {
       const result = await apiClient.post<
         {
           tokens: string[]
@@ -929,6 +938,18 @@ export const accountsApi = {
       response.status_label = result.status_label || response.status_label
       response.tone = mergeAccountOperationTone(response.tone, result.tone)
       response.message = result.message || response.message
+      processed += batch.length
+      options.onBatchProgress?.({
+        batchIndex: batchIndex + 1,
+        batchTotal: batches.length,
+        batchSize: batch.length,
+        processed,
+        total: accounts.length,
+        result,
+      })
+      if (batchIndex + 1 < batches.length) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      }
     }
     const progressTotal = Math.max(
       Number(response.updated || 0) + Number(response.removed || 0),

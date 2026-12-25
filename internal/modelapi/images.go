@@ -187,7 +187,6 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 				return
 			}
 		}
-		body, _ = json.Marshal(input)
 	}
 	normalizedFormat, formatErr := h.normalizePublicImageOutputFormat(model, outputFormat, stream, edit)
 	if formatErr != nil {
@@ -234,7 +233,6 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 		if strings.TrimSpace(size) != "" {
 			input["size"] = size
 		}
-		body, _ = json.Marshal(input)
 	}
 	if strings.TrimSpace(prompt) == "" {
 		writeImageProtocolError(w, invalidImageInputError("prompt is required"))
@@ -247,8 +245,10 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 		if systemPrompt := h.globalSystemPrompt(); systemPrompt != "" {
 			prompt = promptWithGlobalSystem(prompt, systemPrompt)
 			input["prompt"] = prompt
-			body, _ = json.Marshal(input)
 		}
+	}
+	if input != nil {
+		body, _ = json.Marshal(input)
 	}
 	requestMeta := map[string]any{
 		"size": size, "quality": quality, "output_format": outputFormat,
@@ -257,6 +257,8 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 	if !edit {
 		requestMeta["quality"] = firstValue(input["quality"], "")
 	}
+	// 上游请求体已规范化，释放包含 Base64 图片内容的解码对象，避免与编码后的 body 同时长期驻留。
+	input = nil
 	callMeta := map[string]any{"request_meta": requestMeta, "image_requested_count": requestedN}
 	quotaReservation, release, ok := h.beginLimitedRequest(w, identity, "image", int64(n))
 	if !ok {

@@ -1,6 +1,6 @@
 # ChatGPTAPI Go
 
-Current release **v3.3.52** includes runtime monitoring, image-attempt log details, and user-key concurrency display fixes.
+Current release **v3.3.53** includes runtime monitoring, image-attempt log details, and user-key concurrency display fixes.
 
 The Go rewrite of ChatGPTAPI. It provides an OpenAI-compatible API and the management console, including accounts, chat, image generation, logs, settings, user keys, and image storage.
 
@@ -24,7 +24,7 @@ Useful flags include `--install-dir`, `--port`, `--thread-tokens`, `--auth-key`,
 
 ## Batch account import and quota synchronization
 
-Account management supports batch import from plain JSON, full backups, Session, CPA, and Sub2API. The console automatically splits submissions into batches of at most 200 accounts and 4 MiB of request JSON. The server accepts management JSON bodies up to 32 MiB and returns HTTP 413 with a batching hint when the limit is exceeded.
+Account management supports batch import from plain JSON, full backups, Session, CPA, and Sub2API. The console automatically splits submissions into batches of at most 100 accounts and 4 MiB of request JSON. The server accepts management JSON bodies up to 32 MiB and returns HTTP 413 with a batching hint when the limit is exceeded.
 
 Import records can store Access Token, Refresh Token, and ID Token at the root or inside `credentials`, `credential`, `tokens`, or `auth`. Imports can target an account group, with `__ungrouped__` representing the ungrouped state. Re-importing updates fields supplied by the new record while preserving existing quota, status, and runtime diagnostics.
 

@@ -426,6 +426,9 @@ export function useAccountImportRuntime(options: AccountImportRuntimeOptions) {
     let importedAccountIds: string[] = []
     const errors: string[] = []
     let accountsSaved = false
+    let batchAdded = 0
+    let batchSkipped = 0
+    let batchFailed = 0
     try {
       options.bulkProgress.update({
         total,
@@ -438,6 +441,26 @@ export function useAccountImportRuntime(options: AccountImportRuntimeOptions) {
         restore,
         returnItems: false,
         targetGroupId: targetGroupId(),
+        onBatchProgress: ({ batchIndex, batchTotal, processed, total, result: batchResult }) => {
+          batchAdded += Number(batchResult.added || 0)
+          batchSkipped += Number(batchResult.skipped || 0)
+          batchFailed += Array.isArray(batchResult.errors) ? batchResult.errors.length : 0
+          options.bulkProgress.appendEvents(batchResult.events || [])
+          options.bulkProgress.update({
+            total,
+            processed,
+            stage: 'save_accounts',
+            stage_label: '保存账号',
+            status_label: `第 ${batchIndex} / ${batchTotal} 批，已完成 ${processed} / ${total}，待处理 ${Math.max(0, total - processed)}`,
+            summary_items: [
+              { key: 'processed', label: '已完成', value: processed, tone: 'success' },
+              { key: 'remaining', label: '待处理', value: Math.max(0, total - processed) },
+              { key: 'added', label: '新增', value: batchAdded },
+              { key: 'skipped', label: '跳过', value: batchSkipped },
+              { key: 'failed', label: '失败', value: batchFailed, tone: 'danger' },
+            ],
+          })
+        },
       })
       accountsSaved = true
       added = Math.max(0, Number(result.added || 0))

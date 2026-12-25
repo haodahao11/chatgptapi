@@ -3,7 +3,6 @@ package admin
 import (
 	"context"
 	"sync"
-	"time"
 )
 
 // RequestLimiter 对齐 Python 的全局线程池容量语义。
@@ -53,26 +52,23 @@ func (l *RequestLimiter) Acquire(ctx context.Context) (func(), bool) {
 		changed := l.changed
 		l.mu.Unlock()
 
-		timer := time.NewTimer(100 * time.Millisecond)
 		select {
 		case <-ctx.Done():
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
 			return nil, false
 		case <-changed:
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-		case <-timer.C:
 		}
 	}
+}
+
+// NotifySettingsChanged 唤醒等待者，使动态容量修改立即生效。
+func (l *RequestLimiter) NotifySettingsChanged() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	close(l.changed)
+	l.changed = make(chan struct{})
+	l.mu.Unlock()
 }
 
 func (l *RequestLimiter) observeLocked(limit int) {

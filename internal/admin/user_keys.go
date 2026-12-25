@@ -310,6 +310,138 @@ func (s *Store) ListManagedUserKeys(keyword string) ([]ManagedUserKey, error) {
 	return items, nil
 }
 
+// ListManagedUserKeysPage 为管理列表按需解密当前页；关键词搜索保留完整 Key 搜索语义。
+func (s *Store) ListManagedUserKeysPage(keyword, status, createdDate string, timezoneOffset, page, size int) ([]ManagedUserKey, int, int64, int64, error) {
+	page = max(1, page)
+	size = max(1, min(size, 200))
+	start := int(^uint(0) >> 1)
+	if page-1 <= start/size {
+		start = (page - 1) * size
+	}
+	query := strings.ToLower(strings.TrimSpace(keyword))
+	if query != "" {
+		items, err := s.ListManagedUserKeys(query)
+		if err != nil {
+			return nil, 0, 0, 0, err
+		}
+		return filterManagedUserKeyPage(items, status, createdDate, timezoneOffset, start, size)
+	}
+
+	rows, err := s.db.Query(`SELECT id,name,key_prefix,enabled,allow_chat,allow_image,chat_limit,image_limit,chat_used,image_used,concurrency_limit,key_encrypted,created_at,first_used_at FROM user_keys ORDER BY id DESC`)
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
+	type pageItem struct {
+		item      ManagedUserKey
+		prefix    string
+		encrypted string
+	}
+	selected := make([]pageItem, 0, size)
+	var total int
+	var chatRemaining, imageRemaining int64
+	for rows.Next() {
+		var item ManagedUserKey
+		var enabled, allowChat, allowImage int
+		var entry pageItem
+		if err := rows.Scan(&item.ID, &item.Name, &entry.prefix, &enabled, &allowChat, &allowImage, &item.ChatLimit, &item.ImageLimit, &item.ChatUsed, &item.ImageUsed, &item.ConcurrencyLimit, &entry.encrypted, &item.CreatedAt, &item.FirstUsedAt); err != nil {
+			_ = rows.Close()
+			return nil, 0, 0, 0, err
+		}
+		item.Role = "user"
+		item.Enabled = enabled != 0
+		item.AllowChat = allowChat != 0
+		item.AllowImage = allowImage != 0
+		item.Status = "normal"
+		invalid := !item.Enabled || (item.ChatLimit > 0 && item.ChatUsed >= item.ChatLimit && item.ImageLimit > 0 && item.ImageUsed >= item.ImageLimit)
+		if invalid {
+			item.Status = "invalid"
+		}
+		if !managedUserKeyMatchesFilters(item, status, createdDate, timezoneOffset) {
+			continue
+		}
+		if item.ChatLimit > 0 {
+			chatRemaining += max(int64(0), item.ChatLimit-item.ChatUsed)
+		}
+		if item.ImageLimit > 0 {
+			imageRemaining += max(int64(0), item.ImageLimit-item.ImageUsed)
+		}
+		if total >= start && len(selected) < size {
+			entry.item = item
+			selected = append(selected, entry)
+		}
+		total++
+	}
+	rowsErr := rows.Err()
+	closeErr := rows.Close()
+	if rowsErr != nil {
+		return nil, 0, 0, 0, rowsErr
+	}
+	if closeErr != nil {
+		return nil, 0, 0, 0, closeErr
+	}
+	items := make([]ManagedUserKey, 0, len(selected))
+	for _, entry := range selected {
+		if entry.encrypted != "" {
+			entry.item.KeyValue, err = s.decryptUserKey(entry.encrypted)
+			if err != nil {
+				return nil, 0, 0, 0, err
+			}
+		}
+		items = append(items, entry.item)
+	}
+	effective, _, _, err := s.settingsSnapshot()
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
+	states, err := s.userKeyCooldownStates(items)
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
+	enabled := effective["image_policy_cooldown_enabled"] == true
+	for index := range items {
+		s.applyUserKeyCooldownState(&items[index], enabled, states[items[index].ID])
+	}
+	s.applyUserKeyConcurrency(items)
+	return items, total, chatRemaining, imageRemaining, nil
+}
+
+func filterManagedUserKeyPage(items []ManagedUserKey, status, createdDate string, timezoneOffset, start, size int) ([]ManagedUserKey, int, int64, int64, error) {
+	filtered := make([]ManagedUserKey, 0, len(items))
+	for _, item := range items {
+		if managedUserKeyMatchesFilters(item, status, createdDate, timezoneOffset) {
+			filtered = append(filtered, item)
+		}
+	}
+	total := len(filtered)
+	chatRemaining, imageRemaining := int64(0), int64(0)
+	for _, item := range filtered {
+		if item.ChatLimit > 0 {
+			chatRemaining += max(int64(0), item.ChatLimit-item.ChatUsed)
+		}
+		if item.ImageLimit > 0 {
+			imageRemaining += max(int64(0), item.ImageLimit-item.ImageUsed)
+		}
+	}
+	start = min(start, total)
+	end := min(start+size, total)
+	return filtered[start:end], total, chatRemaining, imageRemaining, nil
+}
+
+func managedUserKeyMatchesFilters(item ManagedUserKey, status, createdDate string, timezoneOffset int) bool {
+	invalid := !item.Enabled || (item.ChatLimit > 0 && item.ChatUsed >= item.ChatLimit && item.ImageLimit > 0 && item.ImageUsed >= item.ImageLimit)
+	if status == "normal" && invalid || status == "invalid" && !invalid {
+		return false
+	}
+	if createdDate != "" {
+		created, createdErr := time.Parse(time.RFC3339Nano, item.CreatedAt)
+		target, targetErr := time.Parse("2006-01-02", createdDate)
+		if createdErr != nil || targetErr != nil || created.Add(time.Duration(-timezoneOffset)*time.Minute).Format("2006-01-02") != target.Format("2006-01-02") {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Store) CreateManagedUserKeys(input UserKeyInput) (CreatedManagedUserKeys, error) {
 	input.Name = strings.TrimSpace(input.Name)
 	if input.Count < 1 {

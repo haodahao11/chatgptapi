@@ -95,11 +95,6 @@ func (h *Handler) serveAccountsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listAccountsV2(w http.ResponseWriter, r *http.Request) {
-	items, err := h.store.ListUpstreamAccounts()
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	if page < 1 {
 		page = 1
@@ -115,27 +110,61 @@ func (h *Handler) listAccountsV2(w http.ResponseWriter, r *http.Request) {
 	status := r.URL.Query().Get("status")
 	groupID := r.URL.Query().Get("group_id")
 	memory := r.URL.Query().Get("memory_state")
-	filtered := []map[string]any{}
-	for _, item := range items {
-		projection := h.store.accountProjection(item)
+	start := int(^uint(0) >> 1)
+	if page-1 <= start/size {
+		start = (page - 1) * size
+	}
+	// 先读取投影依赖，避免遍历期间再次占用 SQLite 连接。
+	fallbackConcurrency := h.store.ImageAccountConcurrency()
+	groups, err := h.store.ListAccountGroups()
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	groupNames := make(map[string]string, len(groups))
+	for _, group := range groups {
+		name := strings.TrimSpace(group.Name)
+		if name == "" {
+			name = group.ID
+		}
+		groupNames[group.ID] = name
+	}
+	filtered := make([]map[string]any, 0, size)
+	matched, allTotal := 0, 0
+	err = h.store.ForEachUpstreamAccount(r.Context(), func(item UpstreamAccount) error {
+		projection := accountProjectionWithConcurrency(item, fallbackConcurrency)
+		projection["image_inflight"] = h.store.imageAccountInflight(item.ManagementID)
+		if id := textValue(projection["group_id"]); id != "" {
+			name, ok := groupNames[id]
+			if !ok {
+				name = id
+			}
+			projection["group_name"] = name
+		}
+		allTotal++
 		if keyword != "" && !strings.Contains(strings.ToLower(fmt.Sprint(projection["email"])+" "+fmt.Sprint(projection["user_id"])+" "+fmt.Sprint(projection["display_name"])), keyword) {
-			continue
+			return nil
 		}
 		if status != "" && status != "all" && projection["status_category"] != status {
-			continue
+			return nil
 		}
 		if groupID != "" && groupID != "all" && projection["group_id"] != groupID {
-			continue
+			return nil
 		}
 		if memory != "" && memory != "all" && projection["memory_state"] != memory {
-			continue
+			return nil
 		}
-		filtered = append(filtered, projection)
+		if matched >= start && len(filtered) < size {
+			filtered = append(filtered, projection)
+		}
+		matched++
+		return nil
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
 	}
-	total := len(filtered)
-	start := min((page-1)*size, total)
-	end := min(start+size, total)
-	writeJSON(w, http.StatusOK, map[string]any{"items": filtered[start:end], "total": total, "all_total": len(items), "page": page, "page_size": size})
+	writeJSON(w, http.StatusOK, map[string]any{"items": filtered, "total": matched, "all_total": allTotal, "page": page, "page_size": size})
 }
 
 func (h *Handler) resolveSelection(body map[string]any) ([]accountTarget, []map[string]string, error) {
@@ -307,7 +336,9 @@ func (h *Handler) importAccounts(w http.ResponseWriter, r *http.Request) {
 		} else {
 			skipped++
 		}
-		saved = append(saved, account)
+		if syncAfter || input.ReturnItems {
+			saved = append(saved, account)
+		}
 		updatedIDs = append(updatedIDs, account.ManagementID)
 	}
 	if syncAfter && len(saved) > 0 {
@@ -340,11 +371,13 @@ func (h *Handler) importAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 		waitGroup.Wait()
 	}
-	for _, account := range saved {
-		if updated, err := h.store.GetUpstreamAccount(account.ManagementID); err == nil {
-			account = updated
+	if input.ReturnItems {
+		for _, account := range saved {
+			if updated, err := h.store.GetUpstreamAccount(account.ManagementID); err == nil {
+				account = updated
+			}
+			items = append(items, h.store.accountProjection(account))
 		}
-		items = append(items, h.store.accountProjection(account))
 	}
 	payload := accountMutationPayload(added, skipped, synced, 0, 0, len(errorsList), items, updatedIDs, errorsList, "导入完成", "账号导入完成")
 	if !input.ReturnItems {

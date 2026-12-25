@@ -176,7 +176,7 @@ func (h *Handler) dashboardCallMetrics() (map[string]dashboardRange, int, int, i
 
 func (s *Store) dashboardCallAggregates(since time.Time) (map[string]dashboardRange, int, int, int, error) {
 	var total, success, failed int
-	if err := s.db.QueryRow(`SELECT COALESCE(SUM(CASE WHEN json_valid(data) THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN json_valid(data) AND json_extract(data,'$.outcome') IN ('success','partial_success') THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN json_valid(data) AND COALESCE(json_extract(data,'$.outcome'),'') NOT IN ('success','partial_success','text_review') THEN 1 ELSE 0 END),0) FROM call_records`).Scan(&total, &success, &failed); err != nil {
+	if err := s.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN outcome IN ('success','partial_success') THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN COALESCE(outcome,'') NOT IN ('success','partial_success','text_review') THEN 1 ELSE 0 END),0) FROM call_record_projection`).Scan(&total, &success, &failed); err != nil {
 		return nil, 0, 0, 0, err
 	}
 	hourly := newDashboardRangeBuilder("24h", 24, "hour")

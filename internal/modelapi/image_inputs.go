@@ -183,11 +183,59 @@ func isPublicImageHost(host string) bool {
 		return false
 	}
 	for _, ip := range addresses {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || !ip.IsGlobalUnicast() {
+		if !isPublicImageIP(ip) {
 			return false
 		}
 	}
 	return true
+}
+
+func isPublicImageIP(ip net.IP) bool {
+	return ip != nil && ip.IsGlobalUnicast() && !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsUnspecified() && !ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast()
+}
+
+// pinPublicImageHost 在直连图片下载中将 DNS 解析和实际拨号合并为一次受校验的 IP 连接，降低 DNS 重绑定风险。
+func pinPublicImageHost(transport *http.Transport) {
+	if transport == nil || transport.Proxy != nil {
+		return
+	}
+	dial := transport.DialContext
+	if dial == nil {
+		dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+		dial = dialer.DialContext
+	}
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		addresses := make([]net.IPAddr, 0, 1)
+		if parsedIP := net.ParseIP(host); parsedIP != nil {
+			addresses = append(addresses, net.IPAddr{IP: parsedIP})
+		} else {
+			addresses, err = net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if len(addresses) == 0 {
+			return nil, fmt.Errorf("图片地址没有可用 IP")
+		}
+		for _, resolved := range addresses {
+			if !isPublicImageIP(resolved.IP) {
+				return nil, fmt.Errorf("图片地址解析到非公网 IP")
+			}
+		}
+		var lastErr error
+		for _, resolved := range addresses {
+			connection, dialErr := dial(ctx, network, net.JoinHostPort(resolved.IP.String(), port))
+			if dialErr == nil {
+				return connection, nil
+			}
+			lastErr = dialErr
+		}
+		return nil, lastErr
+	}
 }
 
 func validateImageReferenceURL(link string) (*url.URL, error) {
@@ -215,6 +263,16 @@ func downloadImageEditURL(ctx context.Context, target upstreamTarget, link strin
 	} else {
 		copied := *client
 		client = &copied
+	}
+	transport, ok := client.Transport.(*http.Transport)
+	if client.Transport == nil {
+		transport, ok = http.DefaultTransport.(*http.Transport)
+	}
+	if ok {
+		pinnedTransport := transport.Clone()
+		pinPublicImageHost(pinnedTransport)
+		client.Transport = pinnedTransport
+		defer pinnedTransport.CloseIdleConnections()
 	}
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 3 {

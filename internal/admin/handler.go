@@ -92,6 +92,12 @@ func (h *Handler) SetRequestLimiter(limiter *RequestLimiter) {
 	}
 }
 
+func (h *Handler) notifyRequestLimiterSettingsChanged() {
+	if h != nil && h.requestLimiter != nil {
+		h.requestLimiter.NotifySettingsChanged()
+	}
+}
+
 // acquireAccountProcessingSlot 按当前配置动态限制账号维护请求。
 // 设置变更时会广播唤醒等待者，降低容量只影响新进入的操作，已运行操作正常收尾。
 func (h *Handler) acquireAccountProcessingSlot() func() {
@@ -368,11 +374,6 @@ func (h *Handler) serveManagedUserKeys(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/auth/users" {
 		switch r.Method {
 		case http.MethodGet:
-			items, err := h.store.ListManagedUserKeys(r.URL.Query().Get("keyword"))
-			if err != nil {
-				writeStoreError(w, err)
-				return
-			}
 			if r.URL.Query().Get("page") != "" {
 				page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 				size, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
@@ -386,42 +387,19 @@ func (h *Handler) serveManagedUserKeys(w http.ResponseWriter, r *http.Request) {
 				if status == "" {
 					status = "all"
 				}
-				createdDate := strings.TrimSpace(r.URL.Query().Get("created_date"))
 				offset, _ := strconv.Atoi(r.URL.Query().Get("timezone_offset_minutes"))
-				filtered := make([]ManagedUserKey, 0, len(items))
-				for _, item := range items {
-					invalid := !item.Enabled || (item.ChatLimit > 0 && item.ChatUsed >= item.ChatLimit && item.ImageLimit > 0 && item.ImageUsed >= item.ImageLimit)
-					if status == "normal" && invalid || status == "invalid" && !invalid {
-						continue
-					}
-					if createdDate != "" {
-						parsed, parseErr := time.Parse(time.RFC3339Nano, item.CreatedAt)
-						target, targetErr := time.Parse("2006-01-02", createdDate)
-						if parseErr != nil || targetErr != nil || parsed.Add(time.Duration(-offset)*time.Minute).Format("2006-01-02") != target.Format("2006-01-02") {
-							continue
-						}
-					}
-					filtered = append(filtered, item)
+				items, total, chatRemaining, imageRemaining, err := h.store.ListManagedUserKeysPage(r.URL.Query().Get("keyword"), status, strings.TrimSpace(r.URL.Query().Get("created_date")), offset, page, size)
+				if err != nil {
+					writeStoreError(w, err)
+					return
 				}
-				items = filtered
-				total := len(items)
-				chatRemaining, imageRemaining := int64(0), int64(0)
-				for _, item := range items {
-					if item.ChatLimit > 0 {
-						chatRemaining += max(0, item.ChatLimit-item.ChatUsed)
-					}
-					if item.ImageLimit > 0 {
-						imageRemaining += max(0, item.ImageLimit-item.ImageUsed)
-					}
-				}
-				start := (page - 1) * size
-				if start > total {
-					start = total
-				}
-				end := min(start+size, total)
-				items = items[start:end]
 				effective, _, _, _ := h.store.settingsSnapshot()
 				writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total, "page": page, "page_size": size, "total_chat_remaining": chatRemaining, "total_image_remaining": imageRemaining, "image_policy_cooldown_enabled": effective["image_policy_cooldown_enabled"] == true})
+				return
+			}
+			items, err := h.store.ListManagedUserKeys(r.URL.Query().Get("keyword"))
+			if err != nil {
+				writeStoreError(w, err)
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"items": items})
