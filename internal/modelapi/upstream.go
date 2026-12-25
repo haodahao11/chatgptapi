@@ -1421,8 +1421,11 @@ func logSummaryText(business, outcome string) string {
 }
 func chatGPTImageResponse(prompt string, results []chatgpt.ImageResult) upstreamResponse {
 	data := make([]any, 0, len(results))
-	for _, result := range results {
+	for index := range results {
+		result := &results[index]
 		data = append(data, map[string]any{"b64_json": base64.StdEncoding.EncodeToString(result.Data), "revised_prompt": prompt})
+		// 响应正文已生成，释放结果对象中的原始图片字节，避免与 Base64 响应同时驻留。
+		result.Data = nil
 	}
 	encoded, _ := json.Marshal(map[string]any{"created": time.Now().Unix(), "data": data})
 	return upstreamResponse{Status: http.StatusOK, Body: encoded}

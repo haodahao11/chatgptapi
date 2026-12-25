@@ -749,11 +749,19 @@ func uploadTaskEditImages(ctx context.Context, client *chatgpt.Client, bodyFile,
 	}
 	uploaded := make([]chatgpt.UploadedFile, 0, len(images))
 	for _, image := range images {
-		data, readErr := image.readBytes()
-		if readErr != nil {
-			return nil, errors.New("图片附件读取失败")
+		var file chatgpt.UploadedFile
+		var uploadErr error
+		if image.path != "" {
+			// 大图片直接从临时文件流式上传，避免每次切换账号时把整张图片读入内存。
+			file, uploadErr = client.UploadImageFile(ctx, image.path, image.filename, image.mimeType)
+		} else {
+			data, readErr := image.readBytes()
+			if readErr != nil {
+				return nil, errors.New("图片附件读取失败")
+			}
+			file, uploadErr = client.UploadImage(ctx, data, image.filename)
+			data = nil
 		}
-		file, uploadErr := client.UploadImage(ctx, data, image.filename)
 		if uploadErr != nil {
 			return nil, uploadErr
 		}
@@ -882,6 +890,10 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 	if bodyFile != "" {
 		defer os.Remove(bodyFile)
 	}
+	// 任务结束时断开请求体引用，避免 worker 闭包或异常路径延长大对象生命周期。
+	defer func() {
+		body = nil
+	}()
 	start := time.Now()
 	endpoint := "/v1/images/generations"
 	if edit {
@@ -1170,11 +1182,12 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 						break
 					}
 					generationSucceeded := false
-					for _, image := range images {
+					for imageIndex := range images {
 						if len(results) >= requested {
 							break
 						}
 						recordAttemptStage("resolving")
+						image := &images[imageIndex]
 						if item, ok, saveErr := h.saveTaskImage(task, prompt, image.Data, extension, prompt); ok {
 							recordAttemptStage("delivering")
 							results = append(results, item)
@@ -1182,7 +1195,10 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 						} else if saveErr != nil {
 							lastErrorCode, lastError = "image_save_failed", saveErr.Error()
 						}
+						// 图片已经持久化或处理失败，立即释放下载结果的字节缓冲。
+						image.Data = nil
 					}
+					images = nil
 					if generationSucceeded {
 						finishAttempt("success", "", "", 200)
 					} else if !attemptFinished {
@@ -1193,6 +1209,8 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 						break
 					}
 				}
+				// 所有本账号的生成和轮询结束后，释放已上传参考图的引用切片。
+				references = nil
 				release()
 				if terminalFailure {
 					h.finishImageTask(task, "failed", lastErrorCode, lastError, []any{}, start, attemptDetails)

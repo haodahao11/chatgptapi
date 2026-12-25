@@ -540,6 +540,8 @@ func (h *Handler) processImageResponseWithResults(raw []byte, outputFormat, resp
 				delete(item, "b64_json")
 				delete(item, "path")
 			}
+			// 当前图片已经完成持久化和响应格式转换，避免下一张图片处理期间继续保留字节缓冲。
+			bytesData = nil
 		}
 	}
 	encoded, _ := json.Marshal(payload)

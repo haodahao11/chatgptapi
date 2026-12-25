@@ -127,6 +127,7 @@ func run() error {
 	}
 
 	base.State, base.Stage, base.Current, base.StatusLabel, base.Message, base.Tone, base.Busy, base.Error = "succeeded", "completed", 3, "更新完成", "服务已更新到 "+latestTag, "success", false, ""
+	base.CurrentTag = latestTag
 	base.RollbackStatus = "not_needed"
 	base.RollbackMessage = ""
 	writeStatus(base)

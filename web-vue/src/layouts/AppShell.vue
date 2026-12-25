@@ -993,8 +993,10 @@ const defaultReleasePageUrl = 'https://github.com/haodahao11/chatgptapi/releases
 const releasePageUrl = computed(() => updateStatus.value?.release_url || defaultReleasePageUrl)
 const updateCheckingMessage = '正在检查云端版本...'
 const updateTaskPollIntervalMs = 1000
+const updateTaskPollMaxMs = 15 * 60 * 1000
 let updateTaskPollTimer: number | null = null
 let updateReloadScheduled = false
+let updateTaskPollStartedAt = 0
 const routeViewLoaders: Record<string, () => Promise<unknown>> = {
   '/': () => import('@/views/Dashboard.vue'),
   '/accounts': () => import('@/views/Accounts.vue'),
@@ -1245,6 +1247,8 @@ async function startUpdate() {
   if (!confirmed) return
 
   clearUpdateTaskPollTimer()
+  updateTaskPollStartedAt = Date.now()
+  updateReloadScheduled = false
   updateProgressDismissed.value = false
   updateTargetTag.value = targetTag
   isUpdateDialogOpen.value = false
@@ -1262,30 +1266,106 @@ async function startUpdate() {
 }
 
 async function pollUpdateTask() {
+  const activeTaskId = getStringPreference(preferenceKeys.updateActiveTaskId)
+  let expectedTag = normalizeVersionTag(updateTargetTag.value || updateStatus.value?.latest_tag || '')
+  const elapsed = updateTaskPollStartedAt > 0 ? Date.now() - updateTaskPollStartedAt : 0
+
+  const reloadWhenVersionMatches = (task: UpdateTaskResponse, runtimeTag: string) => {
+    if (!expectedTag || runtimeTag !== expectedTag || updateReloadScheduled) return false
+    const completedTask: UpdateTaskResponse = {
+      ...task,
+      state: 'succeeded',
+      stage: 'completed',
+      current: task.total || 3,
+      status_label: '更新完成',
+      message: `服务已更新到 ${runtimeTag}`,
+      tone: 'success',
+      busy: false,
+      current_tag: runtimeTag,
+      error: '',
+    }
+    applyUpdateTask(completedTask, true)
+    updateReloadScheduled = true
+    removePreference(preferenceKeys.updateActiveTaskId)
+    window.setTimeout(() => window.location.reload(), 300)
+    return true
+  }
+
   try {
     const task = await versionApi.updateTask()
-    const activeTaskId = getStringPreference(preferenceKeys.updateActiveTaskId)
+    expectedTag = normalizeVersionTag(task.latest_tag || expectedTag)
     const shouldOpen = !updateProgressDismissed.value && (task.busy || Boolean(task.task_id && task.task_id === activeTaskId))
     applyUpdateTask(task, shouldOpen)
+
+    // 容器重启后旧请求可能先断开。以新容器的 /version 为最终事实来源，避免继续等待旧任务状态。
+    const runtime = await versionApi.current().catch(() => null)
+    const runtimeTag = normalizeVersionTag(runtime?.tag || '')
+    if (runtimeTag) currentVersionTag.value = runtimeTag
+    if (reloadWhenVersionMatches(task, runtimeTag)) return
+
     if (task.busy) {
+      if (elapsed >= updateTaskPollMaxMs) {
+        updateProgressState.busy = false
+        updateProgressState.tone = 'danger'
+        updateProgressState.statusLabel = '更新失败'
+        updateProgressState.message = '更新任务长时间没有完成，请检查容器日志后重试。'
+        updateProgressState.error = updateProgressState.message
+        clearUpdateTaskPollTimer()
+        removePreference(preferenceKeys.updateActiveTaskId)
+        return
+      }
       scheduleUpdateTaskPoll()
       return
     }
+
+    // 更新程序已结束但新版本接口还未就绪时，继续短暂确认，避免把重启窗口误判为失败。
+    if (task.state === 'succeeded' && expectedTag && elapsed < updateTaskPollMaxMs) {
+      updateProgressState.busy = true
+      updateProgressState.statusLabel = '正在确认新版本'
+      updateProgressState.message = `服务已重启，正在确认 ${expectedTag} 已生效。`
+      scheduleUpdateTaskPoll()
+      return
+    }
+
     clearUpdateTaskPollTimer()
     removePreference(preferenceKeys.updateActiveTaskId)
     await checkForUpdates(false)
-    const targetTag = normalizeVersionTag(task.latest_tag)
-    if (
-      !updateReloadScheduled
-      && task.state === 'succeeded'
-      && targetTag
-      && normalizeVersionTag(localVersion) !== targetTag
-    ) {
-      updateReloadScheduled = true
-      window.setTimeout(() => window.location.reload(), 400)
-    }
   } catch {
-    if (updateProgressState.busy) scheduleUpdateTaskPoll()
+    // 更新期间容器会短暂中断连接。连接失败时也尝试读取新容器版本，成功后立即刷新。
+    const runtime = await versionApi.current().catch(() => null)
+    const runtimeTag = normalizeVersionTag(runtime?.tag || '')
+    if (runtimeTag) currentVersionTag.value = runtimeTag
+    const emptyTask: UpdateTaskResponse = {
+      task_id: activeTaskId,
+      state: 'running',
+      stage: 'restarting',
+      current: 2,
+      total: 3,
+      status_label: '正在确认新版本',
+      message: '服务正在重启，等待新版本接口恢复。',
+      tone: 'info',
+      busy: true,
+      current_tag: runtimeTag,
+      latest_tag: expectedTag,
+      error: '',
+      updated_at: new Date().toISOString(),
+      events: [],
+    }
+    if (reloadWhenVersionMatches(emptyTask, runtimeTag)) return
+    if (updateTaskPollStartedAt === 0 || elapsed < updateTaskPollMaxMs) {
+      updateProgressState.busy = true
+      updateProgressState.statusLabel = '正在确认新版本'
+      updateProgressState.message = '服务正在重启，等待新版本接口恢复。'
+      scheduleUpdateTaskPoll()
+      return
+    }
+    updateProgressState.busy = false
+    updateProgressState.tone = 'danger'
+    updateProgressState.statusLabel = '更新失败'
+    updateProgressState.message = '更新后无法确认服务版本，请检查容器状态后重试。'
+    updateProgressState.error = updateProgressState.message
+    clearUpdateTaskPollTimer()
+    removePreference(preferenceKeys.updateActiveTaskId)
   }
 }
 

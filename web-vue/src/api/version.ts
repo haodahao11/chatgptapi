@@ -127,8 +127,8 @@ function toVersionInfo(payload: { version?: string }): VersionInfoResponse {
 }
 
 export const versionApi = {
-  async current() {
-    const payload = await apiClient.get<never, { version: string }>('/version')
+  async current(timeout = 5000) {
+    const payload = await apiClient.get<never, { version: string }>('/version', { timeout })
     return toVersionInfo(payload)
   },
 
@@ -139,8 +139,8 @@ export const versionApi = {
     return parseVersionCheckResponse(payload)
   },
 
-  async updateTask(): Promise<UpdateTaskResponse> {
-    const payload = await apiClient.get<never, unknown>('/api/system/update-task')
+  async updateTask(timeout = 5000): Promise<UpdateTaskResponse> {
+    const payload = await apiClient.get<never, unknown>('/api/system/update-task', { timeout })
     return parseUpdateTaskResponse(payload)
   },
 

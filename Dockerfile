@@ -10,11 +10,12 @@ RUN npm run build
 FROM --platform=$BUILDPLATFORM golang:1.25-bookworm AS go-build
 
 WORKDIR /src
+ARG APP_VERSION=3.3.55
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=web-build /src/web-vue/dist ./internal/admin/web_dist
-RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/chatgptapi ./cmd/server \
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X chatgptapi/internal/admin.appVersion=${APP_VERSION}" -o /out/chatgptapi ./cmd/server \
     && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/updater ./cmd/updater
 
 FROM alpine:3.21

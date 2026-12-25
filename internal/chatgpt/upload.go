@@ -10,8 +10,10 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
@@ -107,6 +109,92 @@ func (c *Client) UploadImage(ctx context.Context, data []byte, fileName string) 
 		return UploadedFile{}, err
 	}
 	return UploadedFile{FileID: fileID, FileName: fileName, FileSize: len(data), MimeType: mimeType, Width: width, Height: height}, nil
+}
+
+// UploadImageFile 从磁盘文件流式上传图片，避免图生图重试时把整张参考图重新读入内存。
+// 文件由调用方负责创建和清理，本方法只在请求期间持有文件句柄。
+func (c *Client) UploadImageFile(ctx context.Context, filePath, fileName, mimeHint string) (UploadedFile, error) {
+	c.imageStage("image_uploading")
+	file, err := os.Open(filePath)
+	if err != nil {
+		return UploadedFile{}, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || info.Size() <= 0 {
+		if err == nil {
+			err = errors.New("图片内容为空")
+		}
+		return UploadedFile{}, err
+	}
+	if info.Size() > int64(50<<20) {
+		return UploadedFile{}, errors.New("图片超过 50 MiB 限制")
+	}
+	header := make([]byte, 512)
+	read, readErr := file.Read(header)
+	if readErr != nil && readErr != io.EOF {
+		return UploadedFile{}, readErr
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return UploadedFile{}, err
+	}
+	mimeType := strings.TrimSpace(mimeHint)
+	if mimeType == "" || !strings.HasPrefix(strings.ToLower(mimeType), "image/") {
+		mimeType = detectImageMime(header[:read])
+	}
+	width, height := 0, 0
+	if config, _, err := image.DecodeConfig(file); err == nil {
+		width, height = config.Width, config.Height
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return UploadedFile{}, err
+	}
+	if strings.TrimSpace(fileName) == "" {
+		fileName = "image." + extensionForImageMime(mimeType)
+	}
+	return c.uploadImageStream(ctx, file, info.Size(), fileName, mimeType, width, height)
+}
+
+func (c *Client) uploadImageStream(ctx context.Context, body io.Reader, size int64, fileName, mimeType string, width, height int) (UploadedFile, error) {
+	path := "/backend-api/files"
+	payload, err := c.doJSON(ctx, http.MethodPost, path, map[string]any{
+		"file_name": fileName, "file_size": size, "use_case": "multimodal", "width": width, "height": height,
+	}, map[string]string{"Accept": "application/json"}, 60*time.Second)
+	if err != nil {
+		return UploadedFile{}, err
+	}
+	fileID := textOf(payload["file_id"])
+	uploadURL := textOf(payload["upload_url"])
+	if fileID == "" || uploadURL == "" {
+		return UploadedFile{}, errors.New("上传响应缺少 file_id 或 upload_url")
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPut, uploadURL, body)
+	if err != nil {
+		return UploadedFile{}, err
+	}
+	request.ContentLength = size
+	request.Header.Set("Content-Type", mimeType)
+	request.Header.Set("x-ms-blob-type", "BlockBlob")
+	request.Header.Set("x-ms-version", "2020-04-08")
+	request.Header.Set("Origin", c.BaseURL)
+	request.Header.Set("Referer", c.BaseURL+"/")
+	request.Header.Set("User-Agent", c.UserAgent)
+	request.Header.Set("Accept", "application/json, text/plain, */*")
+	client := *c.HTTPClient
+	client.Timeout = 120 * time.Second
+	response, err := client.Do(request)
+	if err != nil {
+		return UploadedFile{}, err
+	}
+	response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return UploadedFile{}, errors.New("图片上传失败：HTTP " + response.Status)
+	}
+	confirmPath := "/backend-api/files/" + url.PathEscape(fileID) + "/uploaded"
+	if _, err := c.doJSON(ctx, http.MethodPost, confirmPath, map[string]any{}, map[string]string{"Accept": "application/json"}, 60*time.Second); err != nil {
+		return UploadedFile{}, err
+	}
+	return UploadedFile{FileID: fileID, FileName: fileName, FileSize: int(size), MimeType: mimeType, Width: width, Height: height}, nil
 }
 
 // UploadedDocument 表示已上传到 ChatGPT 后端的文档附件。
