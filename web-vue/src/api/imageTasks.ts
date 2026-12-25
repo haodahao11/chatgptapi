@@ -74,7 +74,7 @@ export const NEW_IMAGE_MODEL = 'gpt-image-2.6'
 export const DEFAULT_IMAGE_MODEL = NEW_IMAGE_MODEL
 export const DEFAULT_IMAGE_QUALITY = 'medium'
 export const DEFAULT_IMAGE_SIZE = 'auto'
-export const DEFAULT_IMAGE_OUTPUT_FORMAT = 'jpeg'
+export const DEFAULT_IMAGE_OUTPUT_FORMAT = 'png'
 /** 模型目录接口不可用时使用的画图模型预设（含 2.6 系列） */
 export const IMAGE_MODEL_PRESETS = [
   'gpt-image-2.6',

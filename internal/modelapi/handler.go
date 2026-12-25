@@ -294,7 +294,7 @@ func (h *Handler) serveModels(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if _, _, ok := h.authenticate(r, "models"); !ok {
+	if _, _, ok, _ := h.authenticate(r, "models"); !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
@@ -319,7 +319,7 @@ type requestIdentity struct {
 	Key   admin.ManagedUserKey
 }
 
-func (h *Handler) authenticate(r *http.Request, kind string) (requestIdentity, int, bool) {
+func (h *Handler) authenticate(r *http.Request, kind string) (requestIdentity, int, bool, string) {
 	authorization := strings.TrimSpace(r.Header.Get("Authorization"))
 	// Anthropic 客户端允许通过 x-api-key 调用 Messages；与 Python 路由保持一致。
 	if authorization == "" && r.URL.Path == "/v1/messages" {
@@ -328,11 +328,11 @@ func (h *Handler) authenticate(r *http.Request, kind string) (requestIdentity, i
 		}
 	}
 	if len(authorization) < 7 || !strings.EqualFold(authorization[:7], "Bearer ") {
-		return requestIdentity{}, http.StatusUnauthorized, false
+		return requestIdentity{}, http.StatusUnauthorized, false, "unauthorized"
 	}
 	key := strings.TrimSpace(authorization[7:])
 	if key == h.apiKey {
-		return requestIdentity{Admin: true}, 0, true
+		return requestIdentity{Admin: true}, 0, true, ""
 	}
 	h.mu.RLock()
 	store := h.store
@@ -342,16 +342,16 @@ func (h *Handler) authenticate(r *http.Request, kind string) (requestIdentity, i
 		identity, err := store.AuthorizeUserKey(key, kind)
 		if err != nil {
 			if errors.Is(err, admin.ErrUserKeyQuotaExhausted) || errors.Is(err, admin.ErrUserKeyImageCooldown) {
-				return requestIdentity{}, http.StatusTooManyRequests, false
+				return requestIdentity{}, http.StatusTooManyRequests, false, err.Error()
 			}
-			return requestIdentity{}, http.StatusForbidden, false
+			return requestIdentity{}, http.StatusForbidden, false, err.Error()
 		}
-		return requestIdentity{Key: identity}, 0, true
+		return requestIdentity{Key: identity}, 0, true, ""
 	}
 	if validator != nil && validator(key) {
-		return requestIdentity{}, 0, true
+		return requestIdentity{}, 0, true, ""
 	}
-	return requestIdentity{}, http.StatusUnauthorized, false
+	return requestIdentity{}, http.StatusUnauthorized, false, "unauthorized"
 }
 func writeError(w http.ResponseWriter, status int, message string) {
 	message = admin.SanitizeDiagnosticText(message)
@@ -363,5 +363,85 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+// appendUserKeyPolicyNotice 在官方违规响应后追加本地用户密钥冷却提示。
+// 查询发生在策略结算之后，不会占用新的并发、额度或任务槽位。
+func (h *Handler) appendUserKeyPolicyNotice(identity requestIdentity, message string) string {
+	if identity.Admin || identity.Key.ID == "" {
+		return message
+	}
+	h.mu.RLock()
+	store := h.store
+	h.mu.RUnlock()
+	if store == nil {
+		return message
+	}
+	notice := store.UserKeyPolicyNotice(identity.Key.ID)
+	if notice == "" || strings.Contains(message, notice) {
+		return message
+	}
+	if strings.TrimSpace(message) == "" {
+		return notice
+	}
+	return message + "\n\n" + notice
+}
+
+// appendPolicyNoticeToJSONResponse 将本地违规冷却提示追加到非流式 JSON 响应正文。
+func appendPolicyNoticeToJSONResponse(body []byte, notice string, responseKind string) []byte {
+	if strings.TrimSpace(notice) == "" {
+		return body
+	}
+	var payload map[string]any
+	if json.Unmarshal(body, &payload) != nil {
+		return body
+	}
+	appendText := func(value string) string {
+		if strings.Contains(value, notice) {
+			return value
+		}
+		if strings.TrimSpace(value) == "" {
+			return notice
+		}
+		return value + "\n\n" + notice
+	}
+	switch responseKind {
+	case "chat":
+		if choices, ok := payload["choices"].([]any); ok && len(choices) > 0 {
+			if choice, ok := choices[0].(map[string]any); ok {
+				if message, ok := choice["message"].(map[string]any); ok {
+					if content, ok := message["content"].(string); ok {
+						message["content"] = appendText(content)
+					}
+				}
+			}
+		}
+	case "responses":
+		if output, ok := payload["output"].([]any); ok {
+			for _, raw := range output {
+				item, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				content, ok := item["content"].([]any)
+				if !ok {
+					continue
+				}
+				for _, rawPart := range content {
+					part, ok := rawPart.(map[string]any)
+					if ok {
+						if text, ok := part["text"].(string); ok {
+							part["text"] = appendText(text)
+						}
+					}
+				}
+			}
+		}
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return body
+	}
+	return encoded
 }
 func nowRFC3339() string { return time.Now().UTC().Format(time.RFC3339Nano) }

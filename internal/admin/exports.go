@@ -61,6 +61,10 @@ func (s *Store) applyUserKeyImagePolicySettlementLocked(id, epoch string, actual
 	if int64(toInt(state["blocked_until"], 0)) > now {
 		return nil
 	}
+	// 冷却已结束后开启新的违规周期，不能把上一周期的累计次数带入本周期。
+	if int64(toInt(state["blocked_until"], 0)) > 0 {
+		state = map[string]any{}
+	}
 	if !policyFailure {
 		// 成功请求只清理当前 epoch 的违规状态，保留 epoch，避免旧请求完成后影响新一轮策略状态。
 		clean := map[string]any{}

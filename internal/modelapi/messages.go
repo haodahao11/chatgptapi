@@ -17,9 +17,12 @@ func (h *Handler) serveMessages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	identity, status, ok := h.authenticate(r, "chat")
+	identity, status, ok, authMessage := h.authenticate(r, "chat")
 	if !ok {
-		writeError(w, status, "unauthorized")
+		if strings.TrimSpace(authMessage) == "" {
+			authMessage = "unauthorized"
+		}
+		writeError(w, status, authMessage)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
@@ -164,13 +167,19 @@ func (h *Handler) serveMessages(w http.ResponseWriter, r *http.Request) {
 	response, target, err := h.forwardWithFailover(r.Context(), http.MethodPost, "/chat/completions", encoded, "application/json", false)
 	if err != nil {
 		status, _, code, message := textProtocolError(err)
-		if admin.IsContentPolicyViolation(code, message) {
+		policyFailure := admin.IsContentPolicyViolation(code, message)
+		if policyFailure {
 			if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, message, fmt.Sprint(time.Now().UnixNano())); settleErr == nil {
 				quotaSettled = true
+				message = h.appendUserKeyPolicyNotice(identity, message)
 			}
 		}
 		h.recordCall(identity, target, "/v1/messages", model, start, status, "failed", message, messagesText(messages), "", nil)
-		writeTextProtocolError(w, err)
+		if policyFailure {
+			writeTextProtocolErrorWithMessage(w, err, message)
+		} else {
+			writeTextProtocolError(w, err)
+		}
 		return
 	}
 	if target.Email != "" {
@@ -219,6 +228,16 @@ func (h *Handler) serveMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	quotaSettled = true
+	if policyFailure {
+		text = h.appendUserKeyPolicyNotice(identity, text)
+		for _, rawBlock := range contentBlocks {
+			block, ok := rawBlock.(map[string]any)
+			if !ok || fmt.Sprint(block["type"]) != "text" {
+				continue
+			}
+			block["text"] = text
+		}
+	}
 	messageID := "msg_" + fmt.Sprint(time.Now().UnixNano())
 	if stream, _ := input["stream"].(bool); stream {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -283,9 +302,12 @@ func (h *Handler) serveSearch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	identity, status, ok := h.authenticate(r, "chat")
+	identity, status, ok, authMessage := h.authenticate(r, "chat")
 	if !ok {
-		writeError(w, status, "unauthorized")
+		if strings.TrimSpace(authMessage) == "" {
+			authMessage = "unauthorized"
+		}
+		writeError(w, status, authMessage)
 		return
 	}
 	var input struct {

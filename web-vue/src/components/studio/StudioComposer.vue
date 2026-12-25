@@ -216,35 +216,16 @@
                     />
                   </div>
                   <div class="studio-size-section">
-                    <div class="studio-size-label">数量</div>
-                    <div class="studio-choice-grid is-count" :class="{ 'is-extended': props.imageMaxN > 4 }">
+                    <div class="studio-size-label">比例</div>
+                    <div class="studio-choice-grid is-ratio">
                       <Button
-                        v-for="option in imageCountOptions(props.imageMaxN)"
+                        v-for="option in ratioOptions"
                         :key="option.value"
                         size="sm"
-                        :variant="imageForm.n === option.value ? 'primary' : 'outline'"
+                        :variant="selectedRatio === option.value ? 'primary' : 'outline'"
                         block
                         root-class="studio-choice-button"
-                        :disabled="isSending"
-                        @click="setImageCount(option.value)"
-                      >
-                        {{ option.label }}
-                      </Button>
-                    </div>
-                    <p class="studio-size-current">点击选择 1 至 {{ props.imageMaxN }} 张</p>
-                  </div>
-                  <div class="studio-size-section">
-                    <div class="studio-size-label">质量</div>
-                    <div class="studio-choice-grid is-quality">
-                      <Button
-                        v-for="option in imageQualityOptions"
-                        :key="option.value"
-                        size="sm"
-                        :variant="props.imageForm.quality === option.value ? 'primary' : 'outline'"
-                        block
-                        root-class="studio-choice-button"
-                        :disabled="isSending"
-                        @click="emit('update:imageQuality', option.value)"
+                        @click="selectRatio(option.value)"
                       >
                         {{ option.label }}
                       </Button>
@@ -297,16 +278,17 @@
                     </div>
                   </div>
                   <div class="studio-size-section">
-                    <div class="studio-size-label">比例</div>
-                    <div class="studio-choice-grid is-ratio">
+                    <div class="studio-size-label">质量</div>
+                    <div class="studio-choice-grid is-quality">
                       <Button
-                        v-for="option in ratioOptions"
+                        v-for="option in imageQualityOptions"
                         :key="option.value"
                         size="sm"
-                        :variant="selectedRatio === option.value ? 'primary' : 'outline'"
+                        :variant="props.imageForm.quality === option.value ? 'primary' : 'outline'"
                         block
                         root-class="studio-choice-button"
-                        @click="selectRatio(option.value)"
+                        :disabled="isSending"
+                        @click="emit('update:imageQuality', option.value)"
                       >
                         {{ option.label }}
                       </Button>
@@ -327,7 +309,23 @@
                         {{ option.label }}
                       </Button>
                     </div>
-                    <p class="studio-size-current">{{ selectedSizeDetailLabel }}</p>
+                  </div>
+                  <div class="studio-size-section">
+                    <div class="studio-size-label">数量</div>
+                    <div class="studio-choice-grid is-count" :class="{ 'is-extended': props.imageMaxN > 4 }">
+                      <Button
+                        v-for="option in imageCountOptions(props.imageMaxN)"
+                        :key="option.value"
+                        size="sm"
+                        :variant="imageForm.n === option.value ? 'primary' : 'outline'"
+                        block
+                        root-class="studio-choice-button"
+                        :disabled="isSending"
+                        @click="setImageCount(option.value)"
+                      >
+                        {{ option.label }}
+                      </Button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -555,7 +553,6 @@ const resolutionOptions = computed(() => {
   const values = new Set(sizePresets.value.map((preset) => preset.resolution))
   return order.filter((value) => values.has(value)).map((value) => ({ label: value === 'auto' ? '自动' : value, value }))
 })
-const selectedSizeDetailLabel = computed(() => formatImageSizeLabel(props.imageForm.size))
 const isGifOutputSelected = computed(() => props.imageForm.outputFormat === 'gif')
 const imageFrameCountValue = computed({
   get: () => props.imageForm.frameCount,

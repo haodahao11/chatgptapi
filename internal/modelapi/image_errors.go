@@ -144,3 +144,25 @@ func writeImageProtocolError(w http.ResponseWriter, err error) (int, string) {
 	}})
 	return status, message
 }
+
+func writeTextProtocolErrorWithMessage(w http.ResponseWriter, err error, message string) (int, string) {
+	status, errorType, code, _ := textProtocolError(err)
+	writeJSON(w, status, map[string]any{"error": map[string]any{
+		"message": message,
+		"type":    errorType,
+		"param":   nil,
+		"code":    code,
+	}})
+	return status, message
+}
+
+func writeImageProtocolErrorWithMessage(w http.ResponseWriter, err error, message string) (int, string) {
+	status, errorType, code, _ := imageProtocolError(err)
+	writeJSON(w, status, map[string]any{"error": map[string]any{
+		"message": message,
+		"type":    errorType,
+		"param":   nil,
+		"code":    code,
+	}})
+	return status, message
+}

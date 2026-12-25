@@ -40,9 +40,12 @@ func (h *Handler) serveChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	identity, status, ok := h.authenticate(r, "chat")
+	identity, status, ok, authMessage := h.authenticate(r, "chat")
 	if !ok {
-		writeError(w, status, map[bool]string{true: "用户密钥不支持对话", false: "unauthorized"}[status == http.StatusForbidden])
+		if strings.TrimSpace(authMessage) == "" {
+			authMessage = map[bool]string{true: "用户密钥不支持对话", false: "unauthorized"}[status == http.StatusForbidden]
+		}
+		writeError(w, status, authMessage)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxProtocolRequestBytes)
@@ -150,13 +153,19 @@ func (h *Handler) serveChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		status, _, code, message := textProtocolError(err)
-		if admin.IsContentPolicyViolation(code, message) {
+		policyFailure := admin.IsContentPolicyViolation(code, message)
+		if policyFailure {
 			if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, message, fmt.Sprint(time.Now().UnixNano())); settleErr == nil {
 				quotaSettled = true
+				message = h.appendUserKeyPolicyNotice(identity, message)
 			}
 		}
 		h.recordCall(identity, target, "/v1/chat/completions", model, start, status, "failed", message, requestText, "", nil)
-		writeTextProtocolError(w, err)
+		if policyFailure {
+			writeTextProtocolErrorWithMessage(w, err, message)
+		} else {
+			writeTextProtocolError(w, err)
+		}
 		return
 	}
 	if target.Email != "" {
@@ -176,6 +185,11 @@ func (h *Handler) serveChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	quotaSettled = true
+	if policyFailure {
+		notice := h.appendUserKeyPolicyNotice(identity, "")
+		content = h.appendUserKeyPolicyNotice(identity, content)
+		response.Body = appendPolicyNoticeToJSONResponse(response.Body, notice, "chat")
+	}
 	if cacheKey != "" {
 		h.storeCached(cacheKey, cfg, response.Body, "application/json; charset=utf-8", response.Status)
 	}
@@ -189,9 +203,12 @@ func (h *Handler) serveResponses(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	identity, status, ok := h.authenticate(r, "chat")
+	identity, status, ok, authMessage := h.authenticate(r, "chat")
 	if !ok {
-		writeError(w, status, "unauthorized")
+		if strings.TrimSpace(authMessage) == "" {
+			authMessage = "unauthorized"
+		}
+		writeError(w, status, authMessage)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxProtocolRequestBytes)
@@ -290,13 +307,19 @@ func (h *Handler) serveResponses(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		status, _, code, message := textProtocolError(err)
-		if admin.IsContentPolicyViolation(code, message) {
+		policyFailure := admin.IsContentPolicyViolation(code, message)
+		if policyFailure {
 			if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, message, fmt.Sprint(time.Now().UnixNano())); settleErr == nil {
 				quotaSettled = true
+				message = h.appendUserKeyPolicyNotice(identity, message)
 			}
 		}
 		h.recordCall(identity, target, "/v1/responses", model, start, status, "failed", message, requestText, "", nil)
-		writeTextProtocolError(w, err)
+		if policyFailure {
+			writeTextProtocolErrorWithMessage(w, err, message)
+		} else {
+			writeTextProtocolError(w, err)
+		}
 		return
 	}
 	if target.Email != "" {
@@ -314,6 +337,11 @@ func (h *Handler) serveResponses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	quotaSettled = true
+	if policyFailure {
+		notice := h.appendUserKeyPolicyNotice(identity, "")
+		responseText = h.appendUserKeyPolicyNotice(identity, responseText)
+		response.Body = appendPolicyNoticeToJSONResponse(response.Body, notice, "responses")
+	}
 	if cacheKey != "" {
 		h.storeCached(cacheKey, cfg, response.Body, "application/json; charset=utf-8", response.Status)
 	}

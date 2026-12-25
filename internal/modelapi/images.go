@@ -30,9 +30,12 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	identity, status, ok := h.authenticate(r, "image")
+	identity, status, ok, authMessage := h.authenticate(r, "image")
 	if !ok {
-		writeError(w, status, "image not allowed or unauthorized")
+		if strings.TrimSpace(authMessage) == "" {
+			authMessage = "image not allowed or unauthorized"
+		}
+		writeError(w, status, authMessage)
 		return
 	}
 	limit := int64(32 << 20)
@@ -317,14 +320,20 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 	applyImageAttemptMeta(callMeta, attempts)
 	if err != nil {
 		status, _, code, message := imageProtocolError(err)
-		if code == "content_policy_violation" {
+		policyFailure := code == "content_policy_violation"
+		if policyFailure {
 			if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, message, fmt.Sprint(time.Now().UnixNano())); settleErr == nil {
 				quotaSettled = true
+				message = h.appendUserKeyPolicyNotice(identity, message)
 			}
 		}
 		callMeta["error_code"] = code
 		h.recordCallWithMeta(identity, target, endpoint, model, start, status, "failed", message, prompt, "", nil, callMeta)
-		writeImageProtocolError(w, err)
+		if policyFailure {
+			writeImageProtocolErrorWithMessage(w, err, message)
+		} else {
+			writeImageProtocolError(w, err)
+		}
 		return
 	}
 	if target.Email != "" {
@@ -340,13 +349,19 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 		}
 		callMeta["image_succeeded_count"] = len(images)
 		processStatus, _, processCode, processMessage := imageProtocolError(processErr)
-		if processCode == "content_policy_violation" {
+		policyFailure := processCode == "content_policy_violation"
+		if policyFailure {
 			if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, processMessage, fmt.Sprint(time.Now().UnixNano())); settleErr == nil {
 				quotaSettled = true
+				processMessage = h.appendUserKeyPolicyNotice(identity, processMessage)
 			}
 		}
 		h.recordCallWithMeta(identity, target, endpoint, model, start, processStatus, "failed", processMessage, prompt, "", images, callMeta)
-		writeImageProtocolError(w, processErr)
+		if policyFailure {
+			writeImageProtocolErrorWithMessage(w, processErr, processMessage)
+		} else {
+			writeImageProtocolError(w, processErr)
+		}
 		return
 	}
 	for _, link := range images {

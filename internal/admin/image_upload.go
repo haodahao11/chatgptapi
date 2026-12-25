@@ -158,20 +158,58 @@ func (s *Store) uploadCFBedWithFailover(settings map[string]any, relative string
 
 // TryAcquireImageAccountSlot 尝试占用账号的图片并发名额，返回释放函数。
 func (s *Store) TryAcquireImageAccountSlot(accountID string, limit int) (func(), bool) {
+	release, _, acquired := s.TryAcquireImageAccountSlots(accountID, limit, 1)
+	return release, acquired
+}
+
+// TryAcquireImageAccountSlots 按请求中待执行的图片数量原子占用账号并发名额。
+// 返回实际占用数量。调用方可用它把一个 n 张图片请求拆分到多个账号，避免
+// 在账号已满时整批失败，也避免把同一批请求错误地记成一个账号任务。
+func (s *Store) TryAcquireImageAccountSlots(accountID string, limit, requested int) (func(), int, bool) {
+	releases, acquired, ok := s.TryAcquireImageAccountSlotReleases(accountID, limit, requested)
+	if !ok {
+		return nil, 0, false
+	}
+	return func() {
+		for _, release := range releases {
+			release()
+		}
+	}, acquired, true
+}
+
+// TryAcquireImageAccountSlotReleases 与 TryAcquireImageAccountSlots 相同，
+// 但返回每个图片槽位独立的释放函数，供多图任务在单张图片终态时即时释放。
+func (s *Store) TryAcquireImageAccountSlotReleases(accountID string, limit, requested int) ([]func(), int, bool) {
 	accountID = strings.TrimSpace(accountID)
-	if accountID == "" || limit <= 0 {
-		return func() {}, true
+	if accountID == "" || limit <= 0 || requested <= 0 {
+		return []func(){}, 0, true
 	}
 	value, _ := s.imageAccountSlots.LoadOrStore(accountID, &atomic.Int64{})
 	counter := value.(*atomic.Int64)
-	if counter.Add(1) > int64(limit) {
-		counter.Add(-1)
-		return nil, false
+	for {
+		current := counter.Load()
+		available := int64(limit) - current
+		if available <= 0 {
+			return nil, 0, false
+		}
+		acquired := int64(requested)
+		if acquired > available {
+			acquired = available
+		}
+		if counter.CompareAndSwap(current, current+acquired) {
+			releases := make([]func(), int(acquired))
+			for index := range releases {
+				released := atomic.Bool{}
+				releases[index] = func() {
+					if released.CompareAndSwap(false, true) {
+						counter.Add(-1)
+						s.notifyImageSlotReleased()
+					}
+				}
+			}
+			return releases, int(acquired), true
+		}
 	}
-	return func() {
-		counter.Add(-1)
-		s.notifyImageSlotReleased()
-	}, true
 }
 
 func (s *Store) imageSlotChangeChannel() <-chan struct{} {

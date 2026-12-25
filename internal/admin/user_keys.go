@@ -848,9 +848,39 @@ func (s *Store) CheckUserKeyImageCooldown(id string) error {
 	state := s.userKeyCooldownState(id)
 	until := int64(toInt(state["blocked_until"], 0))
 	if until > time.Now().Unix() {
+		if notice := s.UserKeyPolicyNotice(id); notice != "" {
+			return fmt.Errorf("%w: %s", ErrUserKeyImageCooldown, notice)
+		}
 		return fmt.Errorf("%w: 内容策略违规冷却中，请稍后重试", ErrUserKeyImageCooldown)
 	}
 	return nil
+}
+
+// UserKeyPolicyNotice 返回用户密钥违规冷却期间应直接返回给调用方的提示。
+// 该方法只读取状态，不申请并发、额度或任务槽位。
+func (s *Store) UserKeyPolicyNotice(id string) string {
+	effective, _, _, _ := s.settingsSnapshot()
+	if effective["image_policy_cooldown_enabled"] != true {
+		return ""
+	}
+	state := s.userKeyCooldownState(id)
+	now := time.Now().Unix()
+	until := int64(toInt(state["blocked_until"], 0))
+	if until <= now {
+		return ""
+	}
+	violations := toInt(state["violations"], 0)
+	if violations < 1 {
+		violations = toInt(effective["image_policy_violation_threshold"], 3)
+		if violations < 1 {
+			violations = 1
+		}
+	}
+	minutes := int((until - now + 59) / 60)
+	if minutes < 1 {
+		minutes = 1
+	}
+	return fmt.Sprintf("您已累计违规%d次，将限制使用%d分钟！", violations, minutes)
 }
 func (s *Store) ClearUserKeyCooldown(id string) error {
 	_, err := s.db.Exec(`DELETE FROM settings WHERE name=?`, "user_key_cooldown:"+id)

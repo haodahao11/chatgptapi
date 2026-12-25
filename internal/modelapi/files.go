@@ -37,8 +37,11 @@ func (h *Handler) serveAttachments(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if _, status, ok := h.authenticate(r, "models"); !ok {
-		writeError(w, status, "unauthorized")
+	if _, status, ok, authMessage := h.authenticate(r, "models"); !ok {
+		if strings.TrimSpace(authMessage) == "" {
+			authMessage = "unauthorized"
+		}
+		writeError(w, status, authMessage)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 21<<20)
@@ -266,9 +269,12 @@ func editableTaskView(task map[string]any) map[string]any {
 }
 
 func (h *Handler) serveEditableTasks(w http.ResponseWriter, r *http.Request) {
-	identity, status, ok := h.authenticate(r, "chat")
+	identity, status, ok, authMessage := h.authenticate(r, "chat")
 	if !ok {
-		writeError(w, status, "unauthorized")
+		if strings.TrimSpace(authMessage) == "" {
+			authMessage = "unauthorized"
+		}
+		writeError(w, status, authMessage)
 		return
 	}
 	h.mu.RLock()
@@ -697,9 +703,12 @@ func (h *Handler) serveEditableGeneration(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	identity, status, ok := h.authenticate(r, "chat")
+	identity, status, ok, authMessage := h.authenticate(r, "chat")
 	if !ok {
-		writeError(w, status, "unauthorized")
+		if strings.TrimSpace(authMessage) == "" {
+			authMessage = "unauthorized"
+		}
+		writeError(w, status, authMessage)
 		return
 	}
 	h.mu.RLock()
@@ -743,9 +752,12 @@ func (h *Handler) serveEditableTaskByID(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	identity, status, ok := h.authenticate(r, "chat")
+	identity, status, ok, authMessage := h.authenticate(r, "chat")
 	if !ok {
-		writeError(w, status, "unauthorized")
+		if strings.TrimSpace(authMessage) == "" {
+			authMessage = "unauthorized"
+		}
+		writeError(w, status, authMessage)
 		return
 	}
 	h.mu.RLock()

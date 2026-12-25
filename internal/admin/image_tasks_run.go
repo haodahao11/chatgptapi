@@ -946,6 +946,11 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 	slotAttemptCounts := make(map[int]int, requested)
 	attemptSlot := 1
 	attemptedTargets := make([]bool, len(targets))
+	// 多图任务按图片槽位调度。一个账号本轮可以承接多个空闲槽位，
+	// 剩余图片在账号切换时继续分配给其他账号。
+	if requested > maxAttempts {
+		maxAttempts = requested
+	}
 	waitTimeoutSecs := toInt(effective["image_stream_timeout_secs"], 80) + toInt(effective["image_poll_timeout_secs"], 60) + 30
 	if waitTimeoutSecs < 30 {
 		waitTimeoutSecs = 30
@@ -985,8 +990,18 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				acquiredUserKeyForAttempt = true
 			}
 			var release func()
+			var slotReleases []func()
+			reservedSlots := 1
 			if target.Account != nil {
-				accountRelease, ok := h.store.TryAcquireImageAccountSlot(target.Account.ManagementID, h.store.ImageAccountConcurrencyFor(target.Account))
+				requestedSlots := max(1, requested-len(results))
+				// ChatGPT 网页上游每张图是一次独立生成调用，可以按账号
+				// 并发上限批量预留。OpenAI 兼容上游仍保持原有单请求语义。
+				if target.ChatGPT == nil {
+					requestedSlots = 1
+				}
+				var acquiredSlots int
+				var ok bool
+				slotReleases, acquiredSlots, ok = h.store.TryAcquireImageAccountSlotReleases(target.Account.ManagementID, h.store.ImageAccountConcurrencyFor(target.Account), requestedSlots)
 				if !ok {
 					if acquiredUserKeyForAttempt && releaseUserKeyTask != nil {
 						releaseUserKeyTask()
@@ -994,7 +1009,12 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 					}
 					continue
 				}
-				release = releaseOnce(accountRelease)
+				reservedSlots = max(1, acquiredSlots)
+				release = releaseOnce(func() {
+					for _, releaseSlot := range slotReleases {
+						releaseSlot()
+					}
+				})
 			} else {
 				release = func() {}
 			}
@@ -1105,7 +1125,10 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				}
 				extension := normalizeImageExtension(textValue(task["output_format"]))
 				terminalFailure := false
-				for generation := len(results); generation < requested && len(results) < requested; generation++ {
+				batchStartResults := len(results)
+				generationLimit := min(requested, batchStartResults+reservedSlots)
+				for generation := len(results); generation < generationLimit && len(results) < requested; generation++ {
+					slotOffset := generation - batchStartResults
 					attemptSlot = generation + 1
 					markPreviousSlotAttemptSwitched(attemptSlot)
 					attemptStart = time.Now()
@@ -1115,6 +1138,11 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 					slotResultStart = len(results)
 					chatGenerationAttempt = true
 					images, conversationID, err := target.ChatGPT.GenerateImageWithConversation(h.taskContext(), generationPrompt, textValue(task["model"]), references)
+					// 上游一次生成调用结束后，该图片槽位已经进入终态候选。
+					// 立即释放对应名额，避免必须等待同账号批次全部结束。
+					if slotOffset >= 0 && slotOffset < len(slotReleases) {
+						slotReleases[slotOffset]()
+					}
 					accumulateImageAttemptTimings(attemptUpstreamTimings, target.ChatGPT.LastImageTimings)
 					for key, value := range target.ChatGPT.LastImageTimings {
 						if strings.HasPrefix(key, "http_") || strings.HasPrefix(key, "sse_") || strings.HasPrefix(key, "poll_") || key == "resolve_ms" || key == "download_ms" || key == "response_ms" {
@@ -1383,6 +1411,14 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				break
 			}
 		}
+		if !pendingAccountSlot {
+			// 所有账号都尝试过且仍有未完成图片时，先等待已占用槽位
+			// 释放，再开启下一轮账号选择，允许同一账号继续承接剩余图片。
+			for index := range attemptedTargets {
+				attemptedTargets[index] = false
+			}
+			pendingAccountSlot = true
+		}
 		if !pendingAccountSlot || !h.store.waitForImageSlot(h.taskContext(), waitDeadline) {
 			break
 		}
@@ -1563,15 +1599,10 @@ func (h *Handler) finishImageTask(task map[string]any, status, errorCode, public
 		task["status_code"] = imageFailureStatusCode(errorCode)
 	}
 	task["can_resume_poll"] = errorCode == "image_poll_timeout" && textValue(task["conversation_id"]) != ""
-	task["updated_at"] = beijingTimestamp(time.Now())
-	if err := h.store.SaveImageTask(task); err != nil {
-		logging.Errorf("保存图片任务终态失败：%v", err)
-	}
 	var details []any
 	if len(attemptDetails) > 0 {
 		details = attemptDetails[0]
 	}
-	h.recordImageTaskCall(task, status, errorCode, publicError, results, start, details)
 	reservationID := textValue(task["quota_reservation_id"])
 	if reservationID != "" {
 		if status == "success" || status == "partial_success" {
@@ -1581,11 +1612,29 @@ func (h *Handler) finishImageTask(task map[string]any, status, errorCode, public
 		} else if errorCode == "content_policy_violation" {
 			if err := h.store.SettleUserKeyQuotaWithPolicy(reservationID, 0, true, publicError, textValue(task["id"])); err != nil {
 				logging.Errorf("结算图片违规次数失败：%v", err)
+			} else if notice := h.store.UserKeyPolicyNotice(textValue(task["owner_id"])); notice != "" {
+				publicError = appendPolicyNotice(publicError, notice)
 			}
 		} else if err := h.store.ReleaseUserKeyQuota(reservationID); err != nil {
 			logging.Errorf("释放图片任务额度失败：%v", err)
 		}
 	}
+	task["public_error"] = publicError
+	task["updated_at"] = beijingTimestamp(time.Now())
+	if err := h.store.SaveImageTask(task); err != nil {
+		logging.Errorf("保存图片任务终态失败：%v", err)
+	}
+	h.recordImageTaskCall(task, status, errorCode, publicError, results, start, details)
+}
+
+func appendPolicyNotice(message, notice string) string {
+	if strings.TrimSpace(notice) == "" || strings.Contains(message, notice) {
+		return message
+	}
+	if strings.TrimSpace(message) == "" {
+		return notice
+	}
+	return message + "\n\n" + notice
 }
 
 // 任务进度文案与 Python image_task_view.py 保持一致，供工作台占位卡片直接渲染。

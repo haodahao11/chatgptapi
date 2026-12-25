@@ -230,7 +230,13 @@ func (h *Handler) acquireImageTargetSlot(target upstreamTarget, limit int) (func
 	if store == nil {
 		return func() {}, true
 	}
-	return store.TryAcquireImageAccountSlot(target.Account.ManagementID, limit)
+	// 账号显式并发优先于系统默认值。调用方传入的 limit 仅用于兼容
+	// 旧调用链，不能覆盖账号自己的并发配置。
+	accountLimit := store.ImageAccountConcurrencyFor(target.Account)
+	if accountLimit <= 0 {
+		accountLimit = limit
+	}
+	return store.TryAcquireImageAccountSlot(target.Account.ManagementID, accountLimit)
 }
 
 func (h *Handler) doUpstream(ctx context.Context, target upstreamTarget, method, path string, body []byte, contentType string) (upstreamResponse, error) {

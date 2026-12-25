@@ -355,9 +355,15 @@ type bootstrapCacheEntry struct {
 	at        time.Time
 }
 
+type bootstrapCall struct {
+	done chan struct{}
+	err  error
+}
+
 var (
-	bootstrapMu    sync.Mutex
-	bootstrapCache = map[string]bootstrapCacheEntry{}
+	bootstrapMu       sync.Mutex
+	bootstrapCache    = map[string]bootstrapCacheEntry{}
+	bootstrapInFlight = map[string]*bootstrapCall{}
 )
 
 // Bootstrap 预热首页并解析 PoW 脚本资源；同一 baseURL 的结果在进程内缓存 6 小时，避免每次请求重复拉取首页。
@@ -366,51 +372,117 @@ func (c *Client) Bootstrap(ctx context.Context) error {
 		return nil
 	}
 	c.imageStage("image_bootstrapping")
-	bootstrapMu.Lock()
-	if entry, ok := bootstrapCache[c.BaseURL]; ok && time.Since(entry.at) < 6*time.Hour {
-		c.scriptSources, c.dataBuild = entry.sources, entry.dataBuild
-		c.bootstrapped = true
+	for {
+		bootstrapMu.Lock()
+		if entry, ok := bootstrapCache[c.BaseURL]; ok && time.Since(entry.at) < 6*time.Hour {
+			c.scriptSources = append([]string(nil), entry.sources...)
+			c.dataBuild = entry.dataBuild
+			c.bootstrapped = true
+			bootstrapMu.Unlock()
+			return nil
+		}
+		if call, ok := bootstrapInFlight[c.BaseURL]; ok {
+			bootstrapMu.Unlock()
+			select {
+			case <-call.done:
+				if call.err != nil {
+					return call.err
+				}
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		call := &bootstrapCall{done: make(chan struct{})}
+		bootstrapInFlight[c.BaseURL] = call
 		bootstrapMu.Unlock()
+
+		sources, dataBuild, err := c.bootstrapRequest(ctx)
+		bootstrapMu.Lock()
+		call.err = err
+		if err == nil {
+			bootstrapCache[c.BaseURL] = bootstrapCacheEntry{
+				sources:   append([]string(nil), sources...),
+				dataBuild: dataBuild,
+				at:        time.Now(),
+			}
+		}
+		delete(bootstrapInFlight, c.BaseURL)
+		close(call.done)
+		bootstrapMu.Unlock()
+		if err != nil {
+			return err
+		}
+		c.scriptSources = sources
+		c.dataBuild = dataBuild
+		c.bootstrapped = true
 		return nil
 	}
-	bootstrapMu.Unlock()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/", nil)
-	if err != nil {
-		return err
+}
+
+func (c *Client) bootstrapRequest(ctx context.Context) ([]string, string, error) {
+	const maxAttempts = 3
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		retryAfter := time.Duration(0)
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/", nil)
+		if err != nil {
+			return nil, "", err
+		}
+		header := http.Header{}
+		userAgent := c.UserAgent
+		if c.ClearanceUserAgent != "" {
+			userAgent = c.ClearanceUserAgent
+		}
+		header.Set("User-Agent", userAgent)
+		header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+		header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+		header.Set("Sec-Ch-Ua", c.SecChUA)
+		header.Set("Sec-Ch-Ua-Mobile", c.SecChUAMobile)
+		header.Set("Sec-Ch-Ua-Platform", c.SecChUAPlat)
+		header.Set("Sec-Fetch-Dest", "document")
+		header.Set("Sec-Fetch-Mode", "navigate")
+		header.Set("Sec-Fetch-Site", "none")
+		header.Set("Sec-Fetch-User", "?1")
+		header.Set("Upgrade-Insecure-Requests", "1")
+		if c.ClearanceCookie != "" {
+			header.Set("Cookie", c.ClearanceCookie)
+		}
+		request.Header = header
+		client := *c.HTTPClient
+		client.Timeout = 30 * time.Second
+		response, err := client.Do(request)
+		if err != nil {
+			lastErr = err
+		} else {
+			body, readErr := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+			response.Body.Close()
+			if readErr != nil {
+				lastErr = readErr
+			} else if response.StatusCode >= 200 && response.StatusCode < 300 {
+				sources, dataBuild := ParsePowResources(string(body))
+				return sources, dataBuild, nil
+			} else {
+				retryAfter = parseRetryAfter(response.Header.Get("Retry-After"))
+				lastErr = fmt.Errorf("ChatGPT 首页预热失败：HTTP %d：%s", response.StatusCode, truncate(string(body), 240))
+				if response.StatusCode != http.StatusForbidden && response.StatusCode != http.StatusTooManyRequests && response.StatusCode < 500 {
+					return nil, "", lastErr
+				}
+			}
+		}
+		if attempt+1 < maxAttempts {
+			backoff := time.Duration(250*(1<<attempt)) * time.Millisecond
+			if retryAfter > backoff && retryAfter <= 5*time.Second {
+				backoff = retryAfter
+			}
+			select {
+			case <-time.After(backoff):
+			case <-ctx.Done():
+				return nil, "", ctx.Err()
+			}
+		}
 	}
-	header := c.headers("/", nil)
-	// 首页预热是公开请求，对齐 Python _bootstrap_headers，不携带登录态和目标接口头。
-	header.Del("Authorization")
-	header.Del("X-OpenAI-Target-Path")
-	header.Del("X-OpenAI-Target-Route")
-	header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
-	header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
-	header.Set("Sec-Fetch-Dest", "document")
-	header.Set("Sec-Fetch-Mode", "navigate")
-	header.Set("Sec-Fetch-Site", "none")
-	header.Set("Sec-Fetch-User", "?1")
-	header.Set("Upgrade-Insecure-Requests", "1")
-	request.Header = header
-	client := *c.HTTPClient
-	client.Timeout = 30 * time.Second
-	response, err := client.Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
-	if err != nil {
-		return err
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("ChatGPT 首页预热失败：HTTP %d", response.StatusCode)
-	}
-	c.scriptSources, c.dataBuild = ParsePowResources(string(body))
-	bootstrapMu.Lock()
-	bootstrapCache[c.BaseURL] = bootstrapCacheEntry{sources: c.scriptSources, dataBuild: c.dataBuild, at: time.Now()}
-	bootstrapMu.Unlock()
-	c.bootstrapped = true
-	return nil
+	return nil, "", lastErr
 }
 
 // GetChatRequirements 执行 prepare + finalize 两步流程，获取对话所需 sentinel token。
