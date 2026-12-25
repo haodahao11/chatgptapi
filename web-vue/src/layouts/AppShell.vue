@@ -1266,6 +1266,12 @@ async function startUpdate() {
 
 async function pollUpdateTask() {
   const activeTaskId = getStringPreference(preferenceKeys.updateActiveTaskId)
+  // 没有当前浏览器发起的活动任务时，不读取后端历史任务。
+  // 历史任务可能仍保存 busy=true，不能覆盖版本检查结果并隐藏“立即更新”。
+  if (!activeTaskId) {
+    clearUpdateTaskPollTimer()
+    return
+  }
   let expectedTag = normalizeVersionTag(updateTargetTag.value || updateStatus.value?.latest_tag || '')
   const elapsed = updateTaskPollStartedAt > 0 ? Date.now() - updateTaskPollStartedAt : 0
 

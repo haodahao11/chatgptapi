@@ -1,6 +1,6 @@
 # ChatGPTAPI Go
 
-当前发布版本为 **v3.3.57**，本次更新优化用户密钥违规限流和违规周期恢复。
+当前发布版本为 **v3.3.58**，本次更新修复版本更新按钮状态闪烁问题。
 
 ChatGPTAPI 的 Go 重构版本，提供 OpenAI 兼容接口和管理面板。账号管理、对话、生图、日志、设置、用户密钥和图片存储等主要功能保持原项目行为。
 
@@ -27,6 +27,11 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 ```
 
 常用参数：`--install-dir`、`--port`、`--thread-tokens`、`--auth-key`、`--image`、`--branch`、`--disable-update`。使用 `--help` 查看完整说明。
+
+## 3.3.58 更新说明
+
+- 修复版本检查后“立即更新”按钮闪现后消失的问题。
+- 页面没有当前浏览器发起的更新任务时，不再恢复历史更新任务轮询，避免旧任务状态覆盖当前检查结果。
 
 ## 面板一键更新
 
