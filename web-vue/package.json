@@ -1,7 +1,7 @@
 {
   "name": "chatgpt2api-console",
   "private": true,
-  "version": "3.3.53",
+  "version": "3.3.59",
   "type": "module",
   "scripts": {
     "dev": "vite",

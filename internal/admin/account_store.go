@@ -714,6 +714,55 @@ func (s *Store) ListUpstreamAccounts() ([]UpstreamAccount, error) {
 	return accounts, rows.Err()
 }
 
+// ListUpstreamAccountIDs 只读取账号标识，供后台巡检等需要逐条加载详情的任务使用。
+func (s *Store) ListUpstreamAccountIDs() ([]string, error) {
+	rows, err := s.db.Query(`SELECT management_id FROM upstream_accounts ORDER BY created_at DESC,management_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// FindUpstreamAccountByScope 按来源和套餐查找第一个匹配账号，只保留当前扫描行。
+func (s *Store) FindUpstreamAccountByScope(source, plan string) (UpstreamAccount, bool, error) {
+	rows, err := s.db.Query(`SELECT management_id,access_token,refresh_token,data,created_at,updated_at FROM upstream_accounts ORDER BY created_at DESC,management_id`)
+	if err != nil {
+		return UpstreamAccount{}, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var account UpstreamAccount
+		var encoded string
+		if err := rows.Scan(&account.ManagementID, &account.AccessToken, &account.RefreshToken, &encoded, &account.CreatedAt, &account.UpdatedAt); err != nil {
+			return UpstreamAccount{}, false, err
+		}
+		if err := json.Unmarshal([]byte(encoded), &account.Data); err != nil {
+			return UpstreamAccount{}, false, fmt.Errorf("账号 %s 数据损坏：%w", account.ManagementID, err)
+		}
+		accountSource := accountText(account.Data, "source_type")
+		if accountSource == "" {
+			accountSource = "web"
+		}
+		accountPlan := accountText(account.Data, "type")
+		if accountPlan == "" {
+			accountPlan = "unknown"
+		}
+		if strings.EqualFold(accountSource, source) && strings.EqualFold(accountPlan, plan) {
+			return account, true, nil
+		}
+	}
+	return UpstreamAccount{}, false, rows.Err()
+}
+
 // ForEachUpstreamAccount 按数据库顺序逐条读取账号，避免列表投影为分页时同时保留全部账号对象。
 func (s *Store) ForEachUpstreamAccount(ctx context.Context, visit func(UpstreamAccount) error) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT management_id,access_token,refresh_token,data,created_at,updated_at FROM upstream_accounts ORDER BY created_at DESC,management_id`)

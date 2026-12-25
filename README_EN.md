@@ -1,6 +1,6 @@
 # ChatGPTAPI Go
 
-Current release **v3.3.54** includes update-progress fixes, update drawer lifecycle improvements, and automatic rollback after a failed Docker update.
+Current release **v3.3.59** includes historical-media filtering for text context compaction, image memory guards, lower-memory account inspection, and streaming response stability fixes.
 
 The Go rewrite of ChatGPTAPI. It provides an OpenAI-compatible API and the management console, including accounts, chat, image generation, logs, settings, user keys, and image storage.
 

@@ -173,8 +173,8 @@ func (h *Handler) modelManagementView() map[string]any {
 	chat, image, discoveredChat, discoveredImage, _, _, _ := h.store.modelCatalogState()
 	scopes := []map[string]any{}
 	seen := map[string]bool{}
-	accounts, _ := h.store.ListUpstreamAccounts()
-	for _, account := range accounts {
+	// 逐条读取账号，避免管理页面打开时同时保留全部账号凭据和 JSON 映射。
+	_ = h.store.ForEachUpstreamAccount(context.Background(), func(account UpstreamAccount) error {
 		source := accountText(account.Data, "source_type")
 		if source != "codex" {
 			source = "web"
@@ -185,7 +185,7 @@ func (h *Handler) modelManagementView() map[string]any {
 		}
 		key := source + "\x00" + plan
 		if seen[key] {
-			continue
+			return nil
 		}
 		seen[key] = true
 		sourceLabel := "Web"
@@ -197,7 +197,8 @@ func (h *Handler) modelManagementView() map[string]any {
 			planLabel = "未知"
 		}
 		scopes = append(scopes, map[string]any{"source": source, "source_label": sourceLabel, "plan": plan, "plan_label": planLabel})
-	}
+		return nil
+	})
 	knownChat := normalizeModelList(append(append([]string{}, chat...), discoveredChat...))
 	knownImage := normalizeModelList(append(append([]string{}, image...), discoveredImage...))
 	return map[string]any{"scopes": scopes, "enabled_chat_models": chat, "enabled_image_models": image, "known_chat_models": knownChat, "known_image_models": knownImage}
@@ -297,31 +298,18 @@ func (h *Handler) serveModelCatalog(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) discoverUpstreamModels(ctx context.Context, source, plan string) ([]string, []string, error) {
-	accounts, _ := h.store.ListUpstreamAccounts()
 	baseURL := strings.TrimSpace(os.Getenv("CHATGPT2API_GO_UPSTREAM_BASE_URL"))
-	var token string
-	var selected *UpstreamAccount
-	for _, account := range accounts {
-		accountSource := accountText(account.Data, "source_type")
-		if accountSource == "" {
-			accountSource = "web"
-		}
-		accountPlan := accountText(account.Data, "type")
-		if accountPlan == "" {
-			accountPlan = "unknown"
-		}
-		if strings.EqualFold(accountSource, source) && strings.EqualFold(accountPlan, plan) {
-			item := account
-			selected = &item
-			token = account.AccessToken
-			if configured := accountText(account.Data, "base_url"); configured != "" {
-				baseURL = configured
-			}
-			break
-		}
+	selectedAccount, found, err := h.store.FindUpstreamAccountByScope(source, plan)
+	if err != nil {
+		return nil, nil, err
 	}
-	if token == "" {
+	if !found || selectedAccount.AccessToken == "" {
 		return nil, nil, fmt.Errorf("所选来源 / 套餐没有可用账号")
+	}
+	selected := &selectedAccount
+	token := selected.AccessToken
+	if configured := accountText(selected.Data, "base_url"); configured != "" {
+		baseURL = configured
 	}
 	// 账号未配置 OpenAI 兼容 base_url 时，按 Python 项目走 ChatGPT Web 模型接口。
 	// 只有明确配置了账号 base_url 或全局 OpenAI 上游时，才访问 /v1/models。

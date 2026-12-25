@@ -632,6 +632,77 @@ func chatGPTMessageText(value any) string {
 	return ""
 }
 
+func historicalChatGPTText(value any) string {
+	switch current := value.(type) {
+	case string:
+		trimmed := strings.TrimSpace(current)
+		if strings.HasPrefix(strings.ToLower(trimmed), "data:") {
+			return ""
+		}
+		return current
+	case []any:
+		parts := make([]string, 0, len(current))
+		for _, item := range current {
+			if text := historicalChatGPTText(item); strings.TrimSpace(text) != "" {
+				parts = append(parts, text)
+			}
+		}
+		return strings.Join(parts, "\n")
+	case map[string]any:
+		partType := strings.ToLower(strings.TrimSpace(fmt.Sprint(current["type"])))
+		switch partType {
+		case "image", "image_url", "input_image", "attachment", "document", "file", "input_file":
+			return ""
+		}
+		for _, key := range []string{"text", "input_text", "content", "output_text"} {
+			if child, ok := current[key]; ok {
+				if text := historicalChatGPTText(child); strings.TrimSpace(text) != "" {
+					return text
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// stripHistoricalChatGPTMedia 保留最后一条用户消息中的图片和文件，
+// 历史消息只保留可提取的文本，避免在上下文压缩前解码或上传历史媒体。
+func stripHistoricalChatGPTMedia(raw []any) []any {
+	lastUserIndex := -1
+	for index, item := range raw {
+		message, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		role := strings.TrimSpace(fmt.Sprint(message["role"]))
+		if role == "" || role == "<nil>" {
+			role = "user"
+		}
+		if strings.EqualFold(role, "user") {
+			lastUserIndex = index
+		}
+	}
+	if lastUserIndex < 0 {
+		return raw
+	}
+	result := make([]any, len(raw))
+	copy(result, raw)
+	for index, item := range raw[:lastUserIndex] {
+		message, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		content := message["content"]
+		clone := make(map[string]any, len(message))
+		for key, value := range message {
+			clone[key] = value
+		}
+		clone["content"] = historicalChatGPTText(content)
+		result[index] = clone
+	}
+	return result
+}
+
 func extractChatGPTImageLinks(content any) []string {
 	links := []string{}
 	list, ok := content.([]any)
@@ -730,6 +801,7 @@ func uploadChatGPTImageLink(ctx context.Context, target upstreamTarget, link str
 func chatGPTMessagesFromChat(ctx context.Context, store *admin.Store, target upstreamTarget, payload map[string]any) ([]chatgpt.Message, error) {
 	messages := []chatgpt.Message{}
 	if raw, ok := payload["messages"].([]any); ok {
+		raw = stripHistoricalChatGPTMedia(raw)
 		for _, item := range raw {
 			message, _ := item.(map[string]any)
 			role := strings.TrimSpace(fmt.Sprint(message["role"]))
@@ -777,7 +849,74 @@ func chatGPTMessagesFromChat(ctx context.Context, store *admin.Store, target ups
 	} else if prompt := chatGPTMessageText(payload["prompt"]); strings.TrimSpace(prompt) != "" {
 		messages = append(messages, chatgpt.Message{Role: "user", Content: prompt})
 	}
-	return messages, nil
+	return compactChatGPTMessages(messages), nil
+}
+
+const (
+	chatContextCharBudget   = 24000
+	chatContextKeepMessages = 12
+)
+
+// compactChatGPTMessages 只压缩发送给上游的副本，不修改前端会话历史。
+// 保留系统消息和最近六轮对话，避免长会话把旧回复重复带入当前回答。
+func compactChatGPTMessages(messages []chatgpt.Message) []chatgpt.Message {
+	total := 0
+	for _, message := range messages {
+		total += len(message.Content)
+	}
+	if total <= chatContextCharBudget || len(messages) <= chatContextKeepMessages {
+		return messages
+	}
+	keepFrom := len(messages) - chatContextKeepMessages
+	kept := make([]chatgpt.Message, 0, len(messages))
+	summaryParts := make([]string, 0, keepFrom)
+	for index, message := range messages {
+		if index >= keepFrom || message.Role == "system" {
+			kept = append(kept, message)
+			continue
+		}
+		if text := strings.TrimSpace(message.Content); text != "" && len(strings.Join(summaryParts, "\n"))+len(text) < 4000 {
+			summaryParts = append(summaryParts, message.Role+": "+text)
+		}
+	}
+	if len(summaryParts) == 0 {
+		return kept
+	}
+	// 系统摘要放在保留的近期消息之前，避免破坏最近一轮的顺序。
+	result := make([]chatgpt.Message, 0, len(kept)+1)
+	inserted := false
+	for _, message := range kept {
+		if !inserted && message.Role != "system" {
+			result = append(result, chatgpt.Message{Role: "system", Content: "较早对话摘要：\n" + strings.Join(summaryParts, "\n")})
+			inserted = true
+		}
+		result = append(result, message)
+	}
+	if !inserted {
+		result = append(result, chatgpt.Message{Role: "system", Content: "较早对话摘要：\n" + strings.Join(summaryParts, "\n")})
+	}
+	return result
+}
+
+func chatGPTAssistantHistory(messages []chatgpt.Message) []string {
+	history := make([]string, 0, len(messages))
+	for _, message := range messages {
+		if message.Role == "assistant" && strings.TrimSpace(message.Content) != "" {
+			history = append(history, message.Content)
+		}
+	}
+	return history
+}
+
+func stripChatGPTHistoricalAssistantText(current string, history []string) string {
+	for _, previous := range history {
+		previous = strings.TrimSpace(previous)
+		if previous == "" || len(current) <= len(previous) || !strings.HasPrefix(current, previous) {
+			continue
+		}
+		current = strings.TrimLeft(current[len(previous):], " \t\r\n")
+	}
+	return current
 }
 
 func chatGPTMessagesFromResponses(ctx context.Context, store *admin.Store, target upstreamTarget, payload map[string]any) ([]chatgpt.Message, error) {
@@ -789,6 +928,7 @@ func chatGPTMessagesFromResponses(ctx context.Context, store *admin.Store, targe
 	case string:
 		messages = append(messages, chatgpt.Message{Role: "user", Content: input})
 	case []any:
+		input = stripHistoricalChatGPTMedia(input)
 		for _, item := range input {
 			if text, ok := item.(string); ok {
 				messages = append(messages, chatgpt.Message{Role: "user", Content: text})
@@ -854,7 +994,7 @@ func chatGPTMessagesFromResponses(ctx context.Context, store *admin.Store, targe
 			messages = append(messages, chatgpt.Message{Role: "user", Content: prompt})
 		}
 	}
-	return messages, nil
+	return compactChatGPTMessages(messages), nil
 }
 
 func chatGPTThinkingEffort(payload map[string]any) string {
@@ -1042,6 +1182,7 @@ func (h *Handler) streamChatGPT(w http.ResponseWriter, r *http.Request, target u
 	sentText := ""
 	startedText := false
 	conversationID := ""
+	assistantHistory := chatGPTAssistantHistory(messages)
 	parseErr := chatgpt.ParseSSE(stream.Body, func(event chatgpt.ConversationEvent) error {
 		if event.ConversationID != "" {
 			conversationID = event.ConversationID
@@ -1052,7 +1193,7 @@ func (h *Handler) streamChatGPT(w http.ResponseWriter, r *http.Request, target u
 		if event.Role != "assistant" {
 			return nil
 		}
-		current := event.Text
+		current := stripChatGPTHistoricalAssistantText(event.Text, assistantHistory)
 		if len(current) < len(sentText) || !strings.HasPrefix(current, sentText) {
 			// 上游偶尔发送完整替换内容，无法安全计算增量时发送完整文本，避免丢字。
 			sentText = ""
@@ -1327,6 +1468,12 @@ func (h *Handler) recordCallWithMeta(identity requestIdentity, target upstreamTa
 	}
 	outcome = admin.NormalizeCallOutcome(statusCode, outcome, errorCode)
 	attempt := map[string]any{"slot": 1, "attempt": 1, "account_email": target.Email, "conversation_id": conversationID, "status": outcome, "outcome": outcome, "result_status": map[bool]string{true: "success", false: "failed"}[outcome == "success"], "duration_ms": duration, "status_code": statusCode, "error_code": errorCode, "error_label": "", "public_error": publicError, "internal_error": "", "upstream_error": publicError, "upstream_text": "", "switched_account": false, "presentation": map[string]any{"status": map[string]any{"label": outcome, "tone": map[bool]string{true: "success", false: "danger"}[outcome == "success"]}, "failure_label": "", "marker_tone": map[bool]string{true: "success", false: "danger"}[outcome == "success"], "switch_label": "", "error_code_text": "", "status_code_text": fmt.Sprint(statusCode), "show_failure": outcome != "success", "show_error_details": publicError != "", "timeline": map[string]any{"segments": []any{}, "legend_items": []any{}, "groups": []any{}}}, "timings_ms": timings, "monitor": map[string]any{}}
+	for key, value := range admin.ImageFailureDiagnostics(errorCode) {
+		if key == "status_code" {
+			continue
+		}
+		attempt[key] = value
+	}
 	attempts := []any{attempt}
 	if meta != nil {
 		switch values := meta["attempts"].(type) {

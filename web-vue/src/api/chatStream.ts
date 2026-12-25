@@ -56,6 +56,14 @@ function extractStreamError(payload: unknown) {
   return ''
 }
 
+function normalizeFinalStreamText(value: string) {
+  const text = String(value || '')
+  if (text.length < 64 || text.length % 2 !== 0) return text
+  const half = text.length / 2
+  if (text.slice(0, half) === text.slice(half)) return text.slice(0, half)
+  return text
+}
+
 function extractDelta(payload: unknown) {
   if (!payload || typeof payload !== 'object') return ''
   const record = payload as Record<string, any>
@@ -175,7 +183,7 @@ export async function streamChatCompletion(input: ChatStreamInput): Promise<Chat
       buffer = buffer.slice(boundary + separatorLength)
       if (handleEvent(eventText)) {
         await reader.cancel().catch(() => {})
-        return { content, rawChunks, finalContent: finalContent || content }
+        return { content, rawChunks, finalContent: normalizeFinalStreamText(finalContent || content) }
       }
       boundary = buffer.search(/\r?\n\r?\n/)
     }
@@ -185,5 +193,5 @@ export async function streamChatCompletion(input: ChatStreamInput): Promise<Chat
   if (rest) buffer += rest
   if (buffer.trim()) handleEvent(buffer)
 
-  return { content, rawChunks, finalContent: finalContent || content }
+  return { content, rawChunks, finalContent: normalizeFinalStreamText(finalContent || content) }
 }

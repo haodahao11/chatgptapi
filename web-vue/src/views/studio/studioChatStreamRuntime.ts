@@ -18,6 +18,15 @@ export function useStudioChatStreamRuntime(hooks: StudioChatStreamRuntimeHooks) 
   const isStreaming = ref(false)
   let streamController: AbortController | null = null
 
+  function chooseFinalContent(current: string, finalContent: string) {
+    const finalText = String(finalContent || '')
+    if (!finalText.trim()) return current
+    if (!current.trim()) return finalText
+    if (finalText === current) return current
+    if (finalText.startsWith(current) || current.startsWith(finalText)) return finalText.length >= current.length ? finalText : current
+    return finalText.length >= current.length ? finalText : current
+  }
+
   async function stream(input: StudioChatStreamInput) {
     const controller = new AbortController()
     streamController = controller
@@ -59,7 +68,7 @@ export function useStudioChatStreamRuntime(hooks: StudioChatStreamRuntimeHooks) 
       })
       flushPendingDelta()
       if (result.finalContent.trim()) {
-        input.assistantMessage.content = result.finalContent
+        input.assistantMessage.content = chooseFinalContent(input.assistantMessage.content, result.finalContent)
       }
       input.assistantMessage.status = 'done'
       if (!input.assistantMessage.content.trim()) input.assistantMessage.content = '上游没有返回内容。'

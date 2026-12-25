@@ -1091,7 +1091,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				for offset := 0; offset < slotCount; offset++ {
 					slot := attemptSlot + offset
 					slotAttemptCounts[slot]++
-					attemptDetails = append(attemptDetails, map[string]any{
+					attemptDetail := map[string]any{
 						"slot": slot, "attempt": slotAttemptCounts[slot], "account_email": accountEmail,
 						"conversation_id":  textValue(task["conversation_id"]),
 						"switched_account": false, "status": outcome, "outcome": normalizedOutcome,
@@ -1100,7 +1100,14 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 						"monitor": map[string]any{
 							"metrics": timings, "events": compactRequestEvents(attemptEvents, 40), "step_states": states,
 						},
-					})
+					}
+					for key, value := range ImageFailureDiagnostics(code) {
+						if key == "status_code" {
+							continue
+						}
+						attemptDetail[key] = value
+					}
+					attemptDetails = append(attemptDetails, attemptDetail)
 				}
 				chatGenerationAttempt = false
 			}
@@ -1837,6 +1844,12 @@ func (h *Handler) recordImageTaskCall(task map[string]any, status, errorCode, pu
 		"egress_mode":           fallbackText(textValue(task["egress_mode"]), "direct"),
 		"conversation_id":       textValue(task["conversation_id"]),
 		"session_id":            textValue(task["session_id"]),
+	}
+	for key, value := range ImageFailureDiagnostics(errorCode) {
+		if key == "status_code" {
+			continue
+		}
+		data[key] = value
 	}
 	timings := map[string]int{"total_ms": int(finishedAt.Sub(start).Milliseconds())}
 	events := []map[string]any{}

@@ -521,6 +521,7 @@ func (h *Handler) processImageResponseWithResults(raw []byte, outputFormat, resp
 			decoded, err := base64.StdEncoding.DecodeString(encoded)
 			if err == nil {
 				bytesData = decoded
+				item["b64_json"] = nil
 			}
 		}
 		if len(bytesData) == 0 {

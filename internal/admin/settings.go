@@ -683,21 +683,32 @@ func (h *Handler) serveCleanupPreview(w http.ResponseWriter, r *http.Request) {
 			if value, ok := body["auto_remove_rate_limited_accounts"].(bool); ok {
 				removeRate = value
 			}
-			accounts, err := h.store.ListUpstreamAccounts()
+			var removeIDs []struct {
+				id       string
+				category string
+			}
+			err := h.store.ForEachUpstreamAccount(r.Context(), func(account UpstreamAccount) error {
+				category := textValue(h.store.accountProjection(account)["status_category"])
+				if category == "abnormal" && removeInvalid || category == "limited" && removeRate {
+					removeIDs = append(removeIDs, struct {
+						id       string
+						category string
+					}{id: account.ManagementID, category: category})
+				}
+				return nil
+			})
 			if err != nil {
 				writeStoreError(w, err)
 				return
 			}
-			seen := map[string]bool{}
-			for _, account := range accounts {
-				category := h.store.accountProjection(account)["status_category"]
-				if category == "abnormal" && removeInvalid && !seen[account.ManagementID] && h.store.DeleteUpstreamAccount(account.ManagementID) == nil {
-					removedInvalid++
-					seen[account.ManagementID] = true
+			for _, item := range removeIDs {
+				if h.store.DeleteUpstreamAccount(item.id) != nil {
+					continue
 				}
-				if category == "limited" && removeRate && !seen[account.ManagementID] && h.store.DeleteUpstreamAccount(account.ManagementID) == nil {
+				if item.category == "abnormal" {
+					removedInvalid++
+				} else if item.category == "limited" {
 					removedRate++
-					seen[account.ManagementID] = true
 				}
 			}
 		}

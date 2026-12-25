@@ -551,6 +551,7 @@ func imageFailureLabel(code string) string {
 	labels := map[string]string{
 		"upstream_error": "上游请求失败", "internal_error": "内部处理异常", "upstream_unavailable": "上游服务暂不可用",
 		"upstream_connection_failed": "无法连接上游", "upstream_connection_timeout": "上游连接超时",
+		"upstream_forbidden":    "上游拒绝访问",
 		"upstream_rate_limited": "上游服务限流", "image_poll_timeout": "等待图片结果超时",
 		"image_stream_timeout": "上游图片流超时", "image_stream_interrupted": "上游图片流中断",
 		"image_tool_error": "图片工具异常", "image_quota_exhausted": "图片额度已用尽",
@@ -1276,7 +1277,7 @@ func buildLogInternalError(detail map[string]any) string {
 		"error_code", "failure_code", "raw_error", "upstream_error", "raw_upstream_error",
 		"last_task_error", "diagnosis", "stream_timeout_followup", "exception_detail",
 		"status", "outcome", "status_code", "error_type", "upstream_error_type",
-		"upstream_request_id", "failure_scope", "failure_capability", "failure_retryable",
+		"upstream_request_id", "failure_scope", "failure_capability", "failure_retryable", "failure_account_failure",
 		"failure_retry_after", "stage", "reason", "raw_upstream_message", "upstream_text",
 		"upstream_message", "upstream_message_preview", "upstream_preview", "blocked",
 		"poll_attempts", "step_states", "poll_timeout_secs", "stream_timeout_secs",
@@ -1621,7 +1622,7 @@ func normalizeAttemptOutcome(attempt map[string]any, outcome string) string {
 	return NormalizeCallOutcome(toInt(attempt["status_code"], 0), outcome, textValue(attempt["error_code"]))
 }
 func buildAttemptInternalError(attempt map[string]any) string {
-	keys := []string{"error_code", "failure_code", "raw_error", "upstream_error", "raw_upstream_error", "last_task_error", "diagnosis", "stream_timeout_followup", "exception_detail", "status", "outcome", "status_code", "error_type", "upstream_error_type", "upstream_request_id", "failure_scope", "failure_capability", "failure_retryable", "failure_retry_after", "reason", "stage"}
+	keys := []string{"error_code", "failure_code", "raw_error", "upstream_error", "raw_upstream_error", "last_task_error", "diagnosis", "stream_timeout_followup", "exception_detail", "status", "outcome", "status_code", "error_type", "upstream_error_type", "upstream_request_id", "failure_scope", "failure_capability", "failure_retryable", "failure_account_failure", "failure_retry_after", "reason", "stage"}
 	diagnostic := map[string]any{}
 	for _, key := range keys {
 		if value, ok := attempt[key]; ok && value != nil && textValue(value) != "" {
@@ -2619,12 +2620,8 @@ func monitorEvent(item map[string]any) map[string]any {
 }
 
 func (s *Store) accountCleanupCandidates() (int, int, error) {
-	items, err := s.ListUpstreamAccounts()
-	if err != nil {
-		return 0, 0, err
-	}
 	invalid, rate := 0, 0
-	for _, item := range items {
+	err := s.ForEachUpstreamAccount(context.Background(), func(item UpstreamAccount) error {
 		projection := s.accountProjection(item)
 		switch projection["status_category"] {
 		case "abnormal":
@@ -2632,8 +2629,9 @@ func (s *Store) accountCleanupCandidates() (int, int, error) {
 		case "limited":
 			rate++
 		}
-	}
-	return invalid, rate, nil
+		return nil
+	})
+	return invalid, rate, err
 }
 func (s *Store) retentionCleanup(ctx context.Context, imageHours, logHours int, execute bool) (int, int64, int, int64, int, error) {
 	now := time.Now().UTC()

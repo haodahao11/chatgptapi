@@ -10,7 +10,7 @@ RUN npm run build
 FROM --platform=$BUILDPLATFORM golang:1.25-bookworm AS go-build
 
 WORKDIR /src
-ARG APP_VERSION=3.3.56
+ARG APP_VERSION=3.3.59
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .

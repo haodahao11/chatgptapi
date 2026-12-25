@@ -34,10 +34,11 @@ export type StudioImageTaskInput = {
 }
 
 export function buildStudioChatMessages(conversation: StudioConversation, currentAssistantId: string): OpenAIV1ChatMessage[] {
-  return conversation.messages
+  const messages = conversation.messages
     .filter((message) => {
       if (message.id === currentAssistantId) return false
       if (message.error) return false
+      if (message.status === 'sending' || message.status === 'streaming' || message.status === 'queued' || message.status === 'running') return false
       if (!message.content.trim() && !hasChatVisionReferences(message) && !hasChatFileAttachments(message)) return false
       if (message.role === 'assistant' && message.mode !== 'chat' && message.mode !== 'search') return false
       return true
@@ -46,7 +47,23 @@ export function buildStudioChatMessages(conversation: StudioConversation, curren
       role: message.role === 'assistant' ? 'assistant' : 'user',
       content: buildStudioChatContextContent(message),
     }))
-    .slice(-32)
+  const deduped: OpenAIV1ChatMessage[] = []
+  for (const message of messages) {
+    const messageContent = message.content
+    if (message.role === 'assistant' && typeof messageContent === 'string') {
+      const existingIndex = deduped.findIndex((item) => item.role === 'assistant' && typeof item.content === 'string' && item.content === messageContent)
+      if (existingIndex >= 0) continue
+      const prefixIndex = deduped.findIndex((item) => item.role === 'assistant' && typeof item.content === 'string'
+        && item.content.length > 32 && messageContent.length > item.content.length
+        && messageContent.startsWith(item.content))
+      if (prefixIndex >= 0) {
+        deduped[prefixIndex] = message
+        continue
+      }
+    }
+    deduped.push(message)
+  }
+  return deduped.slice(-32)
 }
 
 export function studioModeRequestErrorFallback(mode: StudioComposeMode) {

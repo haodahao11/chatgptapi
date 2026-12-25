@@ -130,13 +130,16 @@ func (h *Handler) accountLifecycleLoop(ctx context.Context) {
 }
 
 func (h *Handler) runAccountLifecycle() {
-	accounts, err := h.store.ListUpstreamAccounts()
+	ids, err := h.store.ListUpstreamAccountIDs()
 	if err != nil {
 		return
 	}
 	now := time.Now().Unix()
-	for i := range accounts {
-		account := accounts[i]
+	for _, id := range ids {
+		account, err := h.store.GetUpstreamAccount(id)
+		if err != nil {
+			continue
+		}
 		status := accountText(account.Data, "status")
 		if status == "禁用" {
 			continue
@@ -200,14 +203,18 @@ func (h *Handler) cleanupAutoRemoveAccounts() {
 	if !removeInvalid && !removeRate {
 		return
 	}
-	accounts, err := h.store.ListUpstreamAccounts()
+	var removeIDs []string
+	err := h.store.ForEachUpstreamAccount(context.Background(), func(account UpstreamAccount) error {
+		status := accountText(account.Data, "status")
+		if status == "异常" && removeInvalid || status == "限流" && removeRate {
+			removeIDs = append(removeIDs, account.ManagementID)
+		}
+		return nil
+	})
 	if err != nil {
 		return
 	}
-	for _, account := range accounts {
-		status := accountText(account.Data, "status")
-		if status == "异常" && removeInvalid || status == "限流" && removeRate {
-			_ = h.store.DeleteUpstreamAccount(account.ManagementID)
-		}
+	for _, id := range removeIDs {
+		_ = h.store.DeleteUpstreamAccount(id)
 	}
 }

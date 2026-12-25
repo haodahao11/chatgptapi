@@ -26,6 +26,10 @@ func imagePolicy(code string) imageFailurePolicy {
 		return imageFailurePolicy{Scope: "transient", Retryable: true, StatusCode: 504, ErrorType: "server_error", VerifyAccount: true, SwitchAccount: true}
 	case "rate_limited", "upstream_rate_limited":
 		return imageFailurePolicy{Scope: "transient", Capability: "image_generation", StatusCode: 429, ErrorType: "rate_limit_error", VerifyAccount: true, SwitchAccount: true}
+	case "upstream_forbidden":
+		// 403 可能是上游临时拒绝或账号出口问题，按 Python 的 upstream_unavailable 处理，
+		// 记录为账号级待核验错误，但对外不暴露内部判断。
+		return imageFailurePolicy{Scope: "transient", Capability: "image_generation", Retryable: true, StatusCode: 502, ErrorType: "server_error", VerifyAccount: true, SwitchAccount: true}
 	case "image_poll_timeout", "image_stream_timeout", "image_stream_interrupted":
 		return imageFailurePolicy{Scope: "transient", Capability: "image_generation", StatusCode: 502, ErrorType: "server_error", VerifyAccount: true, SwitchAccount: true}
 	case "image_tool_error":
@@ -66,6 +70,21 @@ func imagePolicyDiagnostics(code string) map[string]any {
 		"failure_scope": policy.Scope, "failure_capability": capability,
 		"failure_retryable": policy.Retryable, "failure_account_failure": policy.VerifyAccount,
 		"status_code": policy.StatusCode, "error_type": policy.ErrorType,
+	}
+}
+
+// ImageFailureDiagnostics 返回与 Python ImageFailure.diagnostic_fields 对齐的稳定诊断字段。
+// 这些字段只用于管理日志和监控，不直接拼接到对外 API 错误文本中。
+func ImageFailureDiagnostics(code string) map[string]any {
+	code = strings.ToLower(strings.TrimSpace(code))
+	if code == "" {
+		return map[string]any{}
+	}
+	switch code {
+	case "conversation_not_ready", "internal_error", "upstream_error", "upstream_unavailable", "upstream_connection_failed", "upstream_timeout", "upstream_connection_timeout", "upstream_forbidden", "rate_limited", "upstream_rate_limited", "image_poll_timeout", "image_stream_timeout", "image_stream_interrupted", "image_tool_error", "image_quota_exhausted", "insufficient_quota", "file_upload_throttled", "file_upload_failed", "auth_invalid", "content_policy_violation", "invalid_image_input", "upstream_text_reply", "unsupported_model", "no_image_generated", "image_download_failed", "image_output_format_mismatch", "task_interrupted", "no_available_account":
+		return imagePolicyDiagnostics(code)
+	default:
+		return map[string]any{}
 	}
 }
 

@@ -11,6 +11,10 @@ import (
 	"math"
 )
 
+// maxCompositeDecodedBytes 限制图片与 mask 解码后预计占用的像素内存。
+// 压缩图片的文件大小可能很小，但解码后的像素缓冲可能达到数百 MB。
+const maxCompositeDecodedBytes = 256 << 20
+
 // CompositeMaskPNG 将 mask 的 alpha/灰度通道合成到原图 alpha，输出 PNG。
 // 对应 Python 图片编辑链路中 _composite_mask 的行为。
 func CompositeMaskPNG(imageData, maskData []byte) ([]byte, error) {
@@ -30,13 +34,17 @@ func CompositeMaskPNG(imageData, maskData []byte) ([]byte, error) {
 	if width <= 0 || height <= 0 {
 		return nil, errors.New("图片尺寸无效")
 	}
-	output := image.NewNRGBA(image.Rect(0, 0, width, height))
-	draw.Draw(output, output.Bounds(), source, bounds.Min, draw.Src)
 	maskBounds := mask.Bounds()
 	maskWidth, maskHeight := maskBounds.Dx(), maskBounds.Dy()
 	if maskWidth <= 0 || maskHeight <= 0 {
 		return nil, errors.New("mask 尺寸无效")
 	}
+	decodedBytes := uint64(width)*uint64(height)*4 + uint64(maskWidth)*uint64(maskHeight)*4 + uint64(width)*uint64(height)*4
+	if decodedBytes > maxCompositeDecodedBytes {
+		return nil, errors.New("图片与 mask 解码后的像素内存超过限制")
+	}
+	output := image.NewNRGBA(image.Rect(0, 0, width, height))
+	draw.Draw(output, output.Bounds(), source, bounds.Min, draw.Src)
 	for y := 0; y < height; y++ {
 		for x := 0; x < width; x++ {
 			alpha := sampleMaskAlpha(mask, x, y, width, height)
