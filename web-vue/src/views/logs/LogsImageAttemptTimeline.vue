@@ -14,7 +14,7 @@
       </div>
       <div class="attempt-timeline__summary">
         <MetaChip v-if="resultRequestedCount" size="xs" tone="muted">
-          {{ resultRequestedCount }} 张 · 成功 {{ resultSucceededCount }} · 失败 {{ resultFailedCount }}
+          {{ resultRequestedCount }} 张 · 出图 {{ resultSucceededCount }} · 未出图 {{ resultFailedCount }}
         </MetaChip>
         <MetaChip size="xs" tone="muted">{{ attemptRows.length }} 次尝试</MetaChip>
         <MetaChip v-if="displaySwitchCount" size="xs" tone="warning">
@@ -57,7 +57,7 @@
             :class="{ 'attempt-timeline__rail--last': index === group.attempts.length - 1 }"
           >
             <span :class="`attempt-timeline__marker--${attempt.presentation.marker_tone}`">
-              <Icon :icon="attempt.presentation.marker_tone === 'success' ? 'lucide:check' : 'lucide:x'" />
+              <Icon :icon="attempt.presentation.marker_tone === 'success' ? 'lucide:check' : attempt.presentation.marker_tone === 'warning' ? 'lucide:circle-alert' : 'lucide:x'" />
             </span>
           </div>
 
@@ -411,6 +411,10 @@ function toggleAttemptDetails(key: string): void {
 
 .attempt-timeline__marker--danger {
   background: rgb(225 29 72);
+}
+
+.attempt-timeline__marker--warning {
+  background: rgb(217 119 6);
 }
 
 .attempt-timeline__content {

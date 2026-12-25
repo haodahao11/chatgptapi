@@ -44,7 +44,7 @@ func (h *Handler) serveAttachments(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, authMessage)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 21<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, 11<<20)
 	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "multipart/form-data" || params["boundary"] == "" {
 		writeError(w, http.StatusBadRequest, "附件上传请求无效")
@@ -105,7 +105,7 @@ func (h *Handler) serveAttachments(w http.ResponseWriter, r *http.Request) {
 	stagedPath := staged.Name()
 	defer os.Remove(stagedPath)
 	hasher := sha256.New()
-	size, copyErr := io.Copy(io.MultiWriter(staged, hasher), io.LimitReader(file, (20<<20)+1))
+	size, copyErr := io.Copy(io.MultiWriter(staged, hasher), io.LimitReader(file, (10<<20)+1))
 	if copyErr != nil {
 		_ = staged.Close()
 		writeError(w, http.StatusBadRequest, "附件读取失败")
@@ -116,9 +116,9 @@ func (h *Handler) serveAttachments(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "附件内容不能为空")
 		return
 	}
-	if size > 20<<20 {
+	if size > 10<<20 {
 		_ = staged.Close()
-		writeError(w, http.StatusBadRequest, "附件不能超过 20MB")
+		writeError(w, http.StatusBadRequest, "文件过大，请压缩在 10MB 以内再使用")
 		return
 	}
 	if err := staged.Sync(); err != nil {

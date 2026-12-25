@@ -502,9 +502,9 @@ func readTaskImageInput(part *multipart.Part, filename, mimeType string) (taskIm
 		count, err := part.Read(chunk)
 		if count > 0 {
 			total += count
-			if total > 50<<20 {
+			if total > 10<<20 {
 				cleanup()
-				return taskImageInput{}, errors.New("单张图片必须大于 0 且不超过 50 MiB")
+				return taskImageInput{}, errors.New("参考图过大，请压缩在 10MB 以内再使用")
 			}
 			if file == nil && total > taskImageMemoryLimit {
 				temporary, createErr := os.CreateTemp("", "chatgpt2api-task-image-*")
@@ -541,7 +541,7 @@ func readTaskImageInput(part *multipart.Part, filename, mimeType string) (taskIm
 	}
 	if total == 0 {
 		cleanup()
-		return taskImageInput{}, errors.New("单张图片必须大于 0 且不超过 50 MiB")
+		return taskImageInput{}, errors.New("参考图过大，请压缩在 10MB 以内再使用")
 	}
 	if file != nil {
 		if err := file.Close(); err != nil {
@@ -602,13 +602,13 @@ func validateTaskEditMultipart(bodyFile, contentType string) error {
 				_ = part.Close()
 				return errors.New("图片输入最多支持 16 张")
 			}
-			written, copyErr := io.Copy(io.Discard, io.LimitReader(part, (50<<20)+1))
+			written, copyErr := io.Copy(io.Discard, io.LimitReader(part, (10<<20)+1))
 			_ = part.Close()
 			if copyErr != nil {
 				return errors.New("图片附件读取失败")
 			}
-			if written == 0 || written > 50<<20 {
-				return errors.New("单张图片必须大于 0 且不超过 50 MiB")
+			if written == 0 || written > 10<<20 {
+				return errors.New("参考图过大，请压缩在 10MB 以内再使用")
 			}
 			imageTotal += written
 			if imageTotal > 100<<20 {
@@ -620,13 +620,13 @@ func validateTaskEditMultipart(bodyFile, contentType string) error {
 				_ = part.Close()
 				return errors.New("mask 输入最多支持 16 张")
 			}
-			written, copyErr := io.Copy(io.Discard, io.LimitReader(part, (50<<20)+1))
+			written, copyErr := io.Copy(io.Discard, io.LimitReader(part, (10<<20)+1))
 			_ = part.Close()
 			if copyErr != nil {
 				return errors.New("mask 读取失败")
 			}
-			if written == 0 || written > 50<<20 {
-				return errors.New("单张 mask 必须大于 0 且不超过 50 MiB")
+			if written == 0 || written > 10<<20 {
+				return errors.New("参考图过大，请压缩在 10MB 以内再使用")
 			}
 			maskTotal += written
 			if maskTotal > 100<<20 {
@@ -940,6 +940,9 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 		requested = 1
 	}
 	lastErrorCode, lastError := "", ""
+	// 官方文本是对应图片槽位的终态，其他图片仍需独立执行。
+	textResultCount := 0
+	completedCount := func() int { return len(results) + textResultCount }
 	var lastAttemptAccount *UpstreamAccount
 	attempts := 0
 	attemptDetails := make([]any, 0, maxAttempts)
@@ -993,7 +996,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 			var slotReleases []func()
 			reservedSlots := 1
 			if target.Account != nil {
-				requestedSlots := max(1, requested-len(results))
+				requestedSlots := max(1, requested-completedCount())
 				// ChatGPT 网页上游每张图是一次独立生成调用，可以按账号
 				// 并发上限批量预留。OpenAI 兼容上游仍保持原有单请求语义。
 				if target.ChatGPT == nil {
@@ -1020,7 +1023,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 			}
 			attemptedTargets[targetIndex] = true
 			attempts++
-			attemptSlot = min(requested, len(results)+1)
+			attemptSlot = min(requested, completedCount()+1)
 			markPreviousSlotAttemptSwitched(attemptSlot)
 			attemptEvents := []map[string]any{}
 			attemptUpstreamTimings := map[string]int{}
@@ -1079,7 +1082,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				if normalizedOutcome == "success" {
 					resultStatus = "success"
 				}
-				slotCount := max(1, requested-len(results))
+				slotCount := max(1, requested-completedCount())
 				if target.ChatGPT != nil && chatGenerationAttempt {
 					slotCount = 1
 					if normalizedOutcome == "success" {
@@ -1131,16 +1134,14 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 					references = uploadedReferences
 				}
 				extension := normalizeImageExtension(textValue(task["output_format"]))
-				terminalFailure := false
-				batchStartResults := len(results)
-				generationLimit := min(requested, batchStartResults+reservedSlots)
-				for generation := len(results); generation < generationLimit && len(results) < requested; generation++ {
-					slotOffset := generation - batchStartResults
-					attemptSlot = generation + 1
+				for slotOffset := 0; slotOffset < reservedSlots && completedCount() < requested; slotOffset++ {
+					attemptSlot = completedCount() + 1
 					markPreviousSlotAttemptSwitched(attemptSlot)
-					attemptStart = time.Now()
-					attemptEvents = []map[string]any{{"time": beijingTimestamp(attemptStart), "event": "image_getting_account", "label": "等待账号", "status": "running"}}
-					attemptUpstreamTimings = map[string]int{}
+					if slotOffset > 0 {
+						attemptStart = time.Now()
+						attemptEvents = []map[string]any{{"time": beijingTimestamp(attemptStart), "event": "image_getting_account", "label": "等待账号", "status": "running"}}
+						attemptUpstreamTimings = map[string]int{}
+					}
 					attemptFinished = false
 					slotResultStart = len(results)
 					chatGenerationAttempt = true
@@ -1176,7 +1177,8 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 							lastErrorCode, lastError = code, publicError
 							finishAttempt("failed", code, publicError, statusCode)
 							if statusCode == http.StatusBadRequest {
-								terminalFailure = true
+								textResultCount++
+								continue
 							}
 							break
 						}
@@ -1212,13 +1214,14 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 						lastErrorCode, lastError = code, publicError
 						finishAttempt("failed", code, publicError, statusCode)
 						if statusCode == http.StatusBadRequest {
-							terminalFailure = true
+							textResultCount++
+							continue
 						}
 						break
 					}
 					generationSucceeded := false
 					for imageIndex := range images {
-						if len(results) >= requested {
+						if completedCount() >= requested {
 							break
 						}
 						recordAttemptStage("resolving")
@@ -1247,18 +1250,14 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				// 所有本账号的生成和轮询结束后，释放已上传参考图的引用切片。
 				references = nil
 				release()
-				if terminalFailure {
-					h.finishImageTask(task, "failed", lastErrorCode, lastError, []any{}, start, attemptDetails)
-					return
-				}
-				if len(results) >= requested {
+				if completedCount() >= requested {
 					break
 				}
 				continue
 			}
 			var requestBody io.Reader = bytes.NewReader(originalBody)
-			attemptSlot = 1
-			for slot := len(results) + 1; slot <= requested; slot++ {
+			attemptSlot = completedCount() + 1
+			for slot := attemptSlot; slot <= requested; slot++ {
 				markPreviousSlotAttemptSwitched(slot)
 			}
 			recordAttemptStage("generating")
@@ -1360,6 +1359,9 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				lastErrorCode, lastError = "no_image_generated", "上游未返回图片"
 			}
 			for _, raw := range items {
+				if completedCount() >= requested {
+					break
+				}
 				item, _ := raw.(map[string]any)
 				var imageBytes []byte
 				if encoded := textValue(item["b64_json"]); encoded != "" {
@@ -1408,7 +1410,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 			stopSwitching = true
 			break
 		}
-		if attempts >= maxAttempts || len(results) >= requested || stopSwitching {
+		if attempts >= maxAttempts || completedCount() >= requested || stopSwitching {
 			break
 		}
 		pendingAccountSlot := false

@@ -300,7 +300,7 @@ func buildDashboardRange(name string, count int, unit string, records []map[stri
 				modelDurationSum[model][index] += float64(duration)
 				modelDurationCount[model][index]++
 			}
-		} else {
+		} else if outcome != "excluded" {
 			bucket.FinalFailedCalls++
 			result.Totals.FinalFailed++
 		}
@@ -324,13 +324,17 @@ func buildDashboardRange(name string, count int, unit string, records []map[stri
 		result.Trend.FinalFailedRequests[index] = bucket.FinalFailedCalls
 	}
 	if result.Totals.Total > 0 {
-		rate := float64(result.Totals.Success) * 100 / float64(result.Totals.Total)
-		result.Totals.SuccessRate = &rate
+		measured := result.Totals.Success + result.Totals.FinalFailed
+		if measured > 0 {
+			rate := float64(result.Totals.Success) * 100 / float64(measured)
+			result.Totals.SuccessRate = &rate
+		}
 	}
 	for index := range result.Buckets {
 		bucket := &result.Buckets[index]
-		if bucket.TotalCalls > 0 {
-			rate := float64(bucket.SuccessCalls) * 100 / float64(bucket.TotalCalls)
+		measured := bucket.SuccessCalls + bucket.FinalFailedCalls
+		if measured > 0 {
+			rate := float64(bucket.SuccessCalls) * 100 / float64(measured)
 			bucket.SuccessRate = &rate
 			result.Trend.SuccessRate[index] = &rate
 		}
@@ -420,7 +424,7 @@ func (b *dashboardRangeBuilder) add(started time.Time, outcome, model string, du
 			b.modelDurationSum[model][index] += float64(duration)
 			b.modelDurationCount[model][index]++
 		}
-	} else {
+	} else if outcome != "excluded" {
 		bucket.FinalFailedCalls++
 		b.result.Totals.FinalFailed++
 	}
@@ -444,13 +448,17 @@ func (b *dashboardRangeBuilder) add(started time.Time, outcome, model string, du
 func (b *dashboardRangeBuilder) finish() dashboardRange {
 	result := b.result
 	if result.Totals.Total > 0 {
-		rate := float64(result.Totals.Success) * 100 / float64(result.Totals.Total)
-		result.Totals.SuccessRate = &rate
+		measured := result.Totals.Success + result.Totals.FinalFailed
+		if measured > 0 {
+			rate := float64(result.Totals.Success) * 100 / float64(measured)
+			result.Totals.SuccessRate = &rate
+		}
 	}
 	for index := range result.Buckets {
 		bucket := &result.Buckets[index]
-		if bucket.TotalCalls > 0 {
-			rate := float64(bucket.SuccessCalls) * 100 / float64(bucket.TotalCalls)
+		measured := bucket.SuccessCalls + bucket.FinalFailedCalls
+		if measured > 0 {
+			rate := float64(bucket.SuccessCalls) * 100 / float64(measured)
 			bucket.SuccessRate = &rate
 			result.Trend.SuccessRate[index] = &rate
 		}

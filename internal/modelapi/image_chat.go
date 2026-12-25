@@ -333,6 +333,13 @@ func (h *Handler) handleImageChat(w http.ResponseWriter, r *http.Request, identi
 	response, target, err, attempts := h.forwardWithFailoverTracked(ctx, http.MethodPost, path, body, "application/json", true, true)
 	if err != nil {
 		status, _, code, message := imageProtocolError(err)
+		policyFailure := admin.IsContentPolicyViolation(code, message)
+		if policyFailure {
+			if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, message, id); settleErr == nil {
+				quotaSettled = true
+				message = h.appendUserKeyPolicyNotice(identity, message)
+			}
+		}
 		h.recordCallWithMeta(identity, target, "/v1/chat/completions", model, start, status, "failed", message, requestText, "", nil, map[string]any{"attempts": attempts, "error_code": code})
 		if stream {
 			writeStreamError(message)
@@ -344,6 +351,13 @@ func (h *Handler) handleImageChat(w http.ResponseWriter, r *http.Request, identi
 	processed, imageURLs, resultImages, processErr := h.processImageResponseWithResults(response.Body, outputFormat, "b64_json", prompt, size)
 	if processErr != nil {
 		status, _, code, message := imageProtocolError(processErr)
+		policyFailure := admin.IsContentPolicyViolation(code, message)
+		if policyFailure {
+			if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, message, id); settleErr == nil {
+				quotaSettled = true
+				message = h.appendUserKeyPolicyNotice(identity, message)
+			}
+		}
 		h.recordCallWithMeta(identity, target, "/v1/chat/completions", model, start, status, "failed", message, requestText, "", nil, map[string]any{"attempts": attempts, "error_code": code})
 		if stream {
 			writeStreamError(message)

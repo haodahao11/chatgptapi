@@ -1,6 +1,6 @@
 # ChatGPTAPI Go
 
-当前发布版本为 **v3.3.59**，本次更新优化历史媒体处理、图片内存保护、账号巡检和流式响应稳定性。
+当前发布版本为 **v3.3.60**，本次更新统一图片和对话文件上传大小限制，降低大文件解析带来的内存峰值。
 
 ChatGPTAPI 的 Go 重构版本，提供 OpenAI 兼容接口和管理面板。账号管理、对话、生图、日志、设置、用户密钥和图片存储等主要功能保持原项目行为。
 
@@ -27,6 +27,12 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 ```
 
 常用参数：`--install-dir`、`--port`、`--thread-tokens`、`--auth-key`、`--image`、`--branch`、`--disable-update`。使用 `--help` 查看完整说明。
+
+## 3.3.60 更新说明
+
+- 参考图最多支持 10 张，单张图片限制为 10MB，图片合计限制为 100MB。
+- 对话文件附件单文件限制为 10MB，前端和后端都会在读取和解析前拒绝超限文件。
+- Base64、data URL、multipart 和远程图片输入在解码或完整读取前执行大小检查，超限时提示压缩后重试。
 
 ## 3.3.59 更新说明
 

@@ -808,7 +808,7 @@ async function referenceGeneratedImage(asset: StudioImageAssetView, name: string
 
   const result = await referenceRuntime.append([file])
   if (!result.added) {
-    toast.error(result.rejected[0] || '最多只能添加 8 张参考图')
+    toast.error(result.rejected[0] || '最多只能添加 10 张参考图')
     return
   }
   composerRuntime.activateImageMode()

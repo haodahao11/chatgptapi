@@ -2,8 +2,11 @@ package admin
 
 import (
 	"net/http"
+	"regexp"
 	"strings"
 )
+
+var policyRefusalTextPattern = regexp.MustCompile(`(?is)(生成的图片|此(图片|图像)|该(图片|图像)).{0,60}(违反|触发).{0,100}(政策|防护|安全限制|内容限制)|(无法|不能|不允许).{0,30}(生成|创建|提供).{0,60}(违反.{0,20}(政策|安全)|不符合.{0,20}(政策|安全))|(image|request|content).{0,80}(violates?|violation|against).{0,50}(policy|policies|guardrails)|(cannot|can't|unable to).{0,30}(generate|create).{0,80}(content policy|safety policy)`)
 
 // NormalizeCallOutcome 对齐 Python call_outcome：官方限制和策略文本不计为失败。
 func NormalizeCallOutcome(statusCode int, outcome, errorCode string) string {
@@ -14,6 +17,9 @@ func NormalizeCallOutcome(statusCode int, outcome, errorCode string) string {
 	}
 	if outcome == "client_canceled" || errorCode == "client_canceled" || statusCode == 499 {
 		return "client_canceled"
+	}
+	if outcome == "text_review" {
+		return "text_review"
 	}
 	if statusCode < http.StatusBadRequest && (outcome == "completed" || outcome == "complete" || outcome == "done") {
 		return "success"
@@ -62,6 +68,16 @@ func IsContentPolicyViolation(errorCode, message string) bool {
 	case "content_policy_violation", "moderation_blocked", "safety_blocked":
 		return true
 	}
+	if code == "upstream_text_reply" {
+		return policyRefusalTextPattern.MatchString(message)
+	}
+	if code != "" {
+		return false
+	}
+	return isPolicyRefusalText(message)
+}
+
+func isPolicyRefusalText(message string) bool {
 	text := strings.ToLower(strings.TrimSpace(message))
 	if text == "" {
 		return false
@@ -72,5 +88,5 @@ func IsContentPolicyViolation(errorCode, message string) bool {
 			return true
 		}
 	}
-	return false
+	return policyRefusalTextPattern.MatchString(message)
 }

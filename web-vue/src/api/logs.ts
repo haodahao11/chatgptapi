@@ -71,7 +71,7 @@ export type CallPresentation = {
 export type AttemptPresentation = {
   status: CallPresentationStatus
   failure_label: string
-  marker_tone: 'success' | 'danger'
+  marker_tone: 'success' | 'danger' | 'warning'
   switch_label: string
   error_code_text: string
   status_code_text: string

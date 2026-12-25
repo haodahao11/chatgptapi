@@ -127,8 +127,8 @@ func (c *Client) UploadImageFile(ctx context.Context, filePath, fileName, mimeHi
 		}
 		return UploadedFile{}, err
 	}
-	if info.Size() > int64(50<<20) {
-		return UploadedFile{}, errors.New("图片超过 50 MiB 限制")
+	if info.Size() > int64(10<<20) {
+		return UploadedFile{}, errors.New("参考图过大，请压缩在 10MB 以内再使用")
 	}
 	header := make([]byte, 512)
 	read, readErr := file.Read(header)

@@ -22,10 +22,10 @@ import (
 )
 
 const (
-	maxImageInputs        = 16
-	maxImageInputBytes    = 50 << 20
+	maxImageInputs        = 10
+	maxImageInputBytes    = 10 << 20
 	maxTotalImageBytes    = 100 << 20
-	maxImageReferenceSize = 50 << 20
+	maxImageReferenceSize = 10 << 20
 	imageInputMemoryLimit = 1 << 20
 )
 
@@ -122,14 +122,14 @@ func cleanupImageEditInputs(items []imageEditInput) {
 func decodeBase64ImageInput(encoded, filename, mimeType string) (imageEditInput, error) {
 	encoded = strings.TrimSpace(encoded)
 	if len(encoded) > ((maxImageReferenceSize+2)/3)*4+4 {
-		return imageEditInput{}, invalidImageInputError("image URL exceeds 50MB limit")
+		return imageEditInput{}, invalidImageInputError("参考图过大，请压缩在 10MB 以内再使用")
 	}
 	data, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil || len(data) == 0 {
 		return imageEditInput{}, invalidImageInputError("invalid base64 image data")
 	}
 	if len(data) > maxImageReferenceSize {
-		return imageEditInput{}, invalidImageInputError("image URL exceeds 50MB limit")
+		return imageEditInput{}, invalidImageInputError("参考图过大，请压缩在 10MB 以内再使用")
 	}
 	if strings.TrimSpace(filename) == "" {
 		filename = "image.png"
@@ -152,14 +152,17 @@ func decodeDataImageURL(value string) (imageEditInput, error) {
 	if !strings.HasPrefix(strings.ToLower(mimeType), "image/") {
 		return imageEditInput{}, invalidImageInputError("image_url must point to an image")
 	}
-	if len(payload) > maxImageReferenceSize*2 {
-		return imageEditInput{}, invalidImageInputError("image URL exceeds 50MB limit")
-	}
 	var data []byte
 	var err error
 	if strings.Contains(strings.ToLower(header), ";base64") {
+		if len(payload) > ((maxImageReferenceSize+2)/3)*4+4 {
+			return imageEditInput{}, invalidImageInputError("参考图过大，请压缩在 10MB 以内再使用")
+		}
 		data, err = base64.StdEncoding.DecodeString(payload)
 	} else {
+		if len(payload) > maxImageReferenceSize*3 {
+			return imageEditInput{}, invalidImageInputError("参考图过大，请压缩在 10MB 以内再使用")
+		}
 		var decoded string
 		decoded, err = url.PathUnescape(payload)
 		data = []byte(decoded)
@@ -168,7 +171,7 @@ func decodeDataImageURL(value string) (imageEditInput, error) {
 		return imageEditInput{}, invalidImageInputError("invalid data image URL")
 	}
 	if len(data) > maxImageReferenceSize {
-		return imageEditInput{}, invalidImageInputError("image URL exceeds 50MB limit")
+		return imageEditInput{}, invalidImageInputError("参考图过大，请压缩在 10MB 以内再使用")
 	}
 	return imageEditInput{data: data, filename: "image_url.png", mimeType: mimeType}, nil
 }
@@ -304,7 +307,7 @@ func downloadImageEditURL(ctx context.Context, target upstreamTarget, link strin
 		return imageEditInput{}, invalidImageInputError("图片内容为空")
 	}
 	if len(data) > maxImageReferenceSize {
-		return imageEditInput{}, invalidImageInputError("image URL exceeds 50MB limit")
+		return imageEditInput{}, invalidImageInputError("参考图过大，请压缩在 10MB 以内再使用")
 	}
 	filename := path.Base(parsed.Path)
 	if filename == "" || filename == "." || filename == "/" {
@@ -428,7 +431,7 @@ func validateImageInputList(items []imageEditInput) error {
 			return invalidImageInputError("image file is empty")
 		}
 		if size > maxImageInputBytes {
-			return invalidImageInputError("image file exceeds 50MB limit")
+			return invalidImageInputError("参考图过大，请压缩在 10MB 以内再使用")
 		}
 		total += size
 		if total > maxTotalImageBytes {
@@ -492,7 +495,7 @@ func readMultipartImageInput(part *multipart.Part, filename, mimeType string) (i
 			total += count
 			if total > maxImageInputBytes {
 				cleanup()
-				return imageEditInput{}, invalidImageInputError("image file exceeds 50MB limit")
+				return imageEditInput{}, invalidImageInputError("参考图过大，请压缩在 10MB 以内再使用")
 			}
 			if file == nil && total > imageInputMemoryLimit {
 				temporary, createErr := os.CreateTemp("", "chatgpt2api-image-input-*")
@@ -734,7 +737,7 @@ func validateImageSizes(sizes []int, kind string) error {
 	total := 0
 	for _, size := range sizes {
 		if size > maxImageInputBytes {
-			return invalidImageInputError(fmt.Sprintf("%s input exceeds 50MB limit", kind))
+		return invalidImageInputError("参考图过大，请压缩在 10MB 以内再使用")
 		}
 		total += size
 		if total > maxTotalImageBytes {
@@ -765,7 +768,7 @@ func measureMultipartImagePart(part *multipart.Part) (int, error) {
 		return 0, invalidImageInputError("image file is empty")
 	}
 	if written > maxImageInputBytes {
-		return 0, invalidImageInputError("image file exceeds 50MB limit")
+		return 0, invalidImageInputError("参考图过大，请压缩在 10MB 以内再使用")
 	}
 	return int(written), nil
 }

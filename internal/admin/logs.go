@@ -1537,6 +1537,9 @@ func enrichAttemptPresentations(detail map[string]any) {
 		presentation := timelineMap(attempt["presentation"])
 		presentation["status"] = map[string]any{"label": statusLabel, "tone": statusTone}
 		presentation["marker_tone"] = map[bool]string{true: "success", false: "danger"}[resultStatus == "success"]
+		if outcome == "text_review" || outcome == "rate_limited" {
+			presentation["marker_tone"] = "warning"
+		}
 		presentation["show_failure"] = resultStatus != "success"
 		errorCode := textValue(attempt["error_code"])
 		errorLabel := imageFailureLabel(errorCode)
@@ -2306,7 +2309,9 @@ func buildAttemptGroups(detail map[string]any) []any {
 		switchCount := 0
 		succeeded := false
 		deliveryFailed := false
+		lastOutcome := ""
 		for _, attempt := range slotAttempts {
+			lastOutcome = normalizeAttemptOutcome(attempt, fallbackText(textValue(attempt["outcome"]), textValue(attempt["status"])))
 			if imageTaskBool(attempt["switched_account"]) {
 				switchCount++
 			}
@@ -2324,7 +2329,8 @@ func buildAttemptGroups(detail map[string]any) []any {
 		} else if deliveryFailed {
 			status = map[string]any{"label": "生成成功", "tone": "warning"}
 		} else if attemptCount > 0 {
-			status = map[string]any{"label": "失败", "tone": "danger"}
+			label, tone := attemptStatusPresentation(lastOutcome)
+			status = map[string]any{"label": label, "tone": tone}
 		}
 		switchText := ""
 		if switchCount > 0 {
@@ -2482,10 +2488,16 @@ func (h *Handler) serveMonitor(w http.ResponseWriter, r *http.Request) {
 		if _, ok := summaryCounts[outcomeText]; ok {
 			summaryCounts[outcomeText]++
 		}
+		// 对齐 Python 实时监控，部分成功计入成功，文本不进入成功率分母。
+		if outcomeText == "partial_success" {
+			summaryCounts["success"]++
+		} else if outcomeText == "unknown" {
+			summaryCounts["failed"]++
+		}
 		if model := textValue(item["model"]); model != "" {
 			byModel[model]++
 		}
-		if outcomeText == "success" || outcomeText == "failed" {
+		if outcomeText == "success" || outcomeText == "partial_success" || outcomeText == "failed" || outcomeText == "unknown" || outcomeText == "rate_limited" {
 			measured++
 		}
 		durationMs := toInt(item["duration_ms"], 0)
@@ -2498,7 +2510,7 @@ func (h *Handler) serveMonitor(w http.ResponseWriter, r *http.Request) {
 		if switchCountValue > 0 {
 			switchRequests++
 			switchCount += switchCountValue
-			if outcomeText == "success" {
+			if outcomeText == "success" || outcomeText == "partial_success" {
 				switchRecovered++
 			}
 		}
@@ -2695,6 +2707,7 @@ func normalizeMonitorRecord(item map[string]any) map[string]any {
 	if textValue(item["outcome"]) == "" && textValue(item["status"]) != "" {
 		item["outcome"] = item["status"]
 	}
+	item["outcome"] = NormalizeCallOutcome(toInt(item["status_code"], 0), textValue(item["outcome"]), fallbackText(textValue(item["error_code"]), textValue(item["failure_code"])))
 	return item
 }
 

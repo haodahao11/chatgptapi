@@ -1,8 +1,10 @@
 # ChatGPTAPI Go
 
-Current release **v3.3.59** includes historical-media filtering for text context compaction, image memory guards, lower-memory account inspection, and streaming response stability fixes.
+Current release **v3.3.60** unifies image and chat-file upload limits to reduce memory peaks during large-input parsing.
 
 The Go rewrite of ChatGPTAPI. It provides an OpenAI-compatible API and the management console, including accounts, chat, image generation, logs, settings, user keys, and image storage.
+
+Reference images support up to 10 images per request, with a 10 MB per-image limit and a 100 MB combined image limit. Chat file attachments are limited to 10 MB per file. Oversized image and file inputs are rejected before full decoding or parsing.
 
 Use `deploy/install.sh` for the Docker deployment. The installer generates an administrator key and sets the `data/` owner to the container user `chatgptapi` (UID `100`, GID `101`) so SQLite can create and write its database. Runtime data stays under `data/` and is reused across image updates.
 

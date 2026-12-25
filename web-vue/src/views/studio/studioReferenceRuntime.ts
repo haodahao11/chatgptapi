@@ -3,7 +3,9 @@ import type { StudioPreviewImage, StudioReference, StudioReferenceImage } from '
 import { sniffImageBlobMime } from '@/lib/imageMime'
 import { createStudioId } from './studioConversationState'
 
-const DEFAULT_MAX_REFERENCE_FILES = 8
+const DEFAULT_MAX_REFERENCE_FILES = 10
+export const MAX_REFERENCE_IMAGE_BYTES = 10 * 1024 * 1024
+export const MAX_TOTAL_REFERENCE_IMAGE_BYTES = 100 * 1024 * 1024
 const SUPPORTED_REFERENCE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif'])
 
 export const STUDIO_REFERENCE_IMAGE_ACCEPT = '.png,.jpg,.jpeg,.gif,image/png,image/jpeg,image/gif'
@@ -21,7 +23,14 @@ function readFileAsDataUrl(file: Blob) {
   })
 }
 
+function ensureReferenceImageSize(file: File) {
+  if (file.size > MAX_REFERENCE_IMAGE_BYTES) {
+    throw new Error('参考图过大，请压缩在 10MB 以内再使用')
+  }
+}
+
 export async function snapshotStudioImageFile(file: File, mime = file.type || 'image/png'): Promise<File> {
+  ensureReferenceImageSize(file)
   try {
     const bytes = await file.arrayBuffer()
     if (!bytes.byteLength) throw new Error('参考图内容为空')
@@ -48,6 +57,7 @@ async function createStudioReferenceFromSnapshot(snapshot: File): Promise<Studio
 }
 
 export async function createStudioReferenceFromFile(file: File): Promise<StudioReference> {
+  ensureReferenceImageSize(file)
   const mime = await supportedReferenceMime(file)
   if (!mime) throw new Error('参考图格式不支持或文件内容无效，请使用 PNG、JPEG 或 GIF 图片')
   return createStudioReferenceFromSnapshot(await snapshotStudioImageFile(file, mime))
@@ -89,9 +99,14 @@ export function useStudioReferenceRuntime(options: StudioReferenceRuntimeOptions
     const candidates = nextFiles.slice(0, remaining)
     const rejected: string[] = []
     let added = false
+    let totalBytes = files.value.reduce((total, item) => total + item.size, 0)
 
     for (const file of candidates) {
       try {
+        ensureReferenceImageSize(file)
+        if (totalBytes + file.size > MAX_TOTAL_REFERENCE_IMAGE_BYTES) {
+          throw new Error('参考图总大小超过 100MB，请减少图片数量或压缩后再使用')
+        }
         const mime = await supportedReferenceMime(file)
         if (!mime) {
           rejected.push(`${file.name || '图片'}：格式不支持或内容无效，仅支持 PNG、JPEG、GIF`)
@@ -101,6 +116,7 @@ export function useStudioReferenceRuntime(options: StudioReferenceRuntimeOptions
         const reference = await createStudioReferenceFromSnapshot(snapshot)
         files.value.push(snapshot)
         references.value.push(reference)
+        totalBytes += snapshot.size
         added = true
       } catch (error) {
         rejected.push(`${file.name || '图片'}：${error instanceof Error ? error.message : '读取失败'}`)

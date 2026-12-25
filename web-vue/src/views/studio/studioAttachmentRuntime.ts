@@ -9,14 +9,14 @@ import { createStudioId } from './studioConversationState'
  *  - 图片仍走 isImageFile / append / data URL；本文件【不碰】那条链路。
  *  - 附件选取后先 POST /v1/attachments 上传（multipart 字段名 file），
  *    后端返回 {id,name,size,mime,sha256}；本运行时额外维护 status 供 UI 展示。
- *  - 附件数量上限与图片 8 张上限【分开计】，互不影响。
+ *  - 附件数量上限与图片 10 张上限【分开计】，互不影响。
  */
 
-/** 附件数量上限（与图片 8 张上限分开计）。 */
+/** 附件数量上限（与图片 10 张上限分开计）。 */
 export const DEFAULT_MAX_ATTACHMENTS = 5
 
-/** 单文件体积上限，与后端 services/attachment_store.MAX_ATTACHMENT_BYTES 对齐（20MB）。 */
-export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+/** 单文件体积上限，与后端附件上传入口对齐（10MB）。 */
+export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
 
 /** 与后端 ALLOWED_EXTENSIONS 白名单一致：txt/md/csv/json/pdf/docx。 */
 export const ATTACHMENT_ACCEPT = '.txt,.md,.csv,.json,.pdf,.docx'
@@ -186,7 +186,7 @@ export function useStudioAttachmentRuntime(options: StudioAttachmentRuntimeOptio
         continue
       }
       if (file.size > MAX_ATTACHMENT_BYTES) {
-        rejected.push(`${file.name}：超过 ${formatAttachmentSize(MAX_ATTACHMENT_BYTES)} 上限`)
+        rejected.push(`${file.name}：文件过大，请压缩在 10MB 以内再使用`)
         continue
       }
       candidates.push(file)

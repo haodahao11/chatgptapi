@@ -320,7 +320,7 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 	applyImageAttemptMeta(callMeta, attempts)
 	if err != nil {
 		status, _, code, message := imageProtocolError(err)
-		policyFailure := code == "content_policy_violation"
+		policyFailure := admin.IsContentPolicyViolation(code, message)
 		if policyFailure {
 			if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, message, fmt.Sprint(time.Now().UnixNano())); settleErr == nil {
 				quotaSettled = true
@@ -349,7 +349,7 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 		}
 		callMeta["image_succeeded_count"] = len(images)
 		processStatus, _, processCode, processMessage := imageProtocolError(processErr)
-		policyFailure := processCode == "content_policy_violation"
+		policyFailure := admin.IsContentPolicyViolation(processCode, processMessage)
 		if policyFailure {
 			if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, processMessage, fmt.Sprint(time.Now().UnixNano())); settleErr == nil {
 				quotaSettled = true
