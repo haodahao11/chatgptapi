@@ -1258,7 +1258,6 @@ async function startUpdate() {
     setStringPreference(preferenceKeys.updateActiveTaskId, task.task_id)
     applyUpdateTask(task, true)
     if (task.busy) scheduleUpdateTaskPoll()
-    else await checkForUpdates(false)
   } catch (error) {
     const message = error instanceof Error ? error.message : '在线更新失败，请稍后重试。'
     toast.error(message)
@@ -1271,7 +1270,9 @@ async function pollUpdateTask() {
   const elapsed = updateTaskPollStartedAt > 0 ? Date.now() - updateTaskPollStartedAt : 0
 
   const reloadWhenVersionMatches = (task: UpdateTaskResponse, runtimeTag: string) => {
-    if (!expectedTag || runtimeTag !== expectedTag || updateReloadScheduled) return false
+    // 终态任务会在后端保留，页面重新打开时不能因为版本相同再次刷新。
+    // 只有本次浏览器会话仍持有活动任务 ID，才允许执行更新完成后的自动刷新。
+    if (!activeTaskId || !expectedTag || runtimeTag !== expectedTag || updateReloadScheduled) return false
     const completedTask: UpdateTaskResponse = {
       ...task,
       state: 'succeeded',
@@ -1329,7 +1330,6 @@ async function pollUpdateTask() {
 
     clearUpdateTaskPollTimer()
     removePreference(preferenceKeys.updateActiveTaskId)
-    await checkForUpdates(false)
   } catch {
     // 更新期间容器会短暂中断连接。连接失败时也尝试读取新容器版本，成功后立即刷新。
     const runtime = await versionApi.current().catch(() => null)
@@ -1521,7 +1521,6 @@ onMounted(() => {
   window.addEventListener('keydown', handleWindowKeydown)
   void loadCurrentVersion()
   if (authStore.isAdmin) {
-    void checkForUpdates(false, true)
     void pollUpdateTask()
   }
   void loadPublicRuntimeConfig()
