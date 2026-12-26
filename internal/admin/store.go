@@ -19,47 +19,43 @@ import (
 )
 
 type Store struct {
-	db                        *sql.DB
-	dataDirectory             string
-	keyOnce                   sync.Once
-	keyAEAD                   cipher.AEAD
-	keyErr                    error
-	proxyRoundRobin           sync.Map
-	proxyRoundRobinCount      atomic.Int64
-	proxyRoundRobinFallback   atomic.Uint64
-	proxyTransports           map[string]proxyTransportEntry
-	proxyTransportMu          sync.Mutex
-	imageAccountSlots         sync.Map
-	imageSlotWaitMu           sync.Mutex
-	imageSlotWaitCh           chan struct{}
-	userKeyConcurrencyMu      sync.Mutex
-	userKeyConcurrency        map[string]int64
-	userKeyConcurrencyChanged chan struct{}
-	userKeyRateMu             sync.Mutex
-	userKeyRate               map[string]userKeyRateState
-	userKeyRateChecks         uint64
-	userKeyPolicyMu           sync.Mutex
-	accountSyncLocks          sync.Map
-	editableTasksMu           sync.Mutex
-	activeCallsMu             sync.Mutex
-	activeCalls               map[string]map[string]any
-	activeCallEvents          map[string][]map[string]any
-	clearanceMu               sync.Mutex
-	clearanceCache            map[string]clearanceCacheEntry
-	settingsMu                sync.Mutex
-	settingsCache             *settingsCacheEntry
-	settingsAt                time.Time
-	callLogCacheMu            sync.Mutex
-	callLogCacheVersion       uint64
-	callLogCache              map[string]callLogCacheEntry
-	genboxPushMu              sync.Mutex
-	genboxPushQueue           chan string
-	genboxPushStop            chan struct{}
-	genboxPushClosed          bool
-	genboxPushWorkers         sync.WaitGroup
-	genboxPushPending         sync.Map
-	accountGroupNamesMu       sync.RWMutex
-	accountGroupNames         map[string]string
+	db                      *sql.DB
+	dataDirectory           string
+	keyOnce                 sync.Once
+	keyAEAD                 cipher.AEAD
+	keyErr                  error
+	proxyRoundRobin         sync.Map
+	proxyRoundRobinCount    atomic.Int64
+	proxyRoundRobinFallback atomic.Uint64
+	proxyTransports         map[string]proxyTransportEntry
+	proxyTransportMu        sync.Mutex
+	imageAccountSlots       sync.Map
+	imageSlotWaitMu         sync.Mutex
+	imageSlotWaitCh         chan struct{}
+	userKeyConcurrencyMu    sync.Mutex
+	userKeyConcurrency      map[string]int64
+	userKeyPolicyMu         sync.Mutex
+	accountSyncLocks        sync.Map
+	editableTasksMu         sync.Mutex
+	activeCallsMu           sync.Mutex
+	activeCalls             map[string]map[string]any
+	activeCallEvents        map[string][]map[string]any
+	clearanceMu             sync.Mutex
+	clearanceCache          map[string]clearanceCacheEntry
+	settingsMu              sync.Mutex
+	settingsCache           *settingsCacheEntry
+	settingsAt              time.Time
+	callLogCacheMu          sync.Mutex
+	callLogCacheVersion     uint64
+	callLogCache            map[string]callLogCacheEntry
+	genboxPushMu            sync.Mutex
+	genboxPushQueue         chan string
+	genboxPushStop          chan struct{}
+	genboxPushClosed        bool
+	genboxPushWorkers       sync.WaitGroup
+	genboxPushPending       sync.Map
+	accountGroupNamesMu     sync.RWMutex
+	accountGroupNames       map[string]string
 }
 
 type callLogCacheEntry struct {

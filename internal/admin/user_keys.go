@@ -869,18 +869,15 @@ func (s *Store) UserKeyPolicyNotice(id string) string {
 	if until <= now {
 		return ""
 	}
-	violations := toInt(state["violations"], 0)
-	if violations < 1 {
-		violations = toInt(effective["image_policy_violation_threshold"], 3)
-		if violations < 1 {
-			violations = 1
-		}
+	threshold := toInt(effective["image_policy_violation_threshold"], 3)
+	if threshold < 1 {
+		threshold = 3
 	}
-	minutes := int((until - now + 59) / 60)
+	minutes := toInt(effective["image_policy_cooldown_minutes"], 10)
 	if minutes < 1 {
 		minutes = 1
 	}
-	return fmt.Sprintf("您已累计违规%d次，将限制使用%d分钟！", violations, minutes)
+	return fmt.Sprintf("您已连续累计违规%d次，将限制调用%d分钟", threshold, minutes)
 }
 func (s *Store) ClearUserKeyCooldown(id string) error {
 	_, err := s.db.Exec(`DELETE FROM settings WHERE name=?`, "user_key_cooldown:"+id)

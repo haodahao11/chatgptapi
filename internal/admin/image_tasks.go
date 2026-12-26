@@ -355,6 +355,13 @@ func (h *Handler) serveImageTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/image-tasks/") && strings.HasSuffix(r.URL.Path, "/resume-poll") && r.Method == http.MethodPost {
+		userKeyLeaseHandedOff := false
+		var releaseUserKeyTask func()
+		defer func() {
+			if !userKeyLeaseHandedOff && releaseUserKeyTask != nil {
+				releaseUserKeyTask()
+			}
+		}()
 		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/image-tasks/"), "/resume-poll")
 		var input struct {
 			ExtraTimeoutSecs *float64 `json:"extra_timeout_secs"`
@@ -398,6 +405,13 @@ func (h *Handler) serveImageTasks(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "任务当前不支持继续轮询"})
 				return
 			}
+			var allowed bool
+			releaseUserKeyTask, allowed = h.store.TryAcquireUserKeyConcurrency(owner, ownerConcurrencyLimit)
+			if !allowed {
+				h.releaseImageTaskSlot()
+				writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": ErrUserKeyConcurrencyLimit.Error()})
+				return
+			}
 			requested := max(1, toInt(existing["requested_count"], 1))
 			remaining := max(0, requested-len(imageTaskResults(existing, requested)))
 			if remaining > 0 {
@@ -412,27 +426,6 @@ func (h *Handler) serveImageTasks(w http.ResponseWriter, r *http.Request) {
 					writeJSON(w, status, map[string]string{"error": reserveErr.Error()})
 					return
 				}
-			}
-		}
-		if owner != "admin" {
-			wait, allowed := h.store.TryAcquireUserKeyRate(owner, ownerConcurrencyLimit)
-			if !allowed {
-				if quotaReservation != nil {
-					if releaseErr := h.store.ReleaseUserKeyQuota(quotaReservation.ID); releaseErr != nil {
-						h.releaseImageTaskSlot()
-						writeStoreError(w, releaseErr)
-						return
-					}
-				}
-				h.releaseImageTaskSlot()
-				seconds := int64((wait + time.Second - 1) / time.Second)
-				if seconds < 1 {
-					seconds = 1
-				}
-				w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
-				w.Header().Set("X-RateLimit-Retry-After-Ms", strconv.FormatInt(int64((wait+time.Millisecond-1)/time.Millisecond), 10))
-				writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "用户密钥请求过于频繁，请稍后重试"})
-				return
 			}
 		}
 		reservationID := ""
@@ -458,9 +451,10 @@ func (h *Handler) serveImageTasks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		responseView := imageTaskView(task)
+		userKeyLeaseHandedOff = true
 		h.enqueueImageTask(func() {
 			defer h.releaseImageTaskSlot()
-			h.runResumeImageTask(task, time.Duration(extraTimeout*float64(time.Second)))
+			h.runResumeImageTask(task, time.Duration(extraTimeout*float64(time.Second)), releaseUserKeyTask)
 		})
 		writeJSON(w, http.StatusOK, responseView)
 		return

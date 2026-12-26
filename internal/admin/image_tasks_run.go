@@ -28,6 +28,8 @@ import (
 
 func (h *Handler) submitImageTask(w http.ResponseWriter, r *http.Request, owner string, ownerConcurrencyLimit int64, edit bool) {
 	slotHeld := false
+	userKeyLeaseHandedOff := false
+	var releaseUserKeyTask func()
 	bodyFile := ""
 	keepBodyFile := false
 	var quotaReservation *QuotaReservation
@@ -41,6 +43,9 @@ func (h *Handler) submitImageTask(w http.ResponseWriter, r *http.Request, owner 
 		}
 		if quotaReservation != nil && !quotaHandedOff {
 			_ = h.store.ReleaseUserKeyQuota(quotaReservation.ID)
+		}
+		if !userKeyLeaseHandedOff && releaseUserKeyTask != nil {
+			releaseUserKeyTask()
 		}
 	}()
 	task := map[string]any{"id": "", "owner_id": owner, "status": "running", "mode": map[bool]string{true: "edit", false: "generate"}[edit], "model": "gpt-image-2", "size": "", "quality": "auto", "output_format": "png", "frame_count": nil, "frame_duration_ms": nil, "requested_count": 1, "succeeded_count": 0, "failed_count": 0, "pending_count": 1, "duration_ms": nil, "error_code": "", "public_error": "", "stage_code": "running", "stage_label": "生成中", "can_resume_poll": false, "created_ts": float64(time.Now().UnixNano()) / 1e9, "started_ts": nil, "results": []any{}}
@@ -239,6 +244,14 @@ func (h *Handler) submitImageTask(w http.ResponseWriter, r *http.Request, owner 
 		writeStoreError(w, err)
 		return
 	}
+	if owner != "admin" {
+		var acquired bool
+		releaseUserKeyTask, acquired = h.store.TryAcquireUserKeyConcurrency(owner, ownerConcurrencyLimit)
+		if !acquired {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": ErrUserKeyConcurrencyLimit.Error()})
+			return
+		}
+	}
 	if !h.tryAcquireImageTaskSlot() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "image_task_queue_full", "error": "图片任务繁忙，请稍后重试"})
 		return
@@ -268,16 +281,6 @@ func (h *Handler) submitImageTask(w http.ResponseWriter, r *http.Request, owner 
 			return
 		}
 		task["quota_reservation_id"] = quotaReservation.ID
-		wait, allowed := h.store.TryAcquireUserKeyRate(owner, ownerConcurrencyLimit)
-		if !allowed {
-			seconds := int64((wait + time.Second - 1) / time.Second)
-			if seconds < 1 {
-				seconds = 1
-			}
-			w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "用户密钥请求过于频繁，请稍后重试"})
-			return
-		}
 	}
 	if edit {
 		spooledBody := bodyFile
@@ -326,6 +329,7 @@ func (h *Handler) submitImageTask(w http.ResponseWriter, r *http.Request, owner 
 	}
 	slotHeld = false
 	quotaHandedOff = true
+	userKeyLeaseHandedOff = true
 	keepBodyFile = bodyFile != ""
 	responseView := imageTaskView(task)
 	h.enqueueImageTask(func() {
@@ -334,7 +338,7 @@ func (h *Handler) submitImageTask(w http.ResponseWriter, r *http.Request, owner 
 		_ = quotaReservation
 		// 将请求正文复制到独立切片，防止后续 HTTP 请求或任务复用时修改共享底层数组。
 		taskBody := append([]byte(nil), bodyForUpstream...)
-		h.runImageTask(task, taskBody, bodyFile, contentType, prompt, edit)
+		h.runImageTask(task, taskBody, bodyFile, contentType, prompt, edit, releaseUserKeyTask)
 	})
 	writeJSON(w, http.StatusOK, responseView)
 }
@@ -886,7 +890,10 @@ func releaseOnce(release func()) func() {
 	}
 }
 
-func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, contentType, prompt string, edit bool) {
+func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, contentType, prompt string, edit bool, releaseUserKeyTask func()) {
+	if releaseUserKeyTask != nil {
+		defer releaseUserKeyTask()
+	}
 	if bodyFile != "" {
 		defer os.Remove(bodyFile)
 	}
@@ -907,12 +914,6 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 	activeID := h.store.RegisterActiveCall(endpoint, textValue(task["model"]), "", keyName, role)
 	task["active_call_id"] = activeID
 	defer h.store.UnregisterActiveCall(activeID)
-	var releaseUserKeyTask func()
-	defer func() {
-		if releaseUserKeyTask != nil {
-			releaseUserKeyTask()
-		}
-	}()
 	h.updateImageTaskStage(task, "getting_account")
 	targets := h.imageUpstreamTargets()
 	if len(targets) == 0 {
@@ -982,16 +983,6 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 			}
 			target := targets[targetIndex]
 			attemptStart := time.Now()
-			acquiredUserKeyForAttempt := false
-			if owner != "" && owner != "admin" && releaseUserKeyTask == nil {
-				var acquireErr error
-				releaseUserKeyTask, acquireErr = h.store.WaitAcquireUserKeyConcurrency(h.taskContext(), owner)
-				if acquireErr != nil {
-					h.finishImageTask(task, "failed", "task_interrupted", "用户密钥不可用，图片任务未发往上游", []any{}, start)
-					return
-				}
-				acquiredUserKeyForAttempt = true
-			}
 			var release func()
 			var slotReleases []func()
 			reservedSlots := 1
@@ -1006,10 +997,6 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				var ok bool
 				slotReleases, acquiredSlots, ok = h.store.TryAcquireImageAccountSlotReleases(target.Account.ManagementID, h.store.ImageAccountConcurrencyFor(target.Account), requestedSlots)
 				if !ok {
-					if acquiredUserKeyForAttempt && releaseUserKeyTask != nil {
-						releaseUserKeyTask()
-						releaseUserKeyTask = nil
-					}
 					continue
 				}
 				reservedSlots = max(1, acquiredSlots)
@@ -1060,6 +1047,9 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 			chatGenerationAttempt := false
 			finishAttempt := func(outcome, code, message string, statusCode int) {
 				attemptFinished = true
+				if IsContentPolicyViolation(code, message) {
+					task["policy_violation_count"] = toInt(task["policy_violation_count"], 0) + 1
+				}
 				finishedAt := time.Now()
 				cleanMessage := SanitizeDiagnosticText(truncateText(message, 8192))
 				normalizedOutcome := NormalizeCallOutcome(statusCode, outcome, code)
@@ -1454,9 +1444,11 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 	h.finishImageTask(task, status, "", "", results, start, attemptDetails)
 }
 
-func (h *Handler) runResumeImageTask(task map[string]any, timeout time.Duration) {
+func (h *Handler) runResumeImageTask(task map[string]any, timeout time.Duration, releaseUserKey func()) {
+	if releaseUserKey != nil {
+		defer releaseUserKey()
+	}
 	start := time.Now()
-	owner := textValue(task["owner_id"])
 	accountID := textValue(task["upstream_account_id"])
 	account, err := h.store.GetUpstreamAccount(accountID)
 	if err != nil {
@@ -1466,15 +1458,6 @@ func (h *Handler) runResumeImageTask(task map[string]any, timeout time.Duration)
 	if base := upstreamOpenAIBase(account); base != "" {
 		h.finishImageTask(task, "failed", "image_poll_unavailable", "当前上游不支持恢复 ChatGPT 图片轮询", []any{}, start)
 		return
-	}
-	var releaseUserKey func()
-	if owner != "" && owner != "admin" {
-		releaseUserKey, err = h.store.WaitAcquireUserKeyConcurrency(h.taskContext(), owner)
-		if err != nil {
-			h.finishImageTask(task, "failed", "task_interrupted", "用户密钥不可用，图片任务未发往上游", []any{}, start)
-			return
-		}
-		defer releaseUserKey()
 	}
 	release, acquired := h.store.TryAcquireImageAccountSlot(account.ManagementID, h.store.ImageAccountConcurrencyFor(&account))
 	if !acquired {
@@ -1614,15 +1597,19 @@ func (h *Handler) finishImageTask(task map[string]any, status, errorCode, public
 	}
 	reservationID := textValue(task["quota_reservation_id"])
 	if reservationID != "" {
-		if status == "success" || status == "partial_success" {
-			if err := h.store.SettleUserKeyQuotaWithPolicy(reservationID, int64(len(results)), false, "", textValue(task["id"])); err != nil {
-				logging.Errorf("结算图片任务额度失败：%v", err)
-			}
-		} else if errorCode == "content_policy_violation" {
-			if err := h.store.SettleUserKeyQuotaWithPolicy(reservationID, 0, true, publicError, textValue(task["id"])); err != nil {
-				logging.Errorf("结算图片违规次数失败：%v", err)
+		policyViolationCount := toInt(task["policy_violation_count"], 0)
+		if policyViolationCount == 0 && IsContentPolicyViolation(errorCode, publicError) {
+			policyViolationCount = 1
+		}
+		if policyViolationCount > 0 {
+			if err := h.store.SettleUserKeyQuotaWithPolicyCount(reservationID, int64(len(results)), policyViolationCount, publicError, textValue(task["id"])); err != nil {
+				logging.Errorf("结算图片任务额度和违规次数失败：%v", err)
 			} else if notice := h.store.UserKeyPolicyNotice(textValue(task["owner_id"])); notice != "" {
 				publicError = appendPolicyNotice(publicError, notice)
+			}
+		} else if status == "success" || status == "partial_success" {
+			if err := h.store.SettleUserKeyQuotaWithPolicy(reservationID, int64(len(results)), false, "", textValue(task["id"])); err != nil {
+				logging.Errorf("结算图片任务额度失败：%v", err)
 			}
 		} else if err := h.store.ReleaseUserKeyQuota(reservationID); err != nil {
 			logging.Errorf("释放图片任务额度失败：%v", err)

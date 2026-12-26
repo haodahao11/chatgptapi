@@ -1347,7 +1347,7 @@ func writeQuotaReservationError(w http.ResponseWriter, err error) {
 }
 
 // beginLimitedRequest 在请求完成解析后先占用并发名额，再原子预留额度。
-// 并发拒绝的请求不会短暂占用余额，额度或速率拒绝时会立即释放并发名额。
+// 并发拒绝的请求不会短暂占用余额，额度拒绝时会立即释放并发名额。
 func (h *Handler) beginLimitedRequest(w http.ResponseWriter, identity requestIdentity, kind string, units int64) (*admin.QuotaReservation, func(), bool) {
 	release, err := h.acquireConcurrency(identity)
 	if err != nil {
@@ -1359,36 +1359,6 @@ func (h *Handler) beginLimitedRequest(w http.ResponseWriter, identity requestIde
 		release()
 		writeQuotaReservationError(w, err)
 		return nil, nil, false
-	}
-	if !identity.Admin && identity.Key.ID != "" && identity.Key.ConcurrencyLimit > 0 {
-		h.mu.RLock()
-		store := h.store
-		h.mu.RUnlock()
-		if store == nil {
-			release()
-			if releaseErr := h.releaseQuota(reservation); releaseErr != nil {
-				writeError(w, http.StatusInternalServerError, "额度预留释放失败")
-				return nil, nil, false
-			}
-			writeError(w, http.StatusInternalServerError, "用户密钥存储未初始化")
-			return nil, nil, false
-		}
-		wait, allowed := store.TryAcquireUserKeyRate(identity.Key.ID, identity.Key.ConcurrencyLimit)
-		if !allowed {
-			release()
-			if releaseErr := h.releaseQuota(reservation); releaseErr != nil {
-				writeError(w, http.StatusInternalServerError, "额度预留释放失败")
-				return nil, nil, false
-			}
-			seconds := int64((wait + time.Second - 1) / time.Second)
-			if seconds < 1 {
-				seconds = 1
-			}
-			w.Header().Set("Retry-After", fmt.Sprint(seconds))
-			w.Header().Set("X-RateLimit-Retry-After-Ms", strconv.FormatInt(int64((wait+time.Millisecond-1)/time.Millisecond), 10))
-			writeError(w, http.StatusTooManyRequests, "用户密钥请求过于频繁，请稍后重试")
-			return nil, nil, false
-		}
 	}
 	return reservation, release, true
 }

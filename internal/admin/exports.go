@@ -21,6 +21,16 @@ type QuotaReservation struct {
 // SettleUserKeyQuotaWithPolicy 在额度终态结算时同步处理明确的策略拒绝。
 // 策略计数与额度预留绑定，并按 reservation 状态保证重复完成回调幂等。
 func (s *Store) SettleUserKeyQuotaWithPolicy(reservationID string, actualUnits int64, policyFailure bool, reason, requestID string) error {
+	policyViolationCount := 0
+	if policyFailure {
+		policyViolationCount = 1
+	}
+	return s.SettleUserKeyQuotaWithPolicyCount(reservationID, actualUnits, policyViolationCount, reason, requestID)
+}
+
+// SettleUserKeyQuotaWithPolicyCount 在额度终态结算时按明确违规响应数量更新策略状态。
+// 策略计数与额度预留绑定，并按 reservation 状态保证重复完成回调幂等。
+func (s *Store) SettleUserKeyQuotaWithPolicyCount(reservationID string, actualUnits int64, policyViolationCount int, reason, requestID string) error {
 	s.userKeyPolicyMu.Lock()
 	defer s.userKeyPolicyMu.Unlock()
 	var userID, kind, epoch, state string
@@ -36,7 +46,7 @@ func (s *Store) SettleUserKeyQuotaWithPolicy(reservationID string, actualUnits i
 	if kind != "image" && kind != "chat" {
 		return nil
 	}
-	return s.applyUserKeyImagePolicySettlementLocked(userID, epoch, actualUnits, policyFailure, reason, requestID)
+	return s.applyUserKeyImagePolicySettlementCountLocked(userID, epoch, actualUnits, policyViolationCount, reason, requestID)
 }
 
 func (s *Store) applyUserKeyImagePolicySettlement(id, epoch string, actualUnits int64, policyFailure bool, reason, requestID string) error {
@@ -46,7 +56,15 @@ func (s *Store) applyUserKeyImagePolicySettlement(id, epoch string, actualUnits 
 }
 
 func (s *Store) applyUserKeyImagePolicySettlementLocked(id, epoch string, actualUnits int64, policyFailure bool, reason, requestID string) error {
-	if id == "" || (!policyFailure && actualUnits <= 0) {
+	policyViolationCount := 0
+	if policyFailure {
+		policyViolationCount = 1
+	}
+	return s.applyUserKeyImagePolicySettlementCountLocked(id, epoch, actualUnits, policyViolationCount, reason, requestID)
+}
+
+func (s *Store) applyUserKeyImagePolicySettlementCountLocked(id, epoch string, actualUnits int64, policyViolationCount int, reason, requestID string) error {
+	if id == "" || (policyViolationCount <= 0 && actualUnits <= 0) {
 		return nil
 	}
 	effective, _, _, _ := s.settingsSnapshot()
@@ -65,7 +83,7 @@ func (s *Store) applyUserKeyImagePolicySettlementLocked(id, epoch string, actual
 	if int64(toInt(state["blocked_until"], 0)) > 0 {
 		state = map[string]any{}
 	}
-	if !policyFailure {
+	if policyViolationCount <= 0 {
 		// 成功请求只清理当前 epoch 的违规状态，保留 epoch，避免旧请求完成后影响新一轮策略状态。
 		clean := map[string]any{}
 		if epoch != "" {
@@ -73,7 +91,7 @@ func (s *Store) applyUserKeyImagePolicySettlementLocked(id, epoch string, actual
 		}
 		return s.saveUserKeyCooldownState(id, clean)
 	}
-	state["violations"] = toInt(state["violations"], 0) + 1
+	state["violations"] = toInt(state["violations"], 0) + policyViolationCount
 	state["last_failure_code"] = "content_policy_violation"
 	state["last_failure_reason"] = truncateText(reason, 500)
 	state["last_request_id"] = requestID
