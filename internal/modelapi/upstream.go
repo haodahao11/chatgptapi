@@ -1240,14 +1240,20 @@ func (h *Handler) streamChatGPT(w http.ResponseWriter, r *http.Request, target u
 	}
 	if path == "/responses" {
 		completed, _ := json.Marshal(map[string]any{"type": "response.completed", "response": map[string]any{"id": id, "object": "response", "status": "completed", "model": model, "output_text": sentText, "conversation_id": conversationID, "usage": responsesUsagePayload(messages, sentText, model)}})
-		_, _ = fmt.Fprintf(w, "event: response.completed\ndata: %s\n\n", completed)
+		if _, err := fmt.Fprintf(w, "event: response.completed\ndata: %s\n\n", completed); err != nil {
+			return true, err
+		}
 	} else {
 		if !startedText {
 			empty, _ := json.Marshal(map[string]any{"id": id, "object": "chat.completion.chunk", "created": created, "model": model, "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"role": "assistant", "content": ""}, "finish_reason": nil}}})
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", empty)
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", empty); err != nil {
+				return true, err
+			}
 		}
 		stop, _ := json.Marshal(map[string]any{"id": id, "object": "chat.completion.chunk", "created": created, "model": model, "choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"}}})
-		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", stop)
+		if _, err := fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", stop); err != nil {
+			return true, err
+		}
 	}
 	if flusher != nil {
 		flusher.Flush()
@@ -1310,6 +1316,27 @@ func (h *Handler) settleQuota(reservation *admin.QuotaReservation, actualUnits i
 	return store.SettleUserKeyQuota(reservation.ID, actualUnits)
 }
 
+func (h *Handler) settleDeliveredQuota(reservation *admin.QuotaReservation, actualUnits int64) error {
+	if reservation == nil {
+		return nil
+	}
+	h.mu.RLock()
+	store := h.store
+	h.mu.RUnlock()
+	if store == nil {
+		return fmt.Errorf("用户密钥存储未初始化")
+	}
+	markErr := store.MarkUserKeyQuotaDelivered(reservation.ID, actualUnits)
+	settleErr := store.SettleUserKeyQuota(reservation.ID, actualUnits)
+	if settleErr != nil {
+		if markErr != nil {
+			return errors.Join(markErr, settleErr)
+		}
+		return settleErr
+	}
+	return nil
+}
+
 func (h *Handler) settleQuotaWithPolicy(reservation *admin.QuotaReservation, actualUnits int64, policyFailure bool, reason, requestID string) error {
 	if reservation == nil || reservation.ID == "" {
 		return nil
@@ -1321,6 +1348,27 @@ func (h *Handler) settleQuotaWithPolicy(reservation *admin.QuotaReservation, act
 		return fmt.Errorf("用户密钥存储未初始化")
 	}
 	return store.SettleUserKeyQuotaWithPolicy(reservation.ID, actualUnits, policyFailure, reason, requestID)
+}
+
+func (h *Handler) settleDeliveredQuotaWithPolicy(reservation *admin.QuotaReservation, actualUnits int64, policyFailure bool, reason, requestID string) error {
+	if reservation == nil || reservation.ID == "" {
+		return nil
+	}
+	h.mu.RLock()
+	store := h.store
+	h.mu.RUnlock()
+	if store == nil {
+		return fmt.Errorf("用户密钥存储未初始化")
+	}
+	markErr := store.MarkUserKeyQuotaDelivered(reservation.ID, actualUnits)
+	settleErr := store.SettleUserKeyQuotaWithPolicy(reservation.ID, actualUnits, policyFailure, reason, requestID)
+	if settleErr != nil {
+		if markErr != nil {
+			return errors.Join(markErr, settleErr)
+		}
+		return settleErr
+	}
+	return nil
 }
 
 func (h *Handler) releaseQuota(reservation *admin.QuotaReservation) error {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"chatgptapi/internal/admin"
+	"chatgptapi/internal/logging"
 )
 
 const maxProtocolRequestBytes = 32 << 20
@@ -113,11 +114,13 @@ func (h *Handler) serveChat(w http.ResponseWriter, r *http.Request) {
 		if entry, ok := h.getCached(cacheKey, cfg); ok {
 			start := time.Now()
 			h.recordCall(identity, upstreamTarget{}, "/v1/chat/completions", model, start, entry.Status, "success", "", requestText, string(entry.Body), nil)
-			_ = h.settleQuota(quotaReservation, 1)
+			if err := writeCompleteResponse(w, entry.Status, entry.ContentType, entry.Body); err != nil {
+				return
+			}
 			quotaSettled = true
-			w.Header().Set("Content-Type", entry.ContentType)
-			w.WriteHeader(entry.Status)
-			_, _ = w.Write(entry.Body)
+			if err := h.settleDeliveredQuota(quotaReservation, 1); err != nil {
+				logging.Errorf("对话缓存响应已写出，但额度结算失败：%v", err)
+			}
 			return
 		}
 		owner, wait, finish := h.beginInflightCacheCall(cacheKey, cfg)
@@ -125,11 +128,13 @@ func (h *Handler) serveChat(w http.ResponseWriter, r *http.Request) {
 			if h.waitInflightCacheCall(r.Context(), wait) {
 				if entry, ok := h.getCached(cacheKey, cfg); ok {
 					h.recordCall(identity, upstreamTarget{}, "/v1/chat/completions", model, time.Now(), entry.Status, "success", "", requestText, string(entry.Body), nil)
-					_ = h.settleQuota(quotaReservation, 1)
+					if err := writeCompleteResponse(w, entry.Status, entry.ContentType, entry.Body); err != nil {
+						return
+					}
 					quotaSettled = true
-					w.Header().Set("Content-Type", entry.ContentType)
-					w.WriteHeader(entry.Status)
-					_, _ = w.Write(entry.Body)
+					if err := h.settleDeliveredQuota(quotaReservation, 1); err != nil {
+						logging.Errorf("对话缓存响应已写出，但额度结算失败：%v", err)
+					}
 					return
 				}
 			}
@@ -180,11 +185,6 @@ func (h *Handler) serveChat(w http.ResponseWriter, r *http.Request) {
 		logOutcome, publicError = "text_review", "上游返回内容安全策略拒绝"
 	}
 	h.recordCall(identity, target, "/v1/chat/completions", model, start, response.Status, logOutcome, publicError, requestText, content, nil)
-	if err := h.settleQuotaWithPolicy(quotaReservation, 1, policyFailure, content, fmt.Sprint(time.Now().UnixNano())); err != nil {
-		writeError(w, http.StatusInternalServerError, "额度结算失败")
-		return
-	}
-	quotaSettled = true
 	if policyFailure {
 		notice := h.appendUserKeyPolicyNotice(identity, "")
 		content = h.appendUserKeyPolicyNotice(identity, content)
@@ -193,9 +193,13 @@ func (h *Handler) serveChat(w http.ResponseWriter, r *http.Request) {
 	if cacheKey != "" {
 		h.storeCached(cacheKey, cfg, response.Body, "application/json; charset=utf-8", response.Status)
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(response.Status)
-	_, _ = w.Write(response.Body)
+	if err := writeCompleteResponse(w, response.Status, "application/json; charset=utf-8", response.Body); err != nil {
+		return
+	}
+	quotaSettled = true
+	if err := h.settleDeliveredQuotaWithPolicy(quotaReservation, 1, policyFailure, content, fmt.Sprint(time.Now().UnixNano())); err != nil {
+		logging.Errorf("对话响应已写出，但额度结算失败：%v", err)
+	}
 }
 
 func (h *Handler) serveResponses(w http.ResponseWriter, r *http.Request) {
@@ -275,11 +279,13 @@ func (h *Handler) serveResponses(w http.ResponseWriter, r *http.Request) {
 		if entry, ok := h.getCached(cacheKey, cfg); ok {
 			start = time.Now()
 			h.recordCall(identity, upstreamTarget{}, "/v1/responses", model, start, entry.Status, "success", "", requestText, string(entry.Body), nil)
-			_ = h.settleQuota(quotaReservation, 1)
+			if err := writeCompleteResponse(w, entry.Status, entry.ContentType, entry.Body); err != nil {
+				return
+			}
 			quotaSettled = true
-			w.Header().Set("Content-Type", entry.ContentType)
-			w.WriteHeader(entry.Status)
-			_, _ = w.Write(entry.Body)
+			if err := h.settleDeliveredQuota(quotaReservation, 1); err != nil {
+				logging.Errorf("Responses 缓存响应已写出，但额度结算失败：%v", err)
+			}
 			return
 		}
 		owner, wait, finish := h.beginInflightCacheCall(cacheKey, cfg)
@@ -287,11 +293,13 @@ func (h *Handler) serveResponses(w http.ResponseWriter, r *http.Request) {
 			if h.waitInflightCacheCall(r.Context(), wait) {
 				if entry, ok := h.getCached(cacheKey, cfg); ok {
 					h.recordCall(identity, upstreamTarget{}, "/v1/responses", model, time.Now(), entry.Status, "success", "", requestText, string(entry.Body), nil)
-					_ = h.settleQuota(quotaReservation, 1)
+					if err := writeCompleteResponse(w, entry.Status, entry.ContentType, entry.Body); err != nil {
+						return
+					}
 					quotaSettled = true
-					w.Header().Set("Content-Type", entry.ContentType)
-					w.WriteHeader(entry.Status)
-					_, _ = w.Write(entry.Body)
+					if err := h.settleDeliveredQuota(quotaReservation, 1); err != nil {
+						logging.Errorf("Responses 缓存响应已写出，但额度结算失败：%v", err)
+					}
 					return
 				}
 			}
@@ -332,11 +340,6 @@ func (h *Handler) serveResponses(w http.ResponseWriter, r *http.Request) {
 		logOutcome, publicError = "text_review", "上游返回内容安全策略拒绝"
 	}
 	h.recordCall(identity, target, "/v1/responses", model, start, response.Status, logOutcome, publicError, requestText, responseText, nil)
-	if err := h.settleQuotaWithPolicy(quotaReservation, 1, policyFailure, responseText, fmt.Sprint(time.Now().UnixNano())); err != nil {
-		writeError(w, http.StatusInternalServerError, "额度结算失败")
-		return
-	}
-	quotaSettled = true
 	if policyFailure {
 		notice := h.appendUserKeyPolicyNotice(identity, "")
 		responseText = h.appendUserKeyPolicyNotice(identity, responseText)
@@ -345,9 +348,13 @@ func (h *Handler) serveResponses(w http.ResponseWriter, r *http.Request) {
 	if cacheKey != "" {
 		h.storeCached(cacheKey, cfg, response.Body, "application/json; charset=utf-8", response.Status)
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(response.Status)
-	_, _ = w.Write(response.Body)
+	if err := writeCompleteResponse(w, response.Status, "application/json; charset=utf-8", response.Body); err != nil {
+		return
+	}
+	quotaSettled = true
+	if err := h.settleDeliveredQuotaWithPolicy(quotaReservation, 1, policyFailure, responseText, fmt.Sprint(time.Now().UnixNano())); err != nil {
+		logging.Errorf("Responses 响应已写出，但额度结算失败：%v", err)
+	}
 }
 
 type imageStreamOptions struct {
@@ -432,6 +439,13 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 					h.recordCallWithMeta(identity, target, "/v1"+path, model, start, http.StatusBadGateway, "failed", processErr.Error(), requestText, "", imageURLs, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), len(imageURLs)))
 					return 0, false
 				}
+				if len(imageURLs) == 0 {
+					message := "上游响应未返回图片结果"
+					h.recordImageTargetResult(target, false, http.StatusBadGateway, message, true)
+					h.recordCallWithMeta(identity, target, "/v1"+path, model, start, http.StatusBadGateway, "failed", message, requestText, string(processed), nil, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), 0))
+					writeError(w, http.StatusBadGateway, message)
+					return 0, false
+				}
 				w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 				w.Header().Set("Cache-Control", "no-cache")
 				w.WriteHeader(http.StatusOK)
@@ -453,9 +467,15 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 					usage := imageUsagePayload(requestText, model, 0, []map[string]any{result}, quality)
 					eventPayload := completedImageStreamPayload(item, result, usage, imageURLs)
 					encoded, _ := json.Marshal(eventPayload)
-					_, _ = fmt.Fprintf(w, "event: image_generation.completed\ndata: %s\n\n", encoded)
+					if _, err := fmt.Fprintf(w, "event: image_generation.completed\ndata: %s\n\n", encoded); err != nil {
+						h.recordCallWithMeta(identity, target, "/v1"+path, model, start, http.StatusBadGateway, "failed", err.Error(), requestText, "", imageURLs, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), len(imageURLs)))
+						return 0, false
+					}
 				}
-				_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+				if _, err := fmt.Fprint(w, "data: [DONE]\n\n"); err != nil {
+					h.recordCallWithMeta(identity, target, "/v1"+path, model, start, http.StatusBadGateway, "failed", err.Error(), requestText, "", imageURLs, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), len(imageURLs)))
+					return 0, false
+				}
 				if flusher, ok := w.(http.Flusher); ok {
 					flusher.Flush()
 				}
@@ -465,8 +485,9 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 					callMeta[key] = value
 				}
 				h.recordCallWithMeta(identity, target, "/v1"+path, model, start, http.StatusOK, "success", "", requestText, string(processed), imageURLs, callMeta)
-				if err := h.settleQuota(quotaReservation, int64(max(1, len(imageURLs)))); err == nil {
-					quotaFinalized = true
+				quotaFinalized = true
+				if err := h.settleDeliveredQuota(quotaReservation, int64(len(imageURLs))); err != nil {
+					logging.Errorf("图片流式响应已写出，但额度结算失败：%v", err)
 				}
 				return len(imageURLs), quotaFinalized
 			}
@@ -484,8 +505,9 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 				}
 				h.recordImageTargetResult(target, true, http.StatusOK, "", kind == "image")
 				h.recordCall(identity, target, "/v1"+path, model, start, http.StatusOK, "success", "", requestText, "", nil)
-				if err := h.settleQuota(quotaReservation, 1); err == nil {
-					quotaFinalized = true
+				quotaFinalized = true
+				if err := h.settleDeliveredQuota(quotaReservation, 1); err != nil {
+					logging.Errorf("对话流式响应已写出，但额度结算失败：%v", err)
 				}
 				return 1, quotaFinalized
 			}
@@ -560,12 +582,16 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 		reader := bufio.NewReaderSize(response.Body, 32<<10)
 		var transcript strings.Builder
 		var streamErr error
+		streamComplete := false
 		imageURLs := make([]string, 0)
 		imageCount := 0
 		seenImages := make(map[string]struct{})
 		for {
 			chunk, readErr := reader.ReadSlice('\n')
 			if len(chunk) > 0 {
+				if upstreamStreamCompleted(chunk) {
+					streamComplete = true
+				}
 				outChunk := chunk
 				if kind == "image" && imageOptions != nil {
 					transformed, count, urls, handled, transformErr := h.transformImageStreamChunk(chunk, imageOptions, model, requestText, seenImages)
@@ -615,6 +641,12 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 			h.recordCallWithMeta(identity, target, "/v1"+path, model, start, http.StatusBadGateway, "failed", streamErr.Error(), requestText, transcript.String(), imageURLs, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), imageCount))
 			return 0, false
 		}
+		if !streamComplete {
+			streamErr = fmt.Errorf("上游流式响应未正常完成")
+			h.recordImageTargetResult(target, false, http.StatusBadGateway, streamErr.Error(), kind == "image")
+			h.recordCallWithMeta(identity, target, "/v1"+path, model, start, http.StatusBadGateway, "failed", streamErr.Error(), requestText, transcript.String(), imageURLs, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), imageCount))
+			return 0, false
+		}
 		if kind == "image" && imageCount == 0 {
 			message := "上游流式响应未返回图片"
 			h.recordImageTargetResult(target, false, http.StatusBadGateway, message, true)
@@ -627,8 +659,9 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 		if kind == "image" && imageCount > 0 {
 			settleUnits = int64(imageCount)
 		}
-		if err := h.settleQuota(quotaReservation, settleUnits); err == nil {
-			quotaFinalized = true
+		quotaFinalized = true
+		if err := h.settleDeliveredQuota(quotaReservation, settleUnits); err != nil {
+			logging.Errorf("完整流式响应已写出，但额度结算失败：%v", err)
 		}
 		return imageCount, quotaFinalized
 	}
@@ -641,6 +674,36 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 	h.recordCall(identity, lastTarget, "/v1"+path, model, start, http.StatusBadGateway, "failed", fmt.Sprint(lastErr), requestText, "", nil)
 	writeError(w, http.StatusBadGateway, fmt.Sprint(lastErr))
 	return 0, false
+}
+
+func upstreamStreamCompleted(chunk []byte) bool {
+	text := string(chunk)
+	if strings.Contains(text, "data: [DONE]") || strings.Contains(text, "event: response.completed") || strings.Contains(text, "event: message_stop") || strings.Contains(text, "event: image_generation.completed") {
+		return true
+	}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		var event map[string]any
+		if json.Unmarshal([]byte(payload), &event) != nil {
+			continue
+		}
+		typeName := strings.TrimSpace(fmt.Sprint(event["type"]))
+		if typeName == "response.completed" || typeName == "message_stop" || typeName == "image_generation.completed" {
+			return true
+		}
+		choices, _ := event["choices"].([]any)
+		for _, rawChoice := range choices {
+			choice, _ := rawChoice.(map[string]any)
+			if reason := choice["finish_reason"]; reason != nil && fmt.Sprint(reason) != "<nil>" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (options *imageStreamOptions) requestedCount() int {

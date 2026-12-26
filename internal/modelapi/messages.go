@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"chatgptapi/internal/admin"
+	"chatgptapi/internal/logging"
 )
 
 func (h *Handler) serveMessages(w http.ResponseWriter, r *http.Request) {
@@ -222,12 +223,6 @@ func (h *Handler) serveMessages(w http.ResponseWriter, r *http.Request) {
 	if policyFailure {
 		logOutcome, publicError = "text_review", "上游返回内容安全策略拒绝"
 	}
-	h.recordCall(identity, target, "/v1/messages", model, start, response.Status, logOutcome, publicError, messagesText(messages), text, nil)
-	if err := h.settleQuotaWithPolicy(quotaReservation, 1, policyFailure, text, fmt.Sprint(time.Now().UnixNano())); err != nil {
-		writeError(w, http.StatusInternalServerError, "额度结算失败")
-		return
-	}
-	quotaSettled = true
 	if policyFailure {
 		text = h.appendUserKeyPolicyNotice(identity, text)
 		for _, rawBlock := range contentBlocks {
@@ -243,9 +238,13 @@ func (h *Handler) serveMessages(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		flusher, _ := w.(http.Flusher)
+		var streamWriteErr error
 		send := func(event string, payload any) {
 			data, _ := json.Marshal(payload)
-			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
+			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data); err != nil {
+				streamWriteErr = err
+				return
+			}
 			if flusher != nil {
 				flusher.Flush()
 			}
@@ -270,9 +269,29 @@ func (h *Handler) serveMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		send("message_delta", map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": stopReason, "stop_sequence": nil}, "usage": map[string]int{"output_tokens": 0}})
 		send("message_stop", map[string]any{"type": "message_stop"})
+		if streamWriteErr != nil {
+			return
+		}
+		quotaSettled = true
+		if err := h.settleDeliveredQuotaWithPolicy(quotaReservation, 1, policyFailure, text, fmt.Sprint(time.Now().UnixNano())); err != nil {
+			logging.Errorf("Messages 流式响应已写出，但额度结算失败：%v", err)
+		}
+		h.recordCall(identity, target, "/v1/messages", model, start, response.Status, logOutcome, publicError, messagesText(messages), text, nil)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": messageID, "type": "message", "role": "assistant", "model": model, "content": contentBlocks, "stop_reason": stopReason, "stop_sequence": nil, "usage": map[string]int{"input_tokens": 0, "output_tokens": 0}})
+	encoded, err = json.Marshal(map[string]any{"id": messageID, "type": "message", "role": "assistant", "model": model, "content": contentBlocks, "stop_reason": stopReason, "stop_sequence": nil, "usage": map[string]int{"input_tokens": 0, "output_tokens": 0}})
+	if err != nil {
+		return
+	}
+	if err := writeCompleteResponse(w, http.StatusOK, "application/json; charset=utf-8", encoded); err != nil {
+		h.recordCall(identity, target, "/v1/messages", model, start, http.StatusBadGateway, "failed", err.Error(), messagesText(messages), "", nil)
+		return
+	}
+	quotaSettled = true
+	if err := h.settleDeliveredQuotaWithPolicy(quotaReservation, 1, policyFailure, text, fmt.Sprint(time.Now().UnixNano())); err != nil {
+		logging.Errorf("Messages 响应已写出，但额度结算失败：%v", err)
+	}
+	h.recordCall(identity, target, "/v1/messages", model, start, response.Status, logOutcome, publicError, messagesText(messages), text, nil)
 }
 func anthropicContentToOpenAI(value any) any {
 	if text, ok := value.(string); ok {
@@ -351,13 +370,16 @@ func (h *Handler) serveSearch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		start := time.Now()
-		h.recordCall(identity, *chatGPTTarget, "/v1/search", "gpt-5-5", start, http.StatusOK, "success", "", input.Prompt, result.Answer, nil)
-		if err := h.settleQuota(quotaReservation, 1); err != nil {
-			writeError(w, http.StatusInternalServerError, "额度结算失败")
+		responseBody := map[string]any{"conversation_id": result.ConversationID, "status": result.Status, "answer": result.Answer, "sources": result.Sources, "image_groups": result.ImageGroups, "assistant_message_id": result.AssistantMessageID, "create_time": int64(result.CreateTime), "_account_email": chatGPTTarget.Email}
+		if err := writeCompleteJSONResponse(w, http.StatusOK, responseBody); err != nil {
+			h.recordCall(identity, *chatGPTTarget, "/v1/search", "gpt-5-5", start, http.StatusBadGateway, "failed", err.Error(), input.Prompt, "", nil)
 			return
 		}
 		quotaSettled = true
-		writeJSON(w, http.StatusOK, map[string]any{"conversation_id": result.ConversationID, "status": result.Status, "answer": result.Answer, "sources": result.Sources, "image_groups": result.ImageGroups, "assistant_message_id": result.AssistantMessageID, "create_time": int64(result.CreateTime), "_account_email": chatGPTTarget.Email})
+		if err := h.settleDeliveredQuota(quotaReservation, 1); err != nil {
+			logging.Errorf("搜索响应已写出，但额度结算失败：%v", err)
+		}
+		h.recordCall(identity, *chatGPTTarget, "/v1/search", "gpt-5-5", start, http.StatusOK, "success", "", input.Prompt, result.Answer, nil)
 		return
 	}
 	start := time.Now()
@@ -385,13 +407,16 @@ func (h *Handler) serveSearch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	h.recordCall(identity, target, "/v1/search", "auto", start, response.Status, "success", "", input.Prompt, answer, nil)
-	if err := h.settleQuota(quotaReservation, 1); err != nil {
-		writeError(w, http.StatusInternalServerError, "额度结算失败")
+	responseBody := map[string]any{"conversation_id": "search_" + fmt.Sprint(time.Now().UnixNano()), "status": "finished_successfully", "answer": answer, "sources": sources, "image_groups": []any{}, "assistant_message_id": "msg_" + fmt.Sprint(time.Now().UnixNano()), "create_time": time.Now().Unix(), "_account_email": target.Email}
+	if err := writeCompleteJSONResponse(w, http.StatusOK, responseBody); err != nil {
+		h.recordCall(identity, target, "/v1/search", "auto", start, http.StatusBadGateway, "failed", err.Error(), input.Prompt, "", nil)
 		return
 	}
 	quotaSettled = true
-	writeJSON(w, http.StatusOK, map[string]any{"conversation_id": "search_" + fmt.Sprint(time.Now().UnixNano()), "status": "finished_successfully", "answer": answer, "sources": sources, "image_groups": []any{}, "assistant_message_id": "msg_" + fmt.Sprint(time.Now().UnixNano()), "create_time": time.Now().Unix(), "_account_email": target.Email})
+	if err := h.settleDeliveredQuota(quotaReservation, 1); err != nil {
+		logging.Errorf("搜索响应已写出，但额度结算失败：%v", err)
+	}
+	h.recordCall(identity, target, "/v1/search", "auto", start, response.Status, "success", "", input.Prompt, answer, nil)
 }
 func extractResponseText(payload map[string]any) string {
 	if text := fmt.Sprint(payload["output_text"]); text != "" && text != "<nil>" {

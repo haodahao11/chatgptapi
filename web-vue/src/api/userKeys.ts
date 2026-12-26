@@ -31,10 +31,6 @@ export interface UserKey {
   image_limit: number
   chat_used: number
   image_used: number
-  chat_reserved: number
-  image_reserved: number
-  chat_needs_review: number
-  image_needs_review: number
   chat_available: number
   image_available: number
   concurrency_limit: number

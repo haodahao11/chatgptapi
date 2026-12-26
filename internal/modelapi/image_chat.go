@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"chatgptapi/internal/admin"
+	"chatgptapi/internal/logging"
 )
 
 func isImageChatRequest(payload map[string]any) bool {
@@ -281,16 +282,21 @@ func (h *Handler) handleImageChat(w http.ResponseWriter, r *http.Request, identi
 	created := time.Now().Unix()
 	startedText := false
 	sentProgress := ""
+	var streamWriteErr error
 	flusher, _ := w.(http.Flusher)
-	writeChunk := func(delta map[string]any, finishReason any) {
+	writeChunk := func(delta map[string]any, finishReason any) error {
 		chunk, _ := json.Marshal(map[string]any{
 			"id": id, "object": "chat.completion.chunk", "created": created, "model": model,
 			"choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": finishReason}},
 		})
-		_, _ = fmt.Fprintf(w, "data: %s\n\n", chunk)
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", chunk); err != nil {
+			streamWriteErr = err
+			return err
+		}
 		if flusher != nil {
 			flusher.Flush()
 		}
+		return nil
 	}
 	writeStreamError := func(message string) {
 		message = strings.TrimSpace(message)
@@ -366,6 +372,16 @@ func (h *Handler) handleImageChat(w http.ResponseWriter, r *http.Request, identi
 		writeImageProtocolError(w, processErr)
 		return
 	}
+	if len(imageURLs) == 0 {
+		message := "上游响应未返回图片结果"
+		h.recordCallWithMeta(identity, target, "/v1/chat/completions", model, start, http.StatusBadGateway, "failed", message, requestText, "", nil, map[string]any{"attempts": attempts, "error_code": "no_image_generated"})
+		if stream {
+			writeStreamError(message)
+			return
+		}
+		writeError(w, http.StatusBadGateway, message)
+		return
+	}
 	markdown := chatImageMarkdown(processed)
 	usage := chatImageUsage(payload, prompt, model, quality, resultImages)
 	meta := map[string]any{
@@ -377,28 +393,33 @@ func (h *Handler) handleImageChat(w http.ResponseWriter, r *http.Request, identi
 	for key, value := range response.Meta {
 		meta[key] = value
 	}
-	h.recordCallWithMeta(identity, target, "/v1/chat/completions", model, start, http.StatusOK, "success", "", requestText, markdown, imageURLs, meta)
-	if err := h.settleQuota(quotaReservation, int64(max(1, len(imageURLs)))); err != nil {
-		if stream {
-			writeStreamError("额度结算失败")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "额度结算失败")
-		return
-	}
-	quotaSettled = true
 	if stream {
 		delta := map[string]any{"content": markdown}
 		if !startedText {
 			delta["role"] = "assistant"
 			startedText = true
 		}
-		writeChunk(delta, nil)
-		writeChunk(map[string]any{}, "stop")
-		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		if err := writeChunk(delta, nil); err != nil {
+			return
+		}
+		if err := writeChunk(map[string]any{}, "stop"); err != nil {
+			return
+		}
+		if _, err := fmt.Fprint(w, "data: [DONE]\n\n"); err != nil {
+			streamWriteErr = err
+			return
+		}
 		if flusher != nil {
 			flusher.Flush()
 		}
+		if streamWriteErr != nil {
+			return
+		}
+		quotaSettled = true
+		if err := h.settleDeliveredQuota(quotaReservation, int64(len(imageURLs))); err != nil {
+			logging.Errorf("对话生图流式响应已写出，但额度结算失败：%v", err)
+		}
+		h.recordCallWithMeta(identity, target, "/v1/chat/completions", model, start, http.StatusOK, "success", "", requestText, markdown, imageURLs, meta)
 		return
 	}
 	responsePayload := map[string]any{
@@ -407,7 +428,13 @@ func (h *Handler) handleImageChat(w http.ResponseWriter, r *http.Request, identi
 		"usage":   usage,
 	}
 	encoded, _ := json.Marshal(responsePayload)
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(encoded)
+	if err := writeCompleteResponse(w, http.StatusOK, "application/json; charset=utf-8", encoded); err != nil {
+		h.recordCallWithMeta(identity, target, "/v1/chat/completions", model, start, http.StatusBadGateway, "failed", err.Error(), requestText, "", imageURLs, meta)
+		return
+	}
+	quotaSettled = true
+	if err := h.settleDeliveredQuota(quotaReservation, int64(len(imageURLs))); err != nil {
+		logging.Errorf("对话生图响应已写出，但额度结算失败：%v", err)
+	}
+	h.recordCallWithMeta(identity, target, "/v1/chat/completions", model, start, http.StatusOK, "success", "", requestText, markdown, imageURLs, meta)
 }

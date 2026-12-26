@@ -41,8 +41,8 @@
             <div class="chat-header-name">{{ activeConversationTitle }}</div>
             <div class="chat-header-subtitle">{{ activeHeaderSubtitle }}</div>
             <div v-if="!authStore.isAdmin" class="chat-header-quota" aria-live="polite">
-              <span v-if="conversationLane === 'image'">生图可用 {{ formatQuota(authStore.quota.image_remaining) }}<template v-if="authStore.quota.image_reserved"> · 预留 {{ authStore.quota.image_reserved }}</template><template v-if="authStore.quota.image_needs_review"> · 待核查 {{ authStore.quota.image_needs_review }}</template></span>
-              <span v-else>对话可用 {{ formatQuota(authStore.quota.chat_remaining) }}<template v-if="authStore.quota.chat_reserved"> · 预留 {{ authStore.quota.chat_reserved }}</template><template v-if="authStore.quota.chat_needs_review"> · 待核查 {{ authStore.quota.chat_needs_review }}</template></span>
+              <span v-if="conversationLane === 'image'">生图剩余 {{ formatQuota(authStore.quota.image_remaining) }}</span>
+              <span v-else>对话剩余 {{ formatQuota(authStore.quota.chat_remaining) }}</span>
             </div>
           </div>
         </div>

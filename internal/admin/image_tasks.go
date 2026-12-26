@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"chatgptapi/internal/logging"
 )
 
 // persistImageTask 将运行时任务投影为可持久化的 JSON。
@@ -333,9 +335,24 @@ func (h *Handler) serveImageTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		views := make([]map[string]any, 0, len(items))
 		found := map[string]bool{}
+		deliveries := make([]imageTaskQuotaDelivery, 0, len(items))
 		for _, task := range items {
-			views = append(views, imageTaskView(task))
+			view := imageTaskView(task)
+			views = append(views, view)
 			found[textValue(task["id"])] = true
+			results, _ := view["results"].([]any)
+			if owner != "admin" && len(results) > 0 {
+				reservationID := textValue(task["quota_reservation_id"])
+				if reservationID != "" {
+					deliveries = append(deliveries, imageTaskQuotaDelivery{
+						reservationID: reservationID,
+						actualUnits:   int64(len(results)),
+						policyCount:   toInt(task["policy_violation_count"], 0),
+						reason:        textValue(task["public_error"]),
+						requestID:     textValue(task["id"]),
+					})
+				}
+			}
 		}
 		missing := []string{}
 		for _, id := range ids {
@@ -343,7 +360,20 @@ func (h *Handler) serveImageTasks(w http.ResponseWriter, r *http.Request) {
 				missing = append(missing, id)
 			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"items": views, "missing_ids": missing})
+		if writeImageTaskJSON(w, http.StatusOK, map[string]any{"items": views, "missing_ids": missing}) {
+			for _, delivery := range deliveries {
+				markErr := h.store.MarkUserKeyQuotaDelivered(delivery.reservationID, delivery.actualUnits)
+				var settleErr error
+				if delivery.policyCount > 0 {
+					settleErr = h.store.SettleUserKeyQuotaWithPolicyCount(delivery.reservationID, delivery.actualUnits, delivery.policyCount, delivery.reason, delivery.requestID)
+				} else {
+					settleErr = h.store.SettleUserKeyQuota(delivery.reservationID, delivery.actualUnits)
+				}
+				if deliveryErr := errors.Join(markErr, settleErr); deliveryErr != nil {
+					logging.Errorf("图片任务结果已返回，但交付标记或额度结算失败：%v", deliveryErr)
+				}
+			}
+		}
 		return
 	}
 	if r.URL.Path == "/api/image-tasks/generations" && r.Method == http.MethodPost {
@@ -460,6 +490,27 @@ func (h *Handler) serveImageTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusNotFound, map[string]string{"error": "接口不存在"})
+}
+
+type imageTaskQuotaDelivery struct {
+	reservationID string
+	actualUnits   int64
+	policyCount   int
+	reason        string
+	requestID     string
+}
+
+func writeImageTaskJSON(w http.ResponseWriter, status int, value any) bool {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		writeStoreError(w, err)
+		return false
+	}
+	encoded = append(encoded, '\n')
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	written, err := w.Write(encoded)
+	return err == nil && written == len(encoded)
 }
 
 func (h *Handler) tryAcquireImageTaskSlot() bool {

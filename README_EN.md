@@ -1,6 +1,6 @@
 # ChatGPTAPI Go
 
-Current release **v3.3.65** subtracts in-flight User Key quota reservations from the available balance shown in Studio and the management list. Reservations with an unknown upstream result after a service restart remain held and are marked for review, preventing a possible duplicate refund.
+Current release **v3.3.66** shows only the remaining User Key quota. Chat and image usage is settled after a successful response is written, while failed requests release their reservations.
 
 The Go rewrite of ChatGPTAPI. It provides an OpenAI-compatible API and the management console, including accounts, chat, image generation, logs, settings, user keys, and image storage.
 
@@ -83,7 +83,9 @@ A valid administrator key or user key can call `GET /api/model-catalog` so the u
 
 The user-key concurrency column shows current-instance usage and the configured limit, such as `0 / 4`. A full limit is highlighted, and unlimited keys display “不限”. Usage is read from existing runtime counters when the list loads or refreshes, without additional persistence or background sampling.
 
-Each user key can have separate chat and image quotas plus a concurrency limit. Required quota is reserved atomically before an upstream call, so concurrent requests cannot collectively exceed the remaining balance. Image requests reserve quota for the final requested image count.
+Each user key can have separate chat and image quotas plus a concurrency limit. Required quota is reserved atomically before an upstream call, so concurrent requests cannot collectively exceed the remaining balance. Chat usage is charged after a complete successful response is written. Image usage is charged by the number of images actually returned. Upstream failures, empty image results, and response write failures release the reservation. The console displays only the remaining balance, with active reservations included in its calculation.
+
+On service startup, requests marked as delivered are settled and other unfinished reservations are released. A persisted image task that had not been retrieved before restart releases its reservation and can be retrieved without a charge.
 
 The concurrency limit counts requests currently making an upstream call. Queued asynchronous image tasks do not occupy a user-key slot. A worker acquires a slot just before its upstream attempt and releases it when the task succeeds, fails, or errors.
 

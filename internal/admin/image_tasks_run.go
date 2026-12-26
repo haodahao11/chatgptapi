@@ -327,11 +327,15 @@ func (h *Handler) submitImageTask(w http.ResponseWriter, r *http.Request, owner 
 		writeJSON(w, http.StatusOK, imageTaskView(existing))
 		return
 	}
+	responseView := imageTaskView(task)
+	if !writeImageTaskJSON(w, http.StatusOK, responseView) {
+		h.finishImageTask(task, "failed", "task_submit_response_failed", "图片任务提交响应未能返回给用户", []any{}, time.Now())
+		return
+	}
 	slotHeld = false
 	quotaHandedOff = true
 	userKeyLeaseHandedOff = true
 	keepBodyFile = bodyFile != ""
-	responseView := imageTaskView(task)
 	h.enqueueImageTask(func() {
 		defer h.releaseImageTaskSlot()
 		// reservation 本体仅存在于运行时回调，不进入 task JSON。
@@ -340,7 +344,6 @@ func (h *Handler) submitImageTask(w http.ResponseWriter, r *http.Request, owner 
 		taskBody := append([]byte(nil), bodyForUpstream...)
 		h.runImageTask(task, taskBody, bodyFile, contentType, prompt, edit, releaseUserKeyTask)
 	})
-	writeJSON(w, http.StatusOK, responseView)
 }
 
 func rewriteMultipartImageCount(sourcePath, contentType string, count int, directory string, responseFormat string) (string, string, error) {
@@ -1601,24 +1604,27 @@ func (h *Handler) finishImageTask(task map[string]any, status, errorCode, public
 		if policyViolationCount == 0 && IsContentPolicyViolation(errorCode, publicError) {
 			policyViolationCount = 1
 		}
-		if policyViolationCount > 0 {
-			if err := h.store.SettleUserKeyQuotaWithPolicyCount(reservationID, int64(len(results)), policyViolationCount, publicError, textValue(task["id"])); err != nil {
+		if len(results) == 0 && policyViolationCount > 0 {
+			if err := h.store.SettleUserKeyQuotaWithPolicyCount(reservationID, 0, policyViolationCount, publicError, textValue(task["id"])); err != nil {
 				logging.Errorf("结算图片任务额度和违规次数失败：%v", err)
 			} else if notice := h.store.UserKeyPolicyNotice(textValue(task["owner_id"])); notice != "" {
 				publicError = appendPolicyNotice(publicError, notice)
 			}
-		} else if status == "success" || status == "partial_success" {
-			if err := h.store.SettleUserKeyQuotaWithPolicy(reservationID, int64(len(results)), false, "", textValue(task["id"])); err != nil {
-				logging.Errorf("结算图片任务额度失败：%v", err)
+		} else if len(results) == 0 {
+			if err := h.store.ReleaseUserKeyQuota(reservationID); err != nil {
+				logging.Errorf("释放图片任务额度失败：%v", err)
 			}
-		} else if err := h.store.ReleaseUserKeyQuota(reservationID); err != nil {
-			logging.Errorf("释放图片任务额度失败：%v", err)
 		}
 	}
 	task["public_error"] = publicError
 	task["updated_at"] = beijingTimestamp(time.Now())
 	if err := h.store.SaveImageTask(task); err != nil {
 		logging.Errorf("保存图片任务终态失败：%v", err)
+		if reservationID != "" && len(results) > 0 {
+			if releaseErr := h.store.ReleaseUserKeyQuota(reservationID); releaseErr != nil {
+				logging.Errorf("图片任务结果未能持久化，释放额度失败：%v", releaseErr)
+			}
+		}
 	}
 	h.recordImageTaskCall(task, status, errorCode, publicError, results, start, details)
 }

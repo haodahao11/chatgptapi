@@ -103,11 +103,8 @@
             <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">{{ formatDateTime(item.created_at) }}</td>
             <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">{{ formatDateTime(item.first_used_at) }}</td>
             <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">
-              <div>对话 {{ quotaText(item.chat_limit, item.chat_used) }} · 可用 {{ formatAvailable(item.chat_available) }}</div>
-              <div>画图 {{ quotaText(item.image_limit, item.image_used) }} · 可用 {{ formatAvailable(item.image_available) }}</div>
-              <div v-if="item.chat_reserved || item.image_reserved" class="text-amber-700 dark:text-amber-400">
-                预留 对话 {{ item.chat_reserved }}（待核查 {{ item.chat_needs_review }}） · 画图 {{ item.image_reserved }}（待核查 {{ item.image_needs_review }}）
-              </div>
+              <div>对话剩余 {{ formatAvailable(item.chat_available) }}</div>
+              <div>画图剩余 {{ formatAvailable(item.image_available) }}</div>
             </td>
             <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">
               <StateBadge v-if="item.concurrency" :tone="item.concurrency.tone" size="xs" shape="rounded">{{ item.concurrency.label }}</StateBadge>
@@ -226,10 +223,6 @@ function onImportFileChange(event: Event) {
   const file = input.files?.[0]
   input.value = ''
   if (file) emit('import-file', file)
-}
-
-function quotaText(limit: number, used: number): string {
-  return limit > 0 ? `${used}/${limit}` : '不限'
 }
 
 function formatAvailable(value: number): string {

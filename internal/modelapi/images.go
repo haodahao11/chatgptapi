@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"chatgptapi/internal/admin"
+	"chatgptapi/internal/logging"
 )
 
 func (h *Handler) serveImageGenerations(w http.ResponseWriter, r *http.Request) {
@@ -364,6 +365,12 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 		}
 		return
 	}
+	if len(images) == 0 {
+		message := "上游响应未返回图片结果"
+		h.recordCallWithMeta(identity, target, endpoint, model, start, http.StatusBadGateway, "failed", message, prompt, "", nil, callMeta)
+		writeError(w, http.StatusBadGateway, message)
+		return
+	}
 	for _, link := range images {
 		if relative := strings.TrimPrefix(link, "/images/"); relative != link && relative != "" {
 			h.autoPushGenBoxImage(relative)
@@ -390,15 +397,15 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 	if logOutcome == "failed" {
 		publicLogError = "未生成图片"
 	}
-	h.recordCallWithMeta(identity, target, endpoint, model, start, response.Status, logOutcome, publicLogError, prompt, "", images, callMeta)
-	if err := h.settleQuotaWithPolicy(quotaReservation, int64(max(1, len(images))), false, "", ""); err != nil {
-		writeError(w, http.StatusInternalServerError, "额度结算失败")
+	if err := writeCompleteResponse(w, response.Status, "application/json; charset=utf-8", processed); err != nil {
+		h.recordCallWithMeta(identity, target, endpoint, model, start, http.StatusBadGateway, "failed", err.Error(), prompt, "", images, callMeta)
 		return
 	}
 	quotaSettled = true
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(response.Status)
-	_, _ = w.Write(processed)
+	h.recordCallWithMeta(identity, target, endpoint, model, start, response.Status, logOutcome, publicLogError, prompt, "", images, callMeta)
+	if err := h.settleDeliveredQuotaWithPolicy(quotaReservation, int64(len(images)), false, "", ""); err != nil {
+		logging.Errorf("图片响应已写出，但额度结算失败：%v", err)
+	}
 }
 
 func applyImageAttemptMeta(meta map[string]any, attempts []map[string]any) {

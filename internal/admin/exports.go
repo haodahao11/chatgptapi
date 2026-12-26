@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -354,12 +355,69 @@ func (s *Store) ReleaseUserKeyQuota(reservationID string) error {
 	return err
 }
 
-// RecoverQuotaReservations 标记超时且结果未知的额度预留供核查。
-// 上游请求可能已成功，不能仅凭进程退出时间推断应退款。
-func (s *Store) RecoverQuotaReservations() error {
-	cutoff := time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339Nano)
-	_, err := s.db.Exec(`UPDATE quota_reservations SET recovery_state='needs_review',updated_at=? WHERE state='reserved' AND recovery_state='' AND created_at<?`, time.Now().UTC().Format(time.RFC3339Nano), cutoff)
+func (s *Store) MarkUserKeyQuotaDelivered(reservationID string, actualUnits int64) error {
+	reservationID = strings.TrimSpace(reservationID)
+	if reservationID == "" {
+		return nil
+	}
+	if actualUnits < 0 {
+		actualUnits = 0
+	}
+	_, err := s.db.Exec(`UPDATE quota_reservations SET recovery_state=?,updated_at=? WHERE id=? AND state='reserved'`,
+		"delivered:"+strconv.FormatInt(actualUnits, 10), time.Now().UTC().Format(time.RFC3339Nano), reservationID)
 	return err
+}
+
+// RecoverQuotaReservations 清理进程退出后未完成的额度预留。
+// 已标记为成功交付的请求结算，其余预留（包括尚未取回的图片结果）全部释放。
+func (s *Store) RecoverQuotaReservations() error {
+	rows, err := s.db.Query(`SELECT id,recovery_state FROM quota_reservations WHERE state='reserved' AND recovery_state LIKE 'delivered:%'`)
+	if err != nil {
+		return err
+	}
+	type deliveredQuota struct {
+		id    string
+		units int64
+	}
+	delivered := []deliveredQuota{}
+	for rows.Next() {
+		var id, recoveryState string
+		if err := rows.Scan(&id, &recoveryState); err != nil {
+			rows.Close()
+			return err
+		}
+		units, parseErr := strconv.ParseInt(strings.TrimPrefix(recoveryState, "delivered:"), 10, 64)
+		if parseErr != nil || units < 0 {
+			continue
+		}
+		delivered = append(delivered, deliveredQuota{id: id, units: units})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, item := range delivered {
+		if err := s.SettleUserKeyQuota(item.id, item.units); err != nil {
+			return err
+		}
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := tx.Exec(`UPDATE image_tasks SET updated_at=?,data=json_set(data,
+'$.status',CASE WHEN COALESCE(json_array_length(json_extract(CASE WHEN json_valid(data)=1 THEN data ELSE '{}' END,'$.results')),0)>0 THEN 'partial_success' ELSE 'failed' END,
+'$.error_code','service_restarted','$.public_error','服务重启，上次图片任务已中断','$.pending_count',0,'$.can_resume_poll',json('false'),'$.updated_at',?)
+WHERE json_extract(CASE WHEN json_valid(data)=1 THEN data ELSE '{}' END,'$.status') IN ('queued','running')`, now, now); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE quota_reservations SET state='released',recovery_state='',updated_at=? WHERE state='reserved'`, now); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 func (s *Store) ConsumeUserKey(id, kind string, units int64) error {
 	if units <= 0 {

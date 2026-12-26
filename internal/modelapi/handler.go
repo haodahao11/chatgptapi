@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -15,6 +16,29 @@ import (
 	"chatgptapi/internal/admin"
 	"chatgptapi/internal/logging"
 )
+
+func writeCompleteResponse(w http.ResponseWriter, status int, contentType string, body []byte) error {
+	if contentType != "" {
+		w.Header().Set("Content-Type", contentType)
+	}
+	w.WriteHeader(status)
+	written, err := w.Write(body)
+	if err != nil {
+		return err
+	}
+	if written != len(body) {
+		return io.ErrShortWrite
+	}
+	return nil
+}
+
+func writeCompleteJSONResponse(w http.ResponseWriter, status int, value any) error {
+	body, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return writeCompleteResponse(w, status, "application/json; charset=utf-8", body)
+}
 
 type Handler struct {
 	apiKey              string
