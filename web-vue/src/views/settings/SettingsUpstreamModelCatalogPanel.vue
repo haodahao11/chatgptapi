@@ -90,6 +90,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { Button, FormSection } from 'nanocat-ui'
 import { modelsApi, type UpstreamModelScope } from '@/api/models'
+import { invalidateModelCatalog } from '@/composables/useModelCatalog'
 
 const scopes = ref<UpstreamModelScope[]>([])
 const selectedScopeKey = ref('')
@@ -204,6 +205,7 @@ async function saveSelection() {
       discovered_chat_models: knownChatModels.value,
       discovered_image_models: knownImageModels.value,
     })
+    invalidateModelCatalog()
     knownChatModels.value = view.known_chat_models
     knownImageModels.value = view.known_image_models
     savedChatModels.value = [...view.known_chat_models]

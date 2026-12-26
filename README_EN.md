@@ -1,6 +1,6 @@
 # ChatGPTAPI Go
 
-Current release **v3.3.63** fixes User Key concurrency slot handling and counts explicit policy-violation responses individually in multi-image tasks. Full concurrency returns HTTP 429 immediately. Cooldown notices use the threshold and duration from system settings.
+Current release **v3.3.64** reduces repeated account data reads and model-catalog refresh requests. Account projections and Dashboard statistics reuse decoded account data. The shared model-catalog cache and Studio refresh interval are five minutes, and saving related model settings invalidates the cache. Studio checks the existing authentication state on mount, avoiding a duplicate forced quota request. Task-completion quota refreshes remain unchanged.
 
 The Go rewrite of ChatGPTAPI. It provides an OpenAI-compatible API and the management console, including accounts, chat, image generation, logs, settings, user keys, and image storage.
 

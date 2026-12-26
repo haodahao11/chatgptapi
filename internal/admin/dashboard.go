@@ -95,15 +95,15 @@ type dashboardRange struct {
 }
 
 func (h *Handler) dashboard() (map[string]any, error) {
-	accountCounts, err := h.store.DashboardAccountCounts()
+	accounts, err := h.store.ListUpstreamAccounts()
+	if err != nil {
+		return nil, err
+	}
+	accountCounts, err := h.store.dashboardAccountCountsFor(accounts)
 	if err != nil {
 		return nil, err
 	}
 	ranges, _, _, _, err := h.dashboardCallMetrics()
-	if err != nil {
-		return nil, err
-	}
-	accounts, err := h.store.ListUpstreamAccounts()
 	if err != nil {
 		return nil, err
 	}

@@ -116,7 +116,7 @@ func (h *Handler) listAccountsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	// 先读取投影依赖，避免遍历期间再次占用 SQLite 连接。
 	fallbackConcurrency := h.store.ImageAccountConcurrency()
-	groups, err := h.store.ListAccountGroups()
+	groups, err := h.store.ListAccountGroupsWithoutCounts()
 	if err != nil {
 		writeStoreError(w, err)
 		return

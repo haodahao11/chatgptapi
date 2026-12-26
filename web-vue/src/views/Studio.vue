@@ -964,7 +964,7 @@ function ensureActiveConversation() {
 
 function initializeStudio() {
   ensureActiveConversation()
-  void modelFormRuntime.loadModelCatalog(true)
+  void modelFormRuntime.loadModelCatalog()
   scheduleModelCatalogRefresh()
   void preloadPromptLibrary()
   void imageTaskRuntime.refresh()
@@ -974,7 +974,7 @@ function initializeStudio() {
 }
 
 function activateStudio() {
-  void modelFormRuntime.loadModelCatalog(true)
+  void modelFormRuntime.loadModelCatalog()
   scheduleModelCatalogRefresh()
   void imageTaskRuntime.refresh()
   imageTaskRuntime.schedulePoll()
@@ -1015,7 +1015,7 @@ function scheduleModelCatalogRefresh() {
   cancelModelCatalogRefresh()
   modelCatalogRefreshTimer = window.setInterval(() => {
     void modelFormRuntime.loadModelCatalog()
-  }, 30_000)
+  }, 5 * 60_000)
 }
 
 pageRuntime.onActivate(({ initial }) => {
@@ -1045,7 +1045,7 @@ function formatQuota(value: number): string {
 }
 
 onMounted(() => {
-  void authStore.refreshQuota()
+  void authStore.checkAuth()
   bindSearchSourceLayoutObserver()
   hydrateActiveConversationReferences()
 })

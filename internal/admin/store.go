@@ -510,15 +510,19 @@ type dashboardAccountCounts struct {
 }
 
 func (s *Store) DashboardAccountCounts() (dashboardAccountCounts, error) {
+	upstreamAccounts, err := s.ListUpstreamAccounts()
+	if err != nil {
+		return dashboardAccountCounts{}, err
+	}
+	return s.dashboardAccountCountsFor(upstreamAccounts)
+}
+
+func (s *Store) dashboardAccountCountsFor(upstreamAccounts []UpstreamAccount) (dashboardAccountCounts, error) {
 	var counts dashboardAccountCounts
 	// 旧账号表仍由基础账号管理接口使用；上游账号表由导入/同步链路使用。
 	// Dashboard 需要覆盖两种来源，不能只统计带 Access Token 的上游账号。
 	var legacyTotal, legacyDisabled int
 	if err := s.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN enabled=0 THEN 1 ELSE 0 END),0) FROM accounts`).Scan(&legacyTotal, &legacyDisabled); err != nil {
-		return counts, err
-	}
-	upstreamAccounts, err := s.ListUpstreamAccounts()
-	if err != nil {
 		return counts, err
 	}
 	counts.total = legacyTotal + len(upstreamAccounts)

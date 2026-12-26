@@ -41,6 +41,15 @@ type AccountGroupInput struct {
 }
 
 func (s *Store) ListAccountGroups() ([]AccountGroup, error) {
+	return s.listAccountGroups(true)
+}
+
+// ListAccountGroupsWithoutCounts 只读取分组定义，供已在遍历账号的列表接口复用。
+func (s *Store) ListAccountGroupsWithoutCounts() ([]AccountGroup, error) {
+	return s.listAccountGroups(false)
+}
+
+func (s *Store) listAccountGroups(includeAccountCounts bool) ([]AccountGroup, error) {
 	rows, err := s.db.Query(`SELECT id,name,proxy,proxy_group_id,priority,enabled,notes FROM account_groups ORDER BY priority,id`)
 	if err != nil {
 		return nil, err
@@ -78,20 +87,22 @@ func (s *Store) ListAccountGroups() ([]AccountGroup, error) {
 			ProxyMode: "inherit", ProxyLabel: "继承账号代理",
 		})
 	}
-	accounts, err := s.ListUpstreamAccounts()
-	if err != nil {
-		return nil, err
-	}
-	counts := make(map[string]int)
-	for _, account := range accounts {
-		groupID := accountText(account.Data, "group_id")
-		if groupID == "" {
-			groupID = "__ungrouped__"
+	if includeAccountCounts {
+		accounts, err := s.ListUpstreamAccounts()
+		if err != nil {
+			return nil, err
 		}
-		counts[groupID]++
-	}
-	for index := range groups {
-		groups[index].AccountCount = counts[groups[index].ID]
+		counts := make(map[string]int)
+		for _, account := range accounts {
+			groupID := accountText(account.Data, "group_id")
+			if groupID == "" {
+				groupID = "__ungrouped__"
+			}
+			counts[groupID]++
+		}
+		for index := range groups {
+			groups[index].AccountCount = counts[groups[index].ID]
+		}
 	}
 	sort.SliceStable(groups, func(i, j int) bool {
 		if groups[i].Priority == groups[j].Priority {

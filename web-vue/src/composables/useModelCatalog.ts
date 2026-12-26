@@ -6,7 +6,7 @@ const sharedCatalog = ref<ModelCatalogResponse | null>(null)
 const loadError = ref<Error | null>(null)
 const isLoading = ref(false)
 
-const MODEL_CATALOG_TTL_MS = 30_000
+const MODEL_CATALOG_TTL_MS = 5 * 60_000
 let hasAuthoritativeCatalog = false
 let catalogGeneration = 0
 let loadedAt = 0

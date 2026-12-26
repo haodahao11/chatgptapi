@@ -7,7 +7,7 @@ import {
   settingsApi,
   type SettingsPatch,
 } from '@/api/settings'
-import { loadModelCatalog } from '@/composables/useModelCatalog'
+import { invalidateModelCatalog } from '@/composables/useModelCatalog'
 import type { Settings, SettingsMutationResult, SettingsView } from '@/types/api'
 
 export const useSettingsStore = defineStore('settings', () => {
@@ -49,7 +49,7 @@ export const useSettingsStore = defineStore('settings', () => {
     view.value = response
     settings.value = prepareSettingsForEdit(response.settings)
     isLoading.value = false
-    void loadModelCatalog(true)
+    invalidateModelCatalog()
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event(PUBLIC_SETTINGS_CHANGED_EVENT))
     }
