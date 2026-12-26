@@ -1,6 +1,6 @@
 # ChatGPTAPI Go
 
-Current release **v3.3.64** reduces repeated account data reads and model-catalog refresh requests. Account projections and Dashboard statistics reuse decoded account data. The shared model-catalog cache and Studio refresh interval are five minutes, and saving related model settings invalidates the cache. Studio checks the existing authentication state on mount, avoiding a duplicate forced quota request. Task-completion quota refreshes remain unchanged.
+Current release **v3.3.65** subtracts in-flight User Key quota reservations from the available balance shown in Studio and the management list. Reservations with an unknown upstream result after a service restart remain held and are marked for review, preventing a possible duplicate refund.
 
 The Go rewrite of ChatGPTAPI. It provides an OpenAI-compatible API and the management console, including accounts, chat, image generation, logs, settings, user keys, and image storage.
 

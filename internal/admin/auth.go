@@ -73,12 +73,11 @@ func (h *Handler) serveIdentity(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"schema_version": 1, "authenticated": false, "version": appVersion, "subject": nil, "capabilities": map[string]bool{"admin_console": false, "studio": false}, "quota": nil, "home_route": "/login"})
 		return
 	}
-	chatRemaining, imageRemaining := int64(-1), int64(-1)
-	if item.ChatLimit > 0 {
-		chatRemaining = max(0, item.ChatLimit-item.ChatUsed)
+	reservationTotals, err := h.store.loadUserKeyReservationTotals()
+	if err != nil {
+		writeStoreError(w, err)
+		return
 	}
-	if item.ImageLimit > 0 {
-		imageRemaining = max(0, item.ImageLimit-item.ImageUsed)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"schema_version": 1, "authenticated": true, "version": appVersion, "subject": map[string]string{"id": item.ID, "name": item.Name, "role": "user"}, "capabilities": map[string]bool{"admin_console": false, "studio": true}, "quota": map[string]any{"allow_chat": item.AllowChat, "allow_image": item.AllowImage, "chat_remaining": chatRemaining, "image_remaining": imageRemaining, "concurrency_limit": item.ConcurrencyLimit}, "home_route": "/studio"})
+	applyUserKeyReservationTotals(&item, reservationTotals[item.ID])
+	writeJSON(w, http.StatusOK, map[string]any{"schema_version": 1, "authenticated": true, "version": appVersion, "subject": map[string]string{"id": item.ID, "name": item.Name, "role": "user"}, "capabilities": map[string]bool{"admin_console": false, "studio": true}, "quota": map[string]any{"allow_chat": item.AllowChat, "allow_image": item.AllowImage, "chat_remaining": item.ChatAvailable, "image_remaining": item.ImageAvailable, "chat_reserved": item.ChatReserved, "image_reserved": item.ImageReserved, "chat_needs_review": item.ChatNeedsReview, "image_needs_review": item.ImageNeedsReview, "concurrency_limit": item.ConcurrencyLimit}, "home_route": "/studio"})
 }

@@ -7,7 +7,7 @@
           创建给普通用户使用的调用密钥；可分别控制对话/画图权限、永久额度与并发。
         </p>
         <p class="mt-1 text-xs text-primary">
-          额度汇总：对话 {{ totalChatRemaining }} · 画图 {{ totalImageRemaining }}
+          可用额度汇总：对话 {{ totalChatRemaining }} · 画图 {{ totalImageRemaining }}
         </p>
         <p class="mt-1 text-xs text-muted-foreground">
           并发只计算正在调用上游的请求；异步生图排队时不占用 User Key 并发名额。
@@ -102,7 +102,13 @@
             <td class="px-3 py-3 font-mono text-xs text-muted-foreground">{{ keyPreview(item) }}</td>
             <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">{{ formatDateTime(item.created_at) }}</td>
             <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">{{ formatDateTime(item.first_used_at) }}</td>
-            <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">{{ quotaText(item.chat_limit, item.chat_used) }} / {{ quotaText(item.image_limit, item.image_used) }}</td>
+            <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">
+              <div>对话 {{ quotaText(item.chat_limit, item.chat_used) }} · 可用 {{ formatAvailable(item.chat_available) }}</div>
+              <div>画图 {{ quotaText(item.image_limit, item.image_used) }} · 可用 {{ formatAvailable(item.image_available) }}</div>
+              <div v-if="item.chat_reserved || item.image_reserved" class="text-amber-700 dark:text-amber-400">
+                预留 对话 {{ item.chat_reserved }}（待核查 {{ item.chat_needs_review }}） · 画图 {{ item.image_reserved }}（待核查 {{ item.image_needs_review }}）
+              </div>
+            </td>
             <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">
               <StateBadge v-if="item.concurrency" :tone="item.concurrency.tone" size="xs" shape="rounded">{{ item.concurrency.label }}</StateBadge>
               <span v-else>未采集</span>
@@ -224,6 +230,10 @@ function onImportFileChange(event: Event) {
 
 function quotaText(limit: number, used: number): string {
   return limit > 0 ? `${used}/${limit}` : '不限'
+}
+
+function formatAvailable(value: number): string {
+  return value < 0 ? '不限' : String(value)
 }
 
 function isExhausted(item: UserKey): boolean {

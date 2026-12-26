@@ -19,6 +19,10 @@ export interface AuthQuotaView {
   allow_image: boolean
   chat_remaining: number
   image_remaining: number
+  chat_reserved: number
+  image_reserved: number
+  chat_needs_review: number
+  image_needs_review: number
   concurrency_limit: number
 }
 

@@ -23,6 +23,10 @@ function emptyQuota(): AuthQuotaView {
     allow_image: true,
     chat_remaining: -1,
     image_remaining: -1,
+    chat_reserved: 0,
+    image_reserved: 0,
+    chat_needs_review: 0,
+    image_needs_review: 0,
     concurrency_limit: 0,
   }
 }

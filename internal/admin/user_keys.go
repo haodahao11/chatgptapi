@@ -42,6 +42,12 @@ type ManagedUserKey struct {
 	ImageLimit       int64               `json:"image_limit"`
 	ChatUsed         int64               `json:"chat_used"`
 	ImageUsed        int64               `json:"image_used"`
+	ChatReserved     int64               `json:"chat_reserved"`
+	ImageReserved    int64               `json:"image_reserved"`
+	ChatNeedsReview  int64               `json:"chat_needs_review"`
+	ImageNeedsReview int64               `json:"image_needs_review"`
+	ChatAvailable    int64               `json:"chat_available"`
+	ImageAvailable   int64               `json:"image_available"`
 	ConcurrencyLimit int64               `json:"concurrency_limit"`
 	Concurrency      *UserKeyConcurrency `json:"concurrency"`
 	ImageCooldown    any                 `json:"image_cooldown,omitempty"`
@@ -294,6 +300,13 @@ func (s *Store) ListManagedUserKeys(keyword string) ([]ManagedUserKey, error) {
 	}
 	// 先关闭结果集再读取冷却状态，避免单连接 SQLite 在 rows 占用连接时再次查询导致死锁。
 	rows.Close()
+	reservationTotals, err := s.loadUserKeyReservationTotals()
+	if err != nil {
+		return nil, err
+	}
+	for index := range items {
+		applyUserKeyReservationTotals(&items[index], reservationTotals[items[index].ID])
+	}
 	effective, _, _, err := s.settingsSnapshot()
 	if err != nil {
 		return nil, err
@@ -326,6 +339,10 @@ func (s *Store) ListManagedUserKeysPage(keyword, status, createdDate string, tim
 		}
 		return filterManagedUserKeyPage(items, status, createdDate, timezoneOffset, start, size)
 	}
+	reservationTotals, err := s.loadUserKeyReservationTotals()
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
 
 	rows, err := s.db.Query(`SELECT id,name,key_prefix,enabled,allow_chat,allow_image,chat_limit,image_limit,chat_used,image_used,concurrency_limit,key_encrypted,created_at,first_used_at FROM user_keys ORDER BY id DESC`)
 	if err != nil {
@@ -352,6 +369,7 @@ func (s *Store) ListManagedUserKeysPage(keyword, status, createdDate string, tim
 		item.AllowChat = allowChat != 0
 		item.AllowImage = allowImage != 0
 		item.Status = "normal"
+		applyUserKeyReservationTotals(&item, reservationTotals[item.ID])
 		invalid := !item.Enabled || (item.ChatLimit > 0 && item.ChatUsed >= item.ChatLimit && item.ImageLimit > 0 && item.ImageUsed >= item.ImageLimit)
 		if invalid {
 			item.Status = "invalid"
@@ -360,10 +378,10 @@ func (s *Store) ListManagedUserKeysPage(keyword, status, createdDate string, tim
 			continue
 		}
 		if item.ChatLimit > 0 {
-			chatRemaining += max(int64(0), item.ChatLimit-item.ChatUsed)
+			chatRemaining += item.ChatAvailable
 		}
 		if item.ImageLimit > 0 {
-			imageRemaining += max(int64(0), item.ImageLimit-item.ImageUsed)
+			imageRemaining += item.ImageAvailable
 		}
 		if total >= start && len(selected) < size {
 			entry.item = item
@@ -416,10 +434,10 @@ func filterManagedUserKeyPage(items []ManagedUserKey, status, createdDate string
 	chatRemaining, imageRemaining := int64(0), int64(0)
 	for _, item := range filtered {
 		if item.ChatLimit > 0 {
-			chatRemaining += max(int64(0), item.ChatLimit-item.ChatUsed)
+			chatRemaining += item.ChatAvailable
 		}
 		if item.ImageLimit > 0 {
-			imageRemaining += max(int64(0), item.ImageLimit-item.ImageUsed)
+			imageRemaining += item.ImageAvailable
 		}
 	}
 	start = min(start, total)
@@ -491,6 +509,13 @@ func (s *Store) CreateManagedUserKeys(input UserKeyInput) (CreatedManagedUserKey
 	}
 	if err := tx.Commit(); err != nil {
 		return CreatedManagedUserKeys{}, err
+	}
+	reservationTotals, err := s.loadUserKeyReservationTotals()
+	if err != nil {
+		return CreatedManagedUserKeys{}, err
+	}
+	for index := range result.Items {
+		applyUserKeyReservationTotals(&result.Items[index], reservationTotals[result.Items[index].ID])
 	}
 	return result, nil
 }
@@ -577,6 +602,11 @@ func (s *Store) getManagedUserKey(id string) (ManagedUserKey, error) {
 	item.Enabled = enabled != 0
 	item.AllowChat = allowChat != 0
 	item.AllowImage = allowImage != 0
+	reservationTotals, err := s.loadUserKeyReservationTotals()
+	if err != nil {
+		return item, err
+	}
+	applyUserKeyReservationTotals(&item, reservationTotals[item.ID])
 	item.Status = "normal"
 	if !item.Enabled || (item.ChatLimit > 0 && item.ChatUsed >= item.ChatLimit && item.ImageLimit > 0 && item.ImageUsed >= item.ImageLimit) {
 		item.Status = "invalid"

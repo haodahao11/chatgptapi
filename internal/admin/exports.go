@@ -198,6 +198,50 @@ func (s *Store) reservedUserKeyUnits(id, kind string) (int64, error) {
 	return value.Int64, nil
 }
 
+type userKeyReservationTotals struct {
+	reserved    int64
+	needsReview int64
+}
+
+// loadUserKeyReservationTotals 汇总仍占用额度的预留，包括服务重启后待核查的预留。
+func (s *Store) loadUserKeyReservationTotals() (map[string]map[string]userKeyReservationTotals, error) {
+	rows, err := s.db.Query(`SELECT user_key_id,kind,COALESCE(SUM(units-settled_units),0),COALESCE(SUM(CASE WHEN recovery_state='needs_review' THEN units-settled_units ELSE 0 END),0) FROM quota_reservations WHERE state='reserved' GROUP BY user_key_id,kind`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	totals := make(map[string]map[string]userKeyReservationTotals)
+	for rows.Next() {
+		var id, kind string
+		var value userKeyReservationTotals
+		if err := rows.Scan(&id, &kind, &value.reserved, &value.needsReview); err != nil {
+			return nil, err
+		}
+		if totals[id] == nil {
+			totals[id] = make(map[string]userKeyReservationTotals, 2)
+		}
+		totals[id][kind] = value
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return totals, nil
+}
+
+func applyUserKeyReservationTotals(item *ManagedUserKey, totals map[string]userKeyReservationTotals) {
+	chat := totals["chat"]
+	image := totals["image"]
+	item.ChatReserved, item.ChatNeedsReview = chat.reserved, chat.needsReview
+	item.ImageReserved, item.ImageNeedsReview = image.reserved, image.needsReview
+	item.ChatAvailable, item.ImageAvailable = -1, -1
+	if item.ChatLimit > 0 {
+		item.ChatAvailable = max(int64(0), item.ChatLimit-item.ChatUsed-item.ChatReserved)
+	}
+	if item.ImageLimit > 0 {
+		item.ImageAvailable = max(int64(0), item.ImageLimit-item.ImageUsed-item.ImageReserved)
+	}
+}
+
 func (s *Store) ReserveUserKeyQuota(id, kind string, units int64) (*QuotaReservation, error) {
 	if id == "" || (kind != "chat" && kind != "image") || units <= 0 {
 		return nil, errors.New("额度预留参数无效")
