@@ -853,24 +853,17 @@ func chatGPTMessagesFromChat(ctx context.Context, store *admin.Store, target ups
 }
 
 const (
-	chatContextCharBudget   = 24000
-	chatContextKeepMessages = 12
-	chatContextKeepTurns    = 6
+	chatContextCharBudget = 24000
+	chatContextKeepTurns  = 3
 )
 
 // compactChatGPTMessages 只压缩发送给上游的副本，不修改前端会话历史。
-// 保留系统消息和最近六轮对话，避免长会话把旧回复重复带入当前回答。
+// 独立请求不带入旧轮次，续聊只保留预算范围内最近三轮。
 func compactChatGPTMessages(messages []chatgpt.Message) []chatgpt.Message {
-	total := 0
-	for _, message := range messages {
-		total += len(message.Content)
-	}
-	if total <= chatContextCharBudget {
-		return messages
-	}
 	systemMessages := make([]chatgpt.Message, 0)
 	turns := make([][]chatgpt.Message, 0)
 	var current []chatgpt.Message
+	latestUserText := ""
 	for _, message := range messages {
 		if message.Role == "system" {
 			systemMessages = append(systemMessages, message)
@@ -881,6 +874,9 @@ func compactChatGPTMessages(messages []chatgpt.Message) []chatgpt.Message {
 				turns = append(turns, current)
 			}
 			current = []chatgpt.Message{message}
+			if message.Role == "user" {
+				latestUserText = message.Content
+			}
 			continue
 		}
 		current = append(current, message)
@@ -888,20 +884,44 @@ func compactChatGPTMessages(messages []chatgpt.Message) []chatgpt.Message {
 	if current != nil {
 		turns = append(turns, current)
 	}
-	keepTurns := chatContextKeepTurns
-	if keepTurns > len(turns) {
-		keepTurns = len(turns)
+	if len(turns) == 0 {
+		return systemMessages
 	}
-	keepFrom := len(turns) - keepTurns
-	result := make([]chatgpt.Message, 0, len(systemMessages)+chatContextKeepMessages+1)
+	currentTurn := turns[len(turns)-1]
+	useHistory := shouldUseChatGPTHistory(latestUserText)
+	result := make([]chatgpt.Message, 0, len(messages)+1)
 	result = append(result, systemMessages...)
-	if keepFrom > 0 {
-		result = append(result, chatgpt.Message{
-			Role:    "system",
-			Content: fmt.Sprintf("较早对话已省略 %d 轮。请优先、直接回答最后一条用户消息，除非当前问题明确要求，否则不要复述历史回答。", keepFrom),
-		})
+	result = append(result, chatgpt.Message{Role: "system", Content: chatContextPolicy})
+	if !useHistory {
+		return append(result, currentTurn...)
 	}
-	for _, turn := range turns[keepFrom:] {
+	keepFrom := len(turns) - chatContextKeepTurns
+	if keepFrom < 0 {
+		keepFrom = 0
+	}
+	selected := make([][]chatgpt.Message, 0, chatContextKeepTurns)
+	selected = append(selected, currentTurn)
+	usedBytes := len(chatContextPolicy)
+	for _, message := range systemMessages {
+		usedBytes += len(message.Content)
+	}
+	for _, message := range currentTurn {
+		usedBytes += len(message.Content)
+	}
+	for index := len(turns) - 2; index >= keepFrom; index-- {
+		turn := turns[index]
+		turnBytes := 0
+		for _, message := range turn {
+			turnBytes += len(message.Content)
+		}
+		if usedBytes+turnBytes > chatContextCharBudget {
+			continue
+		}
+		selected = append(selected, turn)
+		usedBytes += turnBytes
+	}
+	for index := len(selected) - 1; index >= 0; index-- {
+		turn := selected[index]
 		result = append(result, turn...)
 	}
 	return result
@@ -1086,9 +1106,11 @@ func (h *Handler) forwardChatGPT(ctx context.Context, target upstreamTarget, pat
 		}
 		return upstreamResponse{}, err
 	}
+	rawText := text
+	text = normalizeChatGPTResponseText(text, true)
 	var response map[string]any
 	if path == "/responses" {
-		toolCalls := parseChatGPTToolCalls(text)
+		toolCalls := parseChatGPTToolCalls(rawText)
 		output := []any{}
 		if len(toolCalls) > 0 {
 			for index, call := range toolCalls {
@@ -1118,7 +1140,7 @@ func (h *Handler) forwardChatGPT(ctx context.Context, target upstreamTarget, pat
 			"usage":       responsesUsagePayload(messages, text, model),
 		}
 	} else {
-		toolCalls := parseChatGPTToolCalls(text)
+		toolCalls := parseChatGPTToolCalls(rawText)
 		message := map[string]any{"role": "assistant", "content": text}
 		finishReason := "stop"
 		if len(toolCalls) > 0 {
@@ -1189,6 +1211,7 @@ func (h *Handler) streamChatGPT(w http.ResponseWriter, r *http.Request, target u
 	}
 	created := time.Now().Unix()
 	sentText := ""
+	latestRawText := ""
 	startedText := false
 	conversationID := ""
 	assistantHistory := chatGPTAssistantHistory(messages)
@@ -1203,6 +1226,8 @@ func (h *Handler) streamChatGPT(w http.ResponseWriter, r *http.Request, target u
 			return nil
 		}
 		current := stripChatGPTHistoricalAssistantText(event.Text, assistantHistory)
+		latestRawText = current
+		current = normalizeChatGPTResponseText(current, false)
 		if len(current) < len(sentText) || !strings.HasPrefix(current, sentText) {
 			// 上游偶尔发送完整替换内容，无法安全计算增量时发送完整文本，避免丢字。
 			sentText = ""
@@ -1237,6 +1262,32 @@ func (h *Handler) streamChatGPT(w http.ResponseWriter, r *http.Request, target u
 	})
 	if parseErr != nil {
 		return true, parseErr
+	}
+	finalText := normalizeChatGPTResponseText(latestRawText, true)
+	if strings.HasPrefix(finalText, sentText) {
+		delta := finalText[len(sentText):]
+		if path == "/responses" {
+			if delta != "" {
+				encoded, _ := json.Marshal(map[string]any{"type": "response.output_text.delta", "delta": delta})
+				if _, err := fmt.Fprintf(w, "event: response.output_text.delta\ndata: %s\n\n", encoded); err != nil {
+					return true, err
+				}
+			}
+		} else if delta != "" {
+			deltaPayload := map[string]any{"content": delta}
+			if !startedText {
+				deltaPayload["role"] = "assistant"
+			}
+			chunk, _ := json.Marshal(map[string]any{"id": id, "object": "chat.completion.chunk", "created": created, "model": model, "choices": []any{map[string]any{"index": 0, "delta": deltaPayload, "finish_reason": nil}}})
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", chunk); err != nil {
+				return true, err
+			}
+			startedText = true
+		}
+		sentText = finalText
+		if flusher != nil {
+			flusher.Flush()
+		}
 	}
 	if path == "/responses" {
 		completed, _ := json.Marshal(map[string]any{"type": "response.completed", "response": map[string]any{"id": id, "object": "response", "status": "completed", "model": model, "output_text": sentText, "conversation_id": conversationID, "usage": responsesUsagePayload(messages, sentText, model)}})
