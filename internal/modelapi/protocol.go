@@ -434,6 +434,8 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 					continue
 				}
 				processed, imageURLs, resultImages, processErr := h.processImageResponseWithResults(response.Body, imageOptions.outputFormat, imageOptions.responseFormat, requestText, imageOptions.size)
+				// 图片结果已经完成解析，尽快释放上游响应字节，避免流式响应组装期间继续持有大对象。
+				response.Body = nil
 				if processErr != nil {
 					h.recordImageTargetResult(target, false, http.StatusBadGateway, processErr.Error(), true)
 					h.recordCallWithMeta(identity, target, "/v1"+path, model, start, http.StatusBadGateway, "failed", processErr.Error(), requestText, "", imageURLs, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), len(imageURLs)))

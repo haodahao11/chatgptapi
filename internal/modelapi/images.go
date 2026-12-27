@@ -515,6 +515,8 @@ func (h *Handler) processImageResponseWithResults(raw []byte, outputFormat, resp
 	if !ok {
 		return raw, nil, nil, nil
 	}
+	// 已确认响应包含图片数据结构，后续不再需要原始响应字节。
+	raw = nil
 	imageURLs := []string{}
 	resultImages := []map[string]any{}
 	for _, rawItem := range items {
@@ -566,8 +568,11 @@ func (h *Handler) processImageResponseWithResults(raw []byte, outputFormat, resp
 			// 当前图片已经完成持久化和响应格式转换，避免下一张图片处理期间继续保留字节缓冲。
 			bytesData = nil
 		}
+		// 无论是没有结果、存储失败还是存储被禁用，单张图片的临时字节都不能跨图片循环继续存活。
+		bytesData = nil
 	}
 	encoded, _ := json.Marshal(payload)
+	payload = nil
 	return encoded, imageURLs, resultImages, nil
 }
 func (h *Handler) normalizePublicImageOutputFormat(model, outputFormat string, stream, edit bool) (string, error) {

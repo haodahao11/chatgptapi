@@ -1530,10 +1530,14 @@ func (h *Handler) runResumeImageTask(task map[string]any, timeout time.Duration,
 		if saved, ok, saveErr := h.saveTaskImage(task, textValue(task["prompt"]), image.Data, extension, textValue(task["prompt"])); ok {
 			results = append(results, saved)
 		} else if saveErr != nil {
+			image.Data = nil
 			h.finishImageTask(task, "failed", "image_save_failed", saveErr.Error(), results, start)
 			return
 		}
+		// 轮询结果保存完成后立即释放图片字节，避免多张图片在任务结束前同时驻留。
+		image.Data = nil
 	}
+	images = nil
 	if len(results) == 0 {
 		h.finishImageTask(task, "failed", "image_save_failed", "图片结果保存失败", results, start)
 		return

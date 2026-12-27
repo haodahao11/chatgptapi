@@ -355,6 +355,8 @@ func (h *Handler) handleImageChat(w http.ResponseWriter, r *http.Request, identi
 		return
 	}
 	processed, imageURLs, resultImages, processErr := h.processImageResponseWithResults(response.Body, outputFormat, "b64_json", prompt, size)
+	// 图片结果已经完成解析，尽快释放上游响应字节，避免后续响应组装继续持有大对象。
+	response.Body = nil
 	if processErr != nil {
 		status, _, code, message := imageProtocolError(processErr)
 		policyFailure := admin.IsContentPolicyViolation(code, message)
