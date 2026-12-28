@@ -242,6 +242,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/auth/") {
 		release, ok := h.requestLimiter.Acquire(r.Context())
 		if !ok {
+			if r.Context().Err() == nil {
+				w.Header().Set("Retry-After", "1")
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": h.requestLimiter.BusyMessage()})
+			}
 			return
 		}
 		defer release()

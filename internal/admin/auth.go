@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -55,8 +56,14 @@ func (h *Handler) serveIdentity(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w)
 		return
 	}
+	if allowed, retryAfter := h.store.AuthAttemptAllowed(r.RemoteAddr); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(AuthRetryAfterSeconds(retryAfter)))
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "认证尝试过于频繁，请稍后再试"})
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	if h.authorized(r) {
+		h.store.ClearAuthFailures(r.RemoteAddr)
 		writeJSON(w, http.StatusOK, map[string]any{"schema_version": 1, "authenticated": true, "version": appVersion, "subject": map[string]string{"id": "admin", "name": "管理员", "role": "admin"}, "capabilities": map[string]bool{"admin_console": true, "studio": true}, "quota": nil, "home_route": "/"})
 		return
 	}
@@ -66,6 +73,7 @@ func (h *Handler) serveIdentity(w http.ResponseWriter, r *http.Request) {
 			writeStoreError(w, err)
 			return
 		}
+		h.store.RecordAuthFailure(r.RemoteAddr)
 		if r.URL.Path == "/auth/login" {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "密钥无效或已失效，请重新登录"})
 			return
@@ -73,6 +81,7 @@ func (h *Handler) serveIdentity(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"schema_version": 1, "authenticated": false, "version": appVersion, "subject": nil, "capabilities": map[string]bool{"admin_console": false, "studio": false}, "quota": nil, "home_route": "/login"})
 		return
 	}
+	h.store.ClearAuthFailures(r.RemoteAddr)
 	reservationTotals, err := h.store.loadUserKeyReservationTotals()
 	if err != nil {
 		writeStoreError(w, err)

@@ -2,6 +2,8 @@ package modelapi
 
 import (
 	"context"
+	"crypto/subtle"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -417,6 +419,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		release, ok := limiter.Acquire(r.Context())
 		if !ok {
+			if r.Context().Err() == nil {
+				w.Header().Set("Retry-After", "1")
+				writeError(w, http.StatusServiceUnavailable, limiter.BusyMessage())
+			}
 			return
 		}
 		defer release()
@@ -479,13 +485,17 @@ func (h *Handler) serveModels(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(response)
 }
 func (h *Handler) validKey(key string) bool {
-	if key == h.apiKey {
+	if equalSecret(key, h.apiKey) {
 		return true
 	}
 	h.mu.RLock()
 	validator := h.keyValidator
 	h.mu.RUnlock()
 	return validator != nil && validator(key)
+}
+
+func equalSecret(candidate, expected string) bool {
+	return len(candidate) == len(expected) && subtle.ConstantTimeCompare([]byte(candidate), []byte(expected)) == 1
 }
 
 type requestIdentity struct {
@@ -505,7 +515,7 @@ func (h *Handler) authenticate(r *http.Request, kind string) (requestIdentity, i
 		return requestIdentity{}, http.StatusUnauthorized, false, "unauthorized"
 	}
 	key := strings.TrimSpace(authorization[7:])
-	if key == h.apiKey {
+	if equalSecret(key, h.apiKey) {
 		return requestIdentity{Admin: true}, 0, true, ""
 	}
 	h.mu.RLock()
@@ -513,13 +523,20 @@ func (h *Handler) authenticate(r *http.Request, kind string) (requestIdentity, i
 	validator := h.keyValidator
 	h.mu.RUnlock()
 	if store != nil {
+		if allowed, retryAfter := store.AuthAttemptAllowed(r.RemoteAddr); !allowed {
+			return requestIdentity{}, http.StatusTooManyRequests, false, "认证尝试过于频繁，请稍后再试（" + strconv.Itoa(admin.AuthRetryAfterSeconds(retryAfter)) + " 秒后重试）"
+		}
 		identity, err := store.AuthorizeUserKey(key, kind)
 		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				store.RecordAuthFailure(r.RemoteAddr)
+			}
 			if errors.Is(err, admin.ErrUserKeyQuotaExhausted) || errors.Is(err, admin.ErrUserKeyImageCooldown) {
 				return requestIdentity{}, http.StatusTooManyRequests, false, err.Error()
 			}
 			return requestIdentity{}, http.StatusForbidden, false, err.Error()
 		}
+		store.ClearAuthFailures(r.RemoteAddr)
 		return requestIdentity{Key: identity}, 0, true, ""
 	}
 	if validator != nil && validator(key) {

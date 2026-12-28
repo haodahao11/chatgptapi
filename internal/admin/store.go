@@ -59,6 +59,7 @@ type Store struct {
 	genboxPushPending       sync.Map
 	accountGroupNamesMu     sync.RWMutex
 	accountGroupNames       map[string]string
+	authAttempts            authAttemptLimiter
 }
 
 type callLogCacheEntry struct {

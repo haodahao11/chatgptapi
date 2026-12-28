@@ -115,15 +115,46 @@ SET data=json_set(
   '$.last_used_at', ?,
   '$.success', CAST(COALESCE(json_extract(data,'$.success'),0) AS INTEGER)+1,
   '$.last_error', '',
-  '$.status', CASE WHEN COALESCE(json_extract(data,'$.status'),'') NOT IN ('禁用','异常') THEN '正常' ELSE COALESCE(json_extract(data,'$.status'),'') END,
-  '$.status_reason_code', CASE WHEN COALESCE(json_extract(data,'$.status'),'') NOT IN ('禁用','异常') THEN '' ELSE COALESCE(json_extract(data,'$.status_reason_code'),'') END,
-  '$.status_reason', CASE WHEN COALESCE(json_extract(data,'$.status'),'') NOT IN ('禁用','异常') THEN '' ELSE COALESCE(json_extract(data,'$.status_reason'),'') END,
-  '$.cooldown_until', CASE WHEN COALESCE(json_extract(data,'$.status'),'') NOT IN ('禁用','异常') THEN NULL ELSE json_extract(data,'$.cooldown_until') END,
-  '$.restore_at', CASE WHEN COALESCE(json_extract(data,'$.status'),'') NOT IN ('禁用','异常') THEN NULL ELSE json_extract(data,'$.restore_at') END,
+  '$.status', CASE
+    WHEN COALESCE(json_extract(data,'$.status'),'')='限流'
+      AND NOT (COALESCE(json_extract(data,'$.last_remote_check_event'),'')='image_rate_limited'
+        AND json_extract(data,'$.restore_at') IS NOT NULL) THEN '正常'
+    ELSE json_extract(data,'$.status')
+  END,
+  '$.status_reason_code', CASE
+    WHEN COALESCE(json_extract(data,'$.status'),'')='限流'
+      AND NOT (COALESCE(json_extract(data,'$.last_remote_check_event'),'')='image_rate_limited'
+        AND json_extract(data,'$.restore_at') IS NOT NULL) THEN ''
+    ELSE json_extract(data,'$.status_reason_code')
+  END,
+  '$.status_reason', CASE
+    WHEN COALESCE(json_extract(data,'$.status'),'')='限流'
+      AND NOT (COALESCE(json_extract(data,'$.last_remote_check_event'),'')='image_rate_limited'
+        AND json_extract(data,'$.restore_at') IS NOT NULL) THEN ''
+    ELSE json_extract(data,'$.status_reason')
+  END,
+  '$.cooldown_until', CASE
+    WHEN COALESCE(json_extract(data,'$.status'),'')='限流'
+      AND NOT (COALESCE(json_extract(data,'$.last_remote_check_event'),'')='image_rate_limited'
+        AND json_extract(data,'$.restore_at') IS NOT NULL) THEN NULL
+    ELSE json_extract(data,'$.cooldown_until')
+  END,
+  '$.restore_at', CASE
+    WHEN COALESCE(json_extract(data,'$.status'),'')='限流'
+      AND NOT (COALESCE(json_extract(data,'$.last_remote_check_event'),'')='image_rate_limited'
+        AND json_extract(data,'$.restore_at') IS NOT NULL) THEN NULL
+    ELSE json_extract(data,'$.restore_at')
+  END,
   '$.quota', CASE
     WHEN ? > 0 AND COALESCE(CAST(json_extract(data,'$.image_quota_unknown') AS INTEGER),1)=0
     THEN MAX(0,CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER)-?)
     ELSE CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER)
+  END,
+  '$.image_quota_unknown', CASE
+    WHEN COALESCE(json_extract(data,'$.status'),'')='限流'
+      AND NOT (COALESCE(json_extract(data,'$.last_remote_check_event'),'')='image_rate_limited'
+        AND json_extract(data,'$.restore_at') IS NOT NULL) THEN 1
+    ELSE COALESCE(CAST(json_extract(data,'$.image_quota_unknown') AS INTEGER),1)
   END
 ), updated_at=?
 WHERE management_id=?
