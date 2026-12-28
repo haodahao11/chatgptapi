@@ -1013,6 +1013,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 			attemptStart := time.Now()
 			var release func()
 			var slotReleases []func()
+			var quotaReservation *ImageAccountQuotaReservation
 			reservedSlots := 1
 			if target.Account != nil {
 				requestedSlots := max(1, requested-completedCount())
@@ -1028,10 +1029,22 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 					continue
 				}
 				reservedSlots = max(1, acquiredSlots)
+				quotaUnits := int64(reservedSlots)
+				if target.ChatGPT == nil {
+					quotaUnits = int64(max(1, requested-completedCount()))
+				}
+				quotaReservation, ok = h.store.TryReserveImageAccountQuota(*target.Account, quotaUnits)
+				if !ok {
+					for _, releaseSlot := range slotReleases {
+						releaseSlot()
+					}
+					continue
+				}
 				release = releaseOnce(func() {
 					for _, releaseSlot := range slotReleases {
 						releaseSlot()
 					}
+					quotaReservation.Release()
 				})
 			} else {
 				release = func() {}
@@ -1185,7 +1198,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 							statusCode := imageFailureStatusCode(code)
 							publicError := SanitizeDiagnosticText(truncateText(generationErr.Message, 8192))
 							if target.Account != nil {
-								h.store.RecordImageAccountResult(target.Account.ManagementID, false, statusCode, publicError, code)
+								_ = h.store.RecordImageAccountResultWithQuota(target.Account.ManagementID, false, statusCode, publicError, 0, quotaReservation, code)
 								if code == "image_quota_exhausted" {
 									if resetAt, ok := parseQuotaResetTime(publicError, time.Now()); ok {
 										h.store.MarkAccountQuotaCooldown(target.Account.ManagementID, resetAt, publicError)
@@ -1203,7 +1216,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 						var pollTimeout *chatgpt.ImagePollTimeoutError
 						if errors.As(err, &pollTimeout) && conversationID != "" {
 							if target.Account != nil {
-								h.store.RecordImageAccountResult(target.Account.ManagementID, false, 504, err.Error(), "image_poll_timeout")
+								_ = h.store.RecordImageAccountResultWithQuota(target.Account.ManagementID, false, 504, err.Error(), 0, quotaReservation, "image_poll_timeout")
 								task["upstream_account_id"] = target.Account.ManagementID
 							}
 							task["conversation_id"] = conversationID
@@ -1227,7 +1240,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 						}
 						publicError := SanitizeDiagnosticText(truncateText(err.Error(), 8192))
 						if target.Account != nil {
-							h.store.RecordImageAccountResult(target.Account.ManagementID, false, statusCode, publicError, code)
+							_ = h.store.RecordImageAccountResultWithQuota(target.Account.ManagementID, false, statusCode, publicError, 0, quotaReservation, code)
 						}
 						lastErrorCode, lastError = code, publicError
 						finishAttempt("failed", code, publicError, statusCode)
@@ -1256,6 +1269,12 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 					}
 					images = nil
 					if generationSucceeded {
+						if target.Account != nil {
+							consumed := int64(max(0, len(results)-slotResultStart))
+							if err := h.store.RecordImageAccountResultWithQuota(target.Account.ManagementID, true, 200, "", consumed, quotaReservation); err != nil {
+								logging.Errorf("图片任务成功后更新账号额度失败：%v", err)
+							}
+						}
 						finishAttempt("success", "", "", 200)
 					} else if !attemptFinished {
 						if lastErrorCode == "" || lastError == "" {
@@ -1347,10 +1366,10 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 								seconds = int(time.Until(retryAt).Seconds())
 							}
 						}
-						h.store.RecordImageAccountResult(target.Account.ManagementID, false, response.StatusCode, lastError, classifiedCode)
+						_ = h.store.RecordImageAccountResultWithQuota(target.Account.ManagementID, false, response.StatusCode, lastError, 0, quotaReservation, classifiedCode)
 						h.store.MarkAccountCooldown(target.Account.ManagementID, seconds)
 					} else {
-						h.store.RecordImageAccountResult(target.Account.ManagementID, false, response.StatusCode, lastError, classifiedCode)
+						_ = h.store.RecordImageAccountResultWithQuota(target.Account.ManagementID, false, response.StatusCode, lastError, 0, quotaReservation, classifiedCode)
 					}
 				}
 				finishAttempt("failed", lastErrorCode, lastError, response.StatusCode)
@@ -1366,6 +1385,9 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 			response.Body.Close()
 			if decodeErr != nil {
 				lastErrorCode, lastError = "invalid_response", "上游响应不是有效 JSON"
+				if target.Account != nil {
+					_ = h.store.RecordImageAccountResultWithQuota(target.Account.ManagementID, false, 502, lastError, 0, quotaReservation, lastErrorCode)
+				}
 				finishAttempt("failed", lastErrorCode, lastError, 502)
 				release()
 				break
@@ -1414,13 +1436,22 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 			}
 			items = nil
 			payload = nil
-			if len(results) > 0 {
+			attemptSavedCount := len(results) - slotResultStart
+			if attemptSavedCount > 0 {
 				recordAttemptStage("delivering")
 				lastErrorCode, lastError = "", ""
+				if target.Account != nil {
+					if err := h.store.RecordImageAccountResultWithQuota(target.Account.ManagementID, true, response.StatusCode, "", int64(attemptSavedCount), quotaReservation); err != nil {
+						logging.Errorf("图片任务成功后更新账号额度失败：%v", err)
+					}
+				}
 				finishAttempt("success", "", "", response.StatusCode)
 			} else if !attemptFinished {
 				if lastErrorCode == "" || lastError == "" {
 					lastErrorCode, lastError = "no_image_generated", "上游未返回图片"
+				}
+				if target.Account != nil {
+					_ = h.store.RecordImageAccountResultWithQuota(target.Account.ManagementID, false, response.StatusCode, lastError, 0, quotaReservation, lastErrorCode)
 				}
 				finishAttempt("failed", lastErrorCode, lastError, response.StatusCode)
 			}
@@ -1556,6 +1587,11 @@ func (h *Handler) runResumeImageTask(task map[string]any, timeout time.Duration,
 			results = append(results, saved)
 		} else if saveErr != nil {
 			image.Data = nil
+			if len(results) > 0 {
+				if err := h.store.RecordImageAccountResultWithQuota(account.ManagementID, true, http.StatusOK, "", int64(len(results)), nil); err != nil {
+					logging.Errorf("恢复图片任务成功后更新账号额度失败：%v", err)
+				}
+			}
 			h.finishImageTask(task, "failed", "image_save_failed", saveErr.Error(), results, start)
 			return
 		}
@@ -1566,6 +1602,9 @@ func (h *Handler) runResumeImageTask(task map[string]any, timeout time.Duration,
 	if len(results) == 0 {
 		h.finishImageTask(task, "failed", "image_save_failed", "图片结果保存失败", results, start)
 		return
+	}
+	if err := h.store.RecordImageAccountResultWithQuota(account.ManagementID, true, http.StatusOK, "", int64(len(results)), nil); err != nil {
+		logging.Errorf("恢复图片任务成功后更新账号额度失败：%v", err)
 	}
 	status := "partial_success"
 	if len(results) >= toInt(task["requested_count"], 1) {

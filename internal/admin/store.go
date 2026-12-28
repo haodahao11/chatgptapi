@@ -30,6 +30,9 @@ type Store struct {
 	proxyTransports         map[string]proxyTransportEntry
 	proxyTransportMu        sync.Mutex
 	imageAccountSlots       sync.Map
+	imageAccountQuotaMu     sync.Mutex
+	imageAccountQuotaHeld   map[string]int64
+	imageAccountQuotaBudget map[string]imageAccountQuotaBudget
 	imageSlotWaitMu         sync.Mutex
 	imageSlotWaitCh         chan struct{}
 	userKeyConcurrencyMu    sync.Mutex

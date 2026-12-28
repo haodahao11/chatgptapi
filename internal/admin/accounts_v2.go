@@ -556,7 +556,7 @@ func (s *Store) updateUpstreamAccount(id, token, refresh string, data map[string
 	if err != nil {
 		return err
 	}
-	result, err := s.db.Exec(`UPDATE upstream_accounts SET access_token=?,refresh_token=?,data=?,updated_at=? WHERE management_id=?`, token, refresh, string(encoded), time.Now().UTC().Format(time.RFC3339), id)
+	result, err := s.db.Exec(`UPDATE upstream_accounts SET access_token=?,refresh_token=?,data=?,updated_at=? WHERE management_id=?`, token, refresh, string(encoded), time.Now().UTC().Format(time.RFC3339Nano), id)
 	if err != nil {
 		return err
 	}

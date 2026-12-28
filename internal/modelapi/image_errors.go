@@ -85,6 +85,12 @@ func textProtocolError(err error) (status int, errorType, code, message string) 
 	if errors.Is(err, context.Canceled) || strings.Contains(strings.ToLower(err.Error()), "context canceled") {
 		return 499, "client_error", "client_canceled", "客户端取消"
 	}
+	if accountStatus, retry := conversationAccountFailure(err); retry {
+		if accountStatus == http.StatusUnauthorized {
+			return accountStatus, "authentication_error", "auth_invalid", "账号认证失败"
+		}
+		return http.StatusTooManyRequests, "rate_limit_error", "account_quota_exhausted", "账号对话或文件上传额度已用尽"
+	}
 	var generationErr *chatgpt.ImageGenerationError
 	if errors.As(err, &generationErr) {
 		return imageProtocolError(err)
@@ -93,6 +99,12 @@ func textProtocolError(err error) (status int, errorType, code, message string) 
 	if errors.As(err, &statusErr) {
 		switch statusErr.StatusCode {
 		case http.StatusBadRequest:
+			if accountStatus, retry := conversationAccountFailure(err); retry {
+				if accountStatus == http.StatusUnauthorized {
+					return accountStatus, "authentication_error", "auth_invalid", "账号认证失败"
+				}
+				return http.StatusTooManyRequests, "rate_limit_error", "account_quota_exhausted", "账号对话或文件上传额度已用尽"
+			}
 			if admin.IsContentPolicyViolation("", statusErr.Body) {
 				return http.StatusBadRequest, "invalid_request_error", "content_policy_violation", statusErr.Error()
 			}

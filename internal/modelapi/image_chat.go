@@ -337,6 +337,7 @@ func (h *Handler) handleImageChat(w http.ResponseWriter, r *http.Request, identi
 		})
 	}
 	response, target, err, attempts := h.forwardWithFailoverTracked(ctx, http.MethodPost, path, body, "application/json", true, true)
+	defer h.releaseImageTargetQuota(target)
 	if err != nil {
 		status, _, code, message := imageProtocolError(err)
 		policyFailure := admin.IsContentPolicyViolation(code, message)
@@ -366,6 +367,7 @@ func (h *Handler) handleImageChat(w http.ResponseWriter, r *http.Request, identi
 				message = h.appendUserKeyPolicyNotice(identity, message)
 			}
 		}
+		h.recordImageTargetResult(target, false, status, message, true)
 		h.recordCallWithMeta(identity, target, "/v1/chat/completions", model, start, status, "failed", message, requestText, "", nil, map[string]any{"attempts": attempts, "error_code": code})
 		if stream {
 			writeStreamError(message)
@@ -376,6 +378,7 @@ func (h *Handler) handleImageChat(w http.ResponseWriter, r *http.Request, identi
 	}
 	if len(imageURLs) == 0 {
 		message := "上游响应未返回图片结果"
+		h.recordImageTargetResult(target, false, http.StatusBadGateway, message, true)
 		h.recordCallWithMeta(identity, target, "/v1/chat/completions", model, start, http.StatusBadGateway, "failed", message, requestText, "", nil, map[string]any{"attempts": attempts, "error_code": "no_image_generated"})
 		if stream {
 			writeStreamError(message)
@@ -402,9 +405,11 @@ func (h *Handler) handleImageChat(w http.ResponseWriter, r *http.Request, identi
 			startedText = true
 		}
 		if err := writeChunk(delta, nil); err != nil {
+			h.releaseImageTargetQuota(target)
 			return
 		}
 		if err := writeChunk(map[string]any{}, "stop"); err != nil {
+			h.releaseImageTargetQuota(target)
 			return
 		}
 		if _, err := fmt.Fprint(w, "data: [DONE]\n\n"); err != nil {
@@ -418,6 +423,7 @@ func (h *Handler) handleImageChat(w http.ResponseWriter, r *http.Request, identi
 			return
 		}
 		quotaSettled = true
+		h.recordImageTargetResult(target, true, http.StatusOK, "", true, int64(len(imageURLs)))
 		if err := h.settleDeliveredQuota(quotaReservation, int64(len(imageURLs))); err != nil {
 			logging.Errorf("对话生图流式响应已写出，但额度结算失败：%v", err)
 		}
@@ -431,10 +437,12 @@ func (h *Handler) handleImageChat(w http.ResponseWriter, r *http.Request, identi
 	}
 	encoded, _ := json.Marshal(responsePayload)
 	if err := writeCompleteResponse(w, http.StatusOK, "application/json; charset=utf-8", encoded); err != nil {
+		h.releaseImageTargetQuota(target)
 		h.recordCallWithMeta(identity, target, "/v1/chat/completions", model, start, http.StatusBadGateway, "failed", err.Error(), requestText, "", imageURLs, meta)
 		return
 	}
 	quotaSettled = true
+	h.recordImageTargetResult(target, true, http.StatusOK, "", true, int64(len(imageURLs)))
 	if err := h.settleDeliveredQuota(quotaReservation, int64(len(imageURLs))); err != nil {
 		logging.Errorf("对话生图响应已写出，但额度结算失败：%v", err)
 	}

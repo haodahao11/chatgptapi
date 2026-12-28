@@ -293,10 +293,12 @@ func (c *Client) UploadDocument(ctx context.Context, data []byte, fileName, mime
 	if err != nil {
 		return UploadedDocument{}, err
 	}
-	response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return UploadedDocument{}, errors.New("附件上传失败：HTTP " + response.Status)
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 4<<10))
+		response.Body.Close()
+		return UploadedDocument{}, errors.New("附件上传失败：HTTP " + response.Status + ": " + truncate(string(body), 1200))
 	}
+	response.Body.Close()
 	streamExtra := map[string]string{"Accept": "text/event-stream"}
 	if conduitToken != "" {
 		streamExtra["X-Conduit-Token"] = conduitToken
@@ -321,7 +323,8 @@ func (c *Client) UploadDocument(ctx context.Context, data []byte, fileName, mime
 	}
 	defer streamResponse.Body.Close()
 	if streamResponse.StatusCode < 200 || streamResponse.StatusCode >= 300 {
-		return UploadedDocument{}, errors.New("附件摄取失败：HTTP " + streamResponse.Status)
+		body, _ := io.ReadAll(io.LimitReader(streamResponse.Body, 4<<10))
+		return UploadedDocument{}, errors.New("附件摄取失败：HTTP " + streamResponse.Status + ": " + truncate(string(body), 1200))
 	}
 	libraryFileID := ""
 	scanner := bufio.NewScanner(streamResponse.Body)

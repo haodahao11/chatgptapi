@@ -1,6 +1,6 @@
 # ChatGPTAPI Go
 
-Current release **v3.3.71** processes account imports, inspections, synchronization, and management operations in batches. JSON imports save every batch before starting a unified quota synchronization phase, with separate save and sync progress in the console. Accounts are displayed oldest first, and earlier accounts are preferred for image generation. Public API model requests are validated against the system model catalog, with the configured default used when no model is supplied. Chat prioritizes the latest message, uses prior turns when relevant, and normalizes upstream structured fragments into readable responses. The console shows only the remaining User Key quota. Chat and image usage is settled after a successful response is written, while failed requests release their reservations.
+Current release **v3.3.72** processes account imports, inspections, synchronization, and management operations in batches. JSON imports save every batch before starting a unified quota synchronization phase, with separate save and sync progress in the console. Accounts are displayed oldest first, and earlier accounts are preferred for image generation. Public API model requests are validated against the system model catalog, with the configured default used when no model is supplied. Chat prioritizes the latest message, uses prior turns when relevant, and normalizes upstream structured fragments into readable responses. The console shows only the remaining User Key quota. Chat and image usage is settled after a successful response is written, while failed requests release their reservations.
 
 The Go rewrite of ChatGPTAPI. It provides an OpenAI-compatible API and the management console, including accounts, chat, image generation, logs, settings, user keys, and image storage.
 
@@ -23,6 +23,13 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 ```
 
 Useful flags include `--install-dir`, `--port`, `--thread-tokens`, `--auth-key`, `--image`, `--branch`, and `--disable-update`. Run with `--help` for the full list.
+
+## v3.3.72 Release notes
+
+- Image accounts use atomic in-process quota reservations. Successful image results settle quota with success counters in one database update, while failures release reservations.
+- Console and API chat recognize account authentication, rate-limit, conversation-quota, and file-upload-quota failures and switch accounts within the configured maximum attempt count. Ordinary invalid requests return immediately.
+- Attachment upload and ingestion failures retain bounded upstream error details for classification.
+- ChatGPT-backed chat buffers SSE output until completion, allowing account failover for errors inside the stream. This delays the first response byte.
 
 ## v3.3.71 Release notes
 

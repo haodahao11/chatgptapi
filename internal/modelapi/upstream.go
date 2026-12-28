@@ -22,6 +22,7 @@ import (
 
 	"chatgptapi/internal/admin"
 	"chatgptapi/internal/chatgpt"
+	"chatgptapi/internal/logging"
 )
 
 type imageProgressContextKey struct{}
@@ -40,6 +41,8 @@ type upstreamTarget struct {
 	Client                            *http.Client
 	ChatGPT                           *chatgpt.Client
 	attemptMonitor                    *upstreamAttemptMonitor
+	imageQuotaReservation             *admin.ImageAccountQuotaReservation
+	imageQuotaUnits                   int64
 }
 
 type upstreamAttemptMonitor struct {
@@ -220,8 +223,8 @@ func (h *Handler) imageTargetConcurrency() int {
 	return store.ImageAccountConcurrency()
 }
 
-func (h *Handler) acquireImageTargetSlot(target upstreamTarget, limit int) (func(), bool) {
-	if target.Account == nil {
+func (h *Handler) acquireImageTargetSlot(target *upstreamTarget, limit int, quotaUnits int64) (func(), bool) {
+	if target == nil || target.Account == nil {
 		return func() {}, true
 	}
 	h.mu.RLock()
@@ -236,7 +239,21 @@ func (h *Handler) acquireImageTargetSlot(target upstreamTarget, limit int) (func
 	if accountLimit <= 0 {
 		accountLimit = limit
 	}
-	return store.TryAcquireImageAccountSlot(target.Account.ManagementID, accountLimit)
+	releaseSlot, acquired := store.TryAcquireImageAccountSlot(target.Account.ManagementID, accountLimit)
+	if !acquired {
+		return nil, false
+	}
+	if quotaUnits < 1 {
+		quotaUnits = 1
+	}
+	reservation, reserved := store.TryReserveImageAccountQuota(*target.Account, quotaUnits)
+	if !reserved {
+		releaseSlot()
+		return nil, false
+	}
+	target.imageQuotaReservation = reservation
+	target.imageQuotaUnits = quotaUnits
+	return releaseSlot, true
 }
 
 func (h *Handler) doUpstream(ctx context.Context, target upstreamTarget, method, path string, body []byte, contentType string) (upstreamResponse, error) {
@@ -315,7 +332,7 @@ func (h *Handler) forwardWithFailoverTracked(ctx context.Context, method, path s
 		release := func() {}
 		if image {
 			var acquired bool
-			release, acquired = h.acquireImageTargetSlot(target, imageLimit)
+			release, acquired = h.acquireImageTargetSlot(&target, imageLimit, requestedImageQuotaUnits(body))
 			if !acquired {
 				lastErr = fmt.Errorf("上游账号图片并发已满")
 				appendAttempt(target, started, "failed", 0, lastErr.Error(), "account_concurrency_full")
@@ -327,21 +344,32 @@ func (h *Handler) forwardWithFailoverTracked(ctx context.Context, method, path s
 			release()
 			if err != nil {
 				if ctx.Err() != nil {
+					h.releaseImageTargetQuota(target)
 					return upstreamResponse{}, target, ctx.Err(), attempts
 				}
 				statusCode, _, errorCode, _ := imageProtocolError(err)
 				if statusCode == 0 {
 					statusCode = statusCodeFromError(err)
 				}
+				if accountStatus, retry := conversationAccountFailure(err); retry {
+					statusCode = accountStatus
+					if accountStatus == http.StatusUnauthorized {
+						errorCode = "auth_invalid"
+					} else {
+						errorCode = "account_quota_exhausted"
+					}
+				}
 				h.recordTargetResult(target, false, statusCode, err.Error())
 				lastErr = err
 				appendAttempt(target, started, "failed", statusCode, err.Error(), errorCode)
-				if statusCode == http.StatusBadRequest {
+				if statusCode == http.StatusBadRequest && !retryConversationAccountFailure(err) {
 					return upstreamResponse{}, target, err, attempts
 				}
 				continue
 			}
-			h.recordTargetResult(target, true, response.Status, "")
+			if !image {
+				h.recordTargetResult(target, true, response.Status, "")
+			}
 			appendAttempt(target, started, "success", response.Status, "", "")
 			return response, target, nil, attempts
 		}
@@ -352,13 +380,14 @@ func (h *Handler) forwardWithFailoverTracked(ctx context.Context, method, path s
 			if convertErr != nil {
 				release()
 				if ctx.Err() != nil {
+					h.releaseImageTargetQuota(target)
 					return upstreamResponse{}, target, ctx.Err(), attempts
 				}
 				statusCode, _, errorCode, message := imageProtocolError(convertErr)
 				h.recordTargetResult(target, false, statusCode, message)
 				lastErr = convertErr
 				appendAttempt(target, started, "failed", statusCode, message, errorCode)
-				if statusCode == http.StatusBadRequest {
+				if statusCode == http.StatusBadRequest && !retryConversationAccountFailure(convertErr) {
 					return upstreamResponse{}, target, convertErr, attempts
 				}
 				continue
@@ -370,6 +399,7 @@ func (h *Handler) forwardWithFailoverTracked(ctx context.Context, method, path s
 		release()
 		if err != nil {
 			if ctx.Err() != nil {
+				h.releaseImageTargetQuota(target)
 				return upstreamResponse{}, target, ctx.Err(), attempts
 			}
 			statusCode := statusCodeFromError(err)
@@ -383,14 +413,16 @@ func (h *Handler) forwardWithFailoverTracked(ctx context.Context, method, path s
 			continue
 		}
 		if response.Status >= 200 && response.Status < 300 {
-			h.recordTargetResult(target, true, response.Status, "")
+			if !image {
+				h.recordTargetResult(target, true, response.Status, "")
+			}
 			appendAttempt(target, started, "success", response.Status, "", "")
 			return response, target, nil, attempts
 		}
 		h.recordTargetResult(target, false, response.Status, string(response.Body))
 		lastErr = fmt.Errorf("上游返回 HTTP %d: %s", response.Status, truncate(string(response.Body), 300))
 		appendAttempt(target, started, "failed", response.Status, lastErr.Error(), fmt.Sprintf("http_%d", response.Status))
-		if response.Status == http.StatusBadRequest {
+		if response.Status == http.StatusBadRequest && !retryConversationAccountFailure(lastErr) {
 			return response, target, lastErr, attempts
 		}
 	}
@@ -505,21 +537,66 @@ func (h *Handler) recordTargetResult(target upstreamTarget, success bool, status
 	store := h.store
 	h.mu.RUnlock()
 	if store != nil {
-		store.RecordImageAccountResult(target.Account.ManagementID, success, statusCode, detail)
+		quotaUnits := int64(0)
+		if success && target.imageQuotaReservation != nil {
+			quotaUnits = target.imageQuotaUnits
+		}
+		if err := store.RecordImageAccountResultWithQuota(target.Account.ManagementID, success, statusCode, detail, quotaUnits, target.imageQuotaReservation); err != nil {
+			logging.Errorf("更新上游账号调用结果失败：%v", err)
+		}
 	}
 }
 
-func (h *Handler) recordImageTargetResult(target upstreamTarget, success bool, statusCode int, detail string, image bool) {
-	_ = image
-	h.recordTargetResult(target, success, statusCode, detail)
+func (h *Handler) recordImageTargetResult(target upstreamTarget, success bool, statusCode int, detail string, image bool, consumedUnits ...int64) {
+	if !image {
+		h.recordTargetResult(target, success, statusCode, detail)
+		return
+	}
+	if target.Account == nil {
+		return
+	}
+	h.mu.RLock()
+	store := h.store
+	h.mu.RUnlock()
+	if store == nil {
+		return
+	}
+	units := int64(0)
+	if success {
+		units = target.imageQuotaUnits
+		if len(consumedUnits) > 0 {
+			units = consumedUnits[0]
+		}
+	}
+	if err := store.RecordImageAccountResultWithQuota(target.Account.ManagementID, success, statusCode, detail, units, target.imageQuotaReservation); err != nil {
+		logging.Errorf("更新上游图片账号额度失败：%v", err)
+	}
+}
+
+func (h *Handler) releaseImageTargetQuota(target upstreamTarget) {
+	if target.imageQuotaReservation != nil {
+		target.imageQuotaReservation.Release()
+	}
+}
+
+func requestedImageQuotaUnits(body []byte) int64 {
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return 1
+	}
+	units := int64(toInt(payload["n"], 1))
+	if units < 1 {
+		return 1
+	}
+	return units
 }
 
 func (h *Handler) forwardImageEditFile(ctx context.Context, path, bodyPath, contentType string) (upstreamResponse, upstreamTarget, error) {
-	response, target, err, _ := h.forwardImageEditFileTracked(ctx, path, bodyPath, contentType, false)
+	response, target, err, _ := h.forwardImageEditFileTracked(ctx, path, bodyPath, contentType, 1, false)
 	return response, target, err
 }
 
-func (h *Handler) forwardImageEditFileTracked(ctx context.Context, path, bodyPath, contentType string, collectAttempts bool) (upstreamResponse, upstreamTarget, error, []map[string]any) {
+func (h *Handler) forwardImageEditFileTracked(ctx context.Context, path, bodyPath, contentType string, quotaUnits int64, collectAttempts bool) (upstreamResponse, upstreamTarget, error, []map[string]any) {
 	targets := h.upstreamTargetsWithContext(ctx, true)
 	targets = h.limitTargetAttempts(targets, true)
 	if len(targets) == 0 {
@@ -545,7 +622,7 @@ func (h *Handler) forwardImageEditFileTracked(ctx context.Context, path, bodyPat
 		if target.ChatGPT != nil {
 			target.ChatGPT.ImageStageCallback = target.attemptMonitor.recordStage
 		}
-		release, acquired := h.acquireImageTargetSlot(target, imageLimit)
+		release, acquired := h.acquireImageTargetSlot(&target, imageLimit, quotaUnits)
 		if !acquired {
 			lastErr = fmt.Errorf("上游账号图片并发已满")
 			appendAttempt(target, started, "failed", 0, lastErr.Error(), "account_concurrency_full")
@@ -554,12 +631,14 @@ func (h *Handler) forwardImageEditFileTracked(ctx context.Context, path, bodyPat
 		body, err := os.Open(bodyPath)
 		if err != nil {
 			release()
+			h.releaseImageTargetQuota(target)
 			return upstreamResponse{}, upstreamTarget{}, err, attempts
 		}
 		info, err := body.Stat()
 		if err != nil {
 			_ = body.Close()
 			release()
+			h.releaseImageTargetQuota(target)
 			return upstreamResponse{}, upstreamTarget{}, err, attempts
 		}
 		var response upstreamResponse
@@ -578,6 +657,7 @@ func (h *Handler) forwardImageEditFileTracked(ctx context.Context, path, bodyPat
 		release()
 		if err != nil {
 			if ctx.Err() != nil {
+				h.releaseImageTargetQuota(target)
 				return upstreamResponse{}, target, ctx.Err(), attempts
 			}
 			statusCode, _, errorCode, _ := imageProtocolError(err)
@@ -593,7 +673,6 @@ func (h *Handler) forwardImageEditFileTracked(ctx context.Context, path, bodyPat
 			continue
 		}
 		if response.Status >= 200 && response.Status < 300 {
-			h.recordTargetResult(target, true, response.Status, "")
 			appendAttempt(target, started, "success", response.Status, "", "")
 			return response, target, nil, attempts
 		}

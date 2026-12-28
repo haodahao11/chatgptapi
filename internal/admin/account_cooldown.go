@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"database/sql"
 	"regexp"
 	"strconv"
 	"strings"
@@ -10,65 +11,71 @@ import (
 // RecordImageAccountResult 记录一次图片上游尝试，供账号轮询、管理面板和监控共用。
 // 仅对明确的账号级错误改变账号状态；普通上游 5xx 不会把账号永久标记为异常。
 func (s *Store) RecordImageAccountResult(accountID string, success bool, statusCode int, detail string, failureCode ...string) {
+	if success {
+		_ = s.RecordImageAccountResultWithQuota(accountID, true, statusCode, detail, 0, nil, failureCode...)
+		return
+	}
+	_ = s.recordImageAccountFailure(accountID, statusCode, detail, failureCode...)
+}
+
+func (s *Store) recordImageAccountFailure(accountID string, statusCode int, detail string, failureCode ...string) error {
 	code := ""
 	if len(failureCode) > 0 {
 		code = strings.ToLower(strings.TrimSpace(failureCode[0]))
 	}
 	accountID = strings.TrimSpace(accountID)
 	if accountID == "" {
-		return
+		return nil
 	}
-	account, err := s.GetUpstreamAccount(accountID)
+	nowTime := time.Now()
+	now := nowTime.Unix()
+	dataExpr := `json_set(data,
+  '$.last_used_at', ?,
+  '$.fail', CAST(COALESCE(json_extract(data,'$.fail'),0) AS INTEGER)+1,
+  '$.last_error', ?,
+  '$.last_error_at', ?)`
+	args := []any{now, truncateText(detail, 500), now}
+	// Python 项目只把明确的 401 认证失效归为账号异常；403 可能是
+	// Cloudflare/出口策略拒绝，不能直接停用账号，否则会破坏账号轮询。
+	policy := imagePolicy(code)
+	if code == "auth_invalid" || statusCode == 401 {
+		dataExpr = `json_set(` + dataExpr + `,
+	  '$.status', '异常', '$.status_reason_code', 'auth_invalid', '$.status_reason', '账号认证失败')`
+	} else if code == "image_quota_exhausted" || code == "rate_limited" || code == "file_upload_throttled" {
+		seconds := parseCooldownSeconds(detail, 60)
+		resetAt := now + int64(seconds)
+		statusReason := "上游限流"
+		quotaExpr := `json_extract(data,'$.quota')`
+		unknownExpr := `json_extract(data,'$.image_quota_unknown')`
+		if code == "image_quota_exhausted" {
+			quotaExpr = `0`
+			unknownExpr = `0`
+			statusReason = "图片额度已用尽"
+		}
+		dataExpr = `json_set(` + dataExpr + `,
+  '$.status', '限流', '$.cooldown_until', ?, '$.restore_at', ?,
+  '$.cooldown_reason', ?, '$.status_reason_code', ?, '$.last_remote_check_event', 'image_rate_limited',
+  '$.status_reason', ?, '$.quota', ` + quotaExpr + `, '$.image_quota_unknown', ` + unknownExpr + `)`
+		args = append(args, resetAt, resetAt, code, code, statusReason)
+	} else if policy.VerifyAccount {
+		// 未确认账号失效的临时错误只进入远程核验，不把账号永久改为异常。
+		dataExpr = `json_set(` + dataExpr + `,
+  '$.last_remote_check_result', CASE WHEN COALESCE(json_extract(data,'$.status'),'')='正常' THEN 'pending' ELSE json_extract(data,'$.last_remote_check_result') END,
+  '$.pending_auth_scope', CASE WHEN COALESCE(json_extract(data,'$.status'),'')='正常' THEN 'image' ELSE json_extract(data,'$.pending_auth_scope') END)`
+	}
+	args = append(args, nowTime.UTC().Format(time.RFC3339Nano), accountID)
+	result, err := s.db.Exec(`UPDATE upstream_accounts SET data=`+dataExpr+`,updated_at=? WHERE management_id=?`, args...)
 	if err != nil {
-		return
+		return err
 	}
-	now := time.Now().Unix()
-	account.Data["last_used_at"] = now
-	if success {
-		account.Data["success"] = accountInt(account.Data, "success", 0) + 1
-		account.Data["last_error"] = ""
-		if accountText(account.Data, "status") != "禁用" && accountText(account.Data, "status") != "异常" {
-			account.Data["status"] = "正常"
-			account.Data["status_reason_code"] = ""
-			account.Data["status_reason"] = ""
-			account.Data["cooldown_until"] = nil
-			account.Data["restore_at"] = nil
-		}
-	} else {
-		account.Data["fail"] = accountInt(account.Data, "fail", 0) + 1
-		account.Data["last_error"] = truncateText(detail, 500)
-		account.Data["last_error_at"] = now
-		// Python 项目只把明确的 401 认证失效归为账号异常；403 可能是
-		// Cloudflare/出口策略拒绝，不能直接停用账号，否则会破坏账号轮询。
-		policy := imagePolicy(code)
-		if code == "auth_invalid" || statusCode == 401 {
-			account.Data["status"] = "异常"
-			account.Data["status_reason_code"] = "auth_invalid"
-			account.Data["status_reason"] = "账号认证失败"
-		} else if code == "image_quota_exhausted" || code == "rate_limited" || code == "file_upload_throttled" {
-			seconds := parseCooldownSeconds(detail, 60)
-			account.Data["status"] = "限流"
-			account.Data["cooldown_until"] = now + int64(seconds)
-			account.Data["restore_at"] = now + int64(seconds)
-			account.Data["cooldown_reason"] = code
-			account.Data["status_reason_code"] = code
-			account.Data["last_remote_check_event"] = "image_rate_limited"
-			if code == "image_quota_exhausted" {
-				account.Data["quota"] = 0
-				account.Data["image_quota_unknown"] = false
-				account.Data["status_reason"] = "图片额度已用尽"
-			} else {
-				account.Data["status_reason"] = "上游限流"
-			}
-		} else if policy.VerifyAccount {
-			// 未确认账号失效的临时错误只进入远程核验，不把账号永久改为异常。
-			if accountText(account.Data, "status") == "正常" {
-				account.Data["last_remote_check_result"] = "pending"
-				account.Data["pending_auth_scope"] = "image"
-			}
-		}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
 	}
-	_ = s.updateUpstreamAccount(account.ManagementID, account.AccessToken, account.RefreshToken, account.Data)
+	if rows == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 var (

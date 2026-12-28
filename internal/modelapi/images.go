@@ -324,10 +324,11 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 	var attempts []map[string]any
 	done("upstream_request", "请求上游", "正在等待图片上游响应")
 	if bodyFile != "" {
-		response, target, err, attempts = h.forwardImageEditFileTracked(r.Context(), path, bodyFile, contentType, true)
+		response, target, err, attempts = h.forwardImageEditFileTracked(r.Context(), path, bodyFile, contentType, int64(requestedN), true)
 	} else {
 		response, target, err, attempts = h.forwardWithFailoverTracked(r.Context(), http.MethodPost, path, body, contentType, true, true)
 	}
+	defer h.releaseImageTargetQuota(target)
 	applyImageAttemptMeta(callMeta, attempts)
 	if err != nil {
 		status, _, code, message := imageProtocolError(err)
@@ -367,6 +368,7 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 				processMessage = h.appendUserKeyPolicyNotice(identity, processMessage)
 			}
 		}
+		h.recordImageTargetResult(target, false, processStatus, processMessage, true)
 		h.recordCallWithMeta(identity, target, endpoint, model, start, processStatus, "failed", processMessage, prompt, "", images, callMeta)
 		if policyFailure {
 			writeImageProtocolErrorWithMessage(w, processErr, processMessage)
@@ -377,6 +379,7 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 	}
 	if len(images) == 0 {
 		message := "上游响应未返回图片结果"
+		h.recordImageTargetResult(target, false, http.StatusBadGateway, message, true)
 		h.recordCallWithMeta(identity, target, endpoint, model, start, http.StatusBadGateway, "failed", message, prompt, "", nil, callMeta)
 		writeError(w, http.StatusBadGateway, message)
 		return
@@ -408,9 +411,11 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 		publicLogError = "未生成图片"
 	}
 	if err := writeCompleteResponse(w, response.Status, "application/json; charset=utf-8", processed); err != nil {
+		h.releaseImageTargetQuota(target)
 		h.recordCallWithMeta(identity, target, endpoint, model, start, http.StatusBadGateway, "failed", err.Error(), prompt, "", images, callMeta)
 		return
 	}
+	h.recordImageTargetResult(target, true, response.Status, "", true, int64(len(images)))
 	quotaSettled = true
 	h.recordCallWithMeta(identity, target, endpoint, model, start, response.Status, logOutcome, publicLogError, prompt, "", images, callMeta)
 	if err := h.settleDeliveredQuotaWithPolicy(quotaReservation, int64(len(images)), false, "", ""); err != nil {
