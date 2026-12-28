@@ -130,24 +130,16 @@ func (h *Handler) accountLifecycleLoop(ctx context.Context) {
 }
 
 func (h *Handler) runAccountLifecycle() {
-	ids, err := h.store.ListUpstreamAccountIDs()
-	if err != nil {
-		return
-	}
 	now := time.Now().Unix()
-	for _, id := range ids {
-		account, err := h.store.GetUpstreamAccount(id)
-		if err != nil {
-			continue
-		}
+	_ = h.store.ForEachUpstreamAccount(context.Background(), func(account UpstreamAccount) error {
 		status := accountText(account.Data, "status")
 		if status == "禁用" {
-			continue
+			return nil
 		}
 		// 待验证账号恢复。
 		if accountText(account.Data, "last_remote_check_result") == "pending" && accountText(account.Data, "pending_auth_scope") == "image" {
 			_ = h.syncAccount(&account)
-			continue
+			return nil
 		}
 		// 临期 Access Token 自动续期，避免批量失效。
 		_, expiresAt := accountTokenTimestamps(account.AccessToken)
@@ -161,7 +153,8 @@ func (h *Handler) runAccountLifecycle() {
 		if status == "限流" {
 			_ = h.syncAccount(&account)
 		}
-	}
+		return nil
+	})
 }
 
 func accountNumericTimestamp(data map[string]any, key string) int64 {
@@ -203,7 +196,7 @@ func (h *Handler) cleanupAutoRemoveAccounts() {
 	if !removeInvalid && !removeRate {
 		return
 	}
-	var removeIDs []string
+	removeIDs := make([]string, 0)
 	err := h.store.ForEachUpstreamAccount(context.Background(), func(account UpstreamAccount) error {
 		status := accountText(account.Data, "status")
 		if status == "异常" && removeInvalid || status == "限流" && removeRate {
@@ -214,7 +207,8 @@ func (h *Handler) cleanupAutoRemoveAccounts() {
 	if err != nil {
 		return
 	}
-	for _, id := range removeIDs {
-		_ = h.store.DeleteUpstreamAccount(id)
+	for start := 0; start < len(removeIDs); start += upstreamAccountBatchSize {
+		end := min(start+upstreamAccountBatchSize, len(removeIDs))
+		_, _ = h.store.DeleteUpstreamAccountBatch(removeIDs[start:end])
 	}
 }

@@ -402,7 +402,42 @@ func finishImportJob(job map[string]any) {
 	job["failed_total"] = toInt(job["failed"], 0)
 }
 
+type remoteAccountImportItem struct {
+	Name string
+	Data upstreamAccountImportInput
+}
+
+func (h *Handler) saveAndSyncRemoteAccountBatch(batch []remoteAccountImportItem, job map[string]any) {
+	if len(batch) == 0 {
+		return
+	}
+	inputs := make([]upstreamAccountImportInput, 0, len(batch))
+	for _, item := range batch {
+		inputs = append(inputs, item.Data)
+	}
+	results, err := h.store.SaveUpstreamAccountBatch(inputs)
+	if err != nil {
+		for _, item := range batch {
+			appendImportError(job, "save", item.Name, err)
+		}
+		return
+	}
+	for index, result := range results {
+		if result.Inserted {
+			job["added"] = toInt(job["added"], 0) + 1
+		} else {
+			job["skipped"] = toInt(job["skipped"], 0) + 1
+		}
+		if syncErr := h.syncAccount(&result.Account); syncErr == nil {
+			job["synced"] = toInt(job["synced"], 0) + 1
+		} else {
+			appendImportError(job, "sync", batch[index].Name, syncErr)
+		}
+	}
+}
+
 func (h *Handler) runCPAImport(id string, pool map[string]any, names []string, targetGroupID string, job map[string]any) {
+	batch := make([]remoteAccountImportItem, 0, upstreamAccountBatchSize)
 	for index, name := range names {
 		advanceImportJob(job, index+1)
 		payload, err := h.fetchCPAAccount(pool, name)
@@ -424,22 +459,13 @@ func (h *Handler) runCPAImport(id string, pool map[string]any, names []string, t
 		if targetGroupID != "" {
 			data["group_id"] = targetGroupID
 		}
-		account, inserted, err := h.store.SaveUpstreamAccount(token, data)
-		if err != nil {
-			appendImportError(job, "save", name, err)
-			continue
-		}
-		if inserted {
-			job["added"] = toInt(job["added"], 0) + 1
-		} else {
-			job["skipped"] = toInt(job["skipped"], 0) + 1
-		}
-		if syncErr := h.syncAccount(&account); syncErr == nil {
-			job["synced"] = toInt(job["synced"], 0) + 1
-		} else {
-			appendImportError(job, "sync", name, syncErr)
+		batch = append(batch, remoteAccountImportItem{Name: name, Data: upstreamAccountImportInput{Token: token, Data: data}})
+		if len(batch) == upstreamAccountBatchSize {
+			h.saveAndSyncRemoteAccountBatch(batch, job)
+			batch = batch[:0]
 		}
 	}
+	h.saveAndSyncRemoteAccountBatch(batch, job)
 	finishImportJob(job)
 	if err := h.store.persistRemoteImportJob("cpa_pools", id, "cpa:"+id, job); err != nil {
 		logging.Errorf("保存 CPA 导入任务失败：%v", err)
@@ -887,6 +913,7 @@ func (h *Handler) ensureSub2AccountGroups(bindings []sub2GroupBinding) (map[stri
 }
 
 func (h *Handler) runSub2Import(id string, server map[string]any, accountIDs []string, targetGroupID string, accountGroupIDs map[string]string, job map[string]any) {
+	batch := make([]remoteAccountImportItem, 0, upstreamAccountBatchSize)
 	for index, accountID := range accountIDs {
 		advanceImportJob(job, index+1)
 		token, meta, err := h.fetchSub2AccountToken(server, accountID)
@@ -904,22 +931,13 @@ func (h *Handler) runSub2Import(id string, server map[string]any, accountIDs []s
 		} else if localGroupID := accountGroupIDs[accountID]; localGroupID != "" {
 			data["group_id"] = localGroupID
 		}
-		account, inserted, err := h.store.SaveUpstreamAccount(token, data)
-		if err != nil {
-			appendImportError(job, "save", accountID, err)
-			continue
-		}
-		if inserted {
-			job["added"] = toInt(job["added"], 0) + 1
-		} else {
-			job["skipped"] = toInt(job["skipped"], 0) + 1
-		}
-		if syncErr := h.syncAccount(&account); syncErr == nil {
-			job["synced"] = toInt(job["synced"], 0) + 1
-		} else {
-			appendImportError(job, "sync", accountID, syncErr)
+		batch = append(batch, remoteAccountImportItem{Name: accountID, Data: upstreamAccountImportInput{Token: token, Data: data}})
+		if len(batch) == upstreamAccountBatchSize {
+			h.saveAndSyncRemoteAccountBatch(batch, job)
+			batch = batch[:0]
 		}
 	}
+	h.saveAndSyncRemoteAccountBatch(batch, job)
 	finishImportJob(job)
 	if err := h.store.persistRemoteImportJob("sub2api_servers", id, "sub2:"+id, job); err != nil {
 		logging.Errorf("保存 Sub2API 导入任务失败：%v", err)

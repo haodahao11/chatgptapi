@@ -445,16 +445,18 @@ export function useAccountImportRuntime(options: AccountImportRuntimeOptions) {
           batchAdded += Number(batchResult.added || 0)
           batchSkipped += Number(batchResult.skipped || 0)
           batchFailed += Array.isArray(batchResult.errors) ? batchResult.errors.length : 0
+          const saveSucceeded = batchAdded + batchSkipped
+          const remaining = Math.max(0, total - processed)
           options.bulkProgress.appendEvents(batchResult.events || [])
           options.bulkProgress.update({
             total,
             processed,
             stage: 'save_accounts',
             stage_label: '保存账号',
-            status_label: `第 ${batchIndex} / ${batchTotal} 批，已完成 ${processed} / ${total}，待处理 ${Math.max(0, total - processed)}`,
+            status_label: `第 ${batchIndex} / ${batchTotal} 批，保存成功 ${saveSucceeded}，待处理 ${remaining}`,
             summary_items: [
-              { key: 'processed', label: '已完成', value: processed, tone: 'success' },
-              { key: 'remaining', label: '待处理', value: Math.max(0, total - processed) },
+              { key: 'success', label: '保存成功', value: saveSucceeded, tone: 'success' },
+              { key: 'pending', label: '待处理', value: remaining },
               { key: 'added', label: '新增', value: batchAdded },
               { key: 'skipped', label: '跳过', value: batchSkipped },
               { key: 'failed', label: '失败', value: batchFailed, tone: 'danger' },
@@ -475,17 +477,40 @@ export function useAccountImportRuntime(options: AccountImportRuntimeOptions) {
           processed: 0,
           stage: 'sync_accounts',
           stage_label: '同步账号与额度',
+          status_label: `保存完成，开始同步 ${importedAccountIds.length} 个账号`,
+          summary_items: [
+            { key: 'success', label: '保存成功', value: added + skipped, tone: 'success' },
+            { key: 'pending', label: '待同步', value: importedAccountIds.length },
+            { key: 'failed', label: '失败', value: batchFailed, tone: 'danger' },
+          ],
         })
         const syncResult = await accountsApi.syncAccountsWithProgress(
           importedAccountIds,
           (progress) => {
+            const syncProcessed = Math.max(0, Number(progress.processed || 0))
+            const processed = Math.min(total, batchFailed + syncProcessed)
+            const remaining = Math.max(0, total - processed)
+            const syncSucceeded = Number(
+              progress.summary_items?.find((item) => item.key === 'success')?.value
+                ?? progress.result?.synced
+                ?? 0,
+            )
+            const syncFailed = Number(
+              progress.summary_items?.find((item) => item.key === 'failed')?.value || 0,
+            )
             options.bulkProgress.update({
               ...progress,
               total,
-              processed: Math.min(total, Number(progress.processed || 0)),
+              processed,
               done: false,
               stage: 'sync_accounts',
               stage_label: '同步账号与额度',
+              status_label: `同步成功 ${syncSucceeded}，待处理 ${remaining}`,
+              summary_items: [
+                { key: 'success', label: '同步成功', value: syncSucceeded, tone: 'success' },
+                { key: 'pending', label: '待处理', value: remaining },
+                { key: 'failed', label: '失败', value: batchFailed + syncFailed, tone: 'danger' },
+              ],
             })
           },
           importedAccountIds.length,
@@ -505,6 +530,16 @@ export function useAccountImportRuntime(options: AccountImportRuntimeOptions) {
         stage: 'completed',
         stage_label: '完成',
         import_result: importResult,
+        summary_items: [
+          {
+            key: 'success',
+            label: syncAfterImport ? '同步成功' : '保存成功',
+            value: syncAfterImport ? synced : added + skipped,
+            tone: 'success',
+          },
+          { key: 'pending', label: '待处理', value: 0 },
+          { key: 'failed', label: '失败', value: errors.length, tone: 'danger' },
+        ],
       })
       refreshAccountListInBackground()
       return { ...importResult, errors, importedAccountIds }

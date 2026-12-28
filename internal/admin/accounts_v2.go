@@ -197,10 +197,6 @@ func (h *Handler) resolveSelection(body map[string]any) ([]accountTarget, []map[
 			scope.Mode = "all"
 		}
 	}
-	items, err := h.store.ListUpstreamAccounts()
-	if err != nil {
-		return nil, nil, err
-	}
 	selected := map[string]bool{}
 	for _, id := range scope.AccountIDs {
 		selected[id] = true
@@ -211,7 +207,7 @@ func (h *Handler) resolveSelection(body map[string]any) ([]accountTarget, []map[
 	}
 	targets := []accountTarget{}
 	found := map[string]bool{}
-	for _, item := range items {
+	err := h.store.ForEachUpstreamAccount(context.Background(), func(item UpstreamAccount) error {
 		projection := h.store.accountProjection(item)
 		include := false
 		switch scope.Mode {
@@ -241,6 +237,10 @@ func (h *Handler) resolveSelection(body map[string]any) ([]accountTarget, []map[
 			targets = append(targets, accountTarget{Account: item, Projection: projection})
 			found[item.ManagementID] = true
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
 	}
 	missing := []map[string]string{}
 	for _, id := range scope.AccountIDs {
@@ -316,44 +316,49 @@ func (h *Handler) importAccounts(w http.ResponseWriter, r *http.Request) {
 	items := []map[string]any{}
 	added, skipped, synced := 0, 0, 0
 	errorsList := []map[string]string{}
-	saved := []UpstreamAccount{}
 	updatedIDs := []string{}
-	for _, target := range targets {
-		if input.TargetGroupID != nil {
-			groupID := strings.TrimSpace(*input.TargetGroupID)
-			if groupID == "__ungrouped__" {
-				groupID = ""
+	savedAccounts := []UpstreamAccount{}
+	effective, _, _, _ := h.store.settingsSnapshot()
+	concurrency := toInt(effective["account_processing_concurrency"], 30)
+	if concurrency < 1 {
+		concurrency = 1
+	}
+	for start := 0; start < len(targets); start += upstreamAccountBatchSize {
+		end := min(start+upstreamAccountBatchSize, len(targets))
+		batch := make([]upstreamAccountImportInput, 0, end-start)
+		for _, target := range targets[start:end] {
+			if input.TargetGroupID != nil {
+				groupID := strings.TrimSpace(*input.TargetGroupID)
+				if groupID == "__ungrouped__" {
+					groupID = ""
+				}
+				target.data["group_id"] = groupID
 			}
-			target.data["group_id"] = groupID
+			batch = append(batch, upstreamAccountImportInput{Token: target.token, Data: target.data})
 		}
-		account, inserted, err := h.store.SaveUpstreamAccount(target.token, target.data)
+		results, err := h.store.SaveUpstreamAccountBatch(batch)
 		if err != nil {
-			errorsList = append(errorsList, map[string]string{"id": managementIDForToken(target.token), "code": "import_failed", "message": err.Error()})
+			for _, target := range targets[start:end] {
+				errorsList = append(errorsList, map[string]string{"id": managementIDForToken(target.token), "code": "import_failed", "message": err.Error()})
+			}
 			continue
 		}
-		if inserted {
-			added++
-		} else {
-			skipped++
+		for _, result := range results {
+			if result.Inserted {
+				added++
+			} else {
+				skipped++
+			}
+			savedAccounts = append(savedAccounts, result.Account)
+			updatedIDs = append(updatedIDs, result.Account.ManagementID)
 		}
-		if syncAfter || input.ReturnItems {
-			saved = append(saved, account)
-		}
-		updatedIDs = append(updatedIDs, account.ManagementID)
 	}
-	if syncAfter && len(saved) > 0 {
-		effective, _, _, _ := h.store.settingsSnapshot()
-		concurrency := toInt(effective["account_processing_concurrency"], 30)
-		if concurrency < 1 {
-			concurrency = 1
-		}
-		if concurrency > len(saved) {
-			concurrency = len(saved)
-		}
-		sem := make(chan struct{}, concurrency)
+	if syncAfter && len(savedAccounts) > 0 {
+		batchConcurrency := min(concurrency, len(savedAccounts))
+		sem := make(chan struct{}, batchConcurrency)
 		var waitGroup sync.WaitGroup
 		var resultMu sync.Mutex
-		for index := range saved {
+		for _, account := range savedAccounts {
 			waitGroup.Add(1)
 			sem <- struct{}{}
 			go func(account UpstreamAccount) {
@@ -367,16 +372,26 @@ func (h *Handler) importAccounts(w http.ResponseWriter, r *http.Request) {
 				} else {
 					synced++
 				}
-			}(saved[index])
+			}(account)
 		}
 		waitGroup.Wait()
 	}
 	if input.ReturnItems {
-		for _, account := range saved {
-			if updated, err := h.store.GetUpstreamAccount(account.ManagementID); err == nil {
-				account = updated
+		for start := 0; start < len(savedAccounts); start += upstreamAccountBatchSize {
+			end := min(start+upstreamAccountBatchSize, len(savedAccounts))
+			ids := make([]string, 0, end-start)
+			for _, account := range savedAccounts[start:end] {
+				ids = append(ids, account.ManagementID)
 			}
-			items = append(items, h.store.accountProjection(account))
+			updated, err := h.store.GetUpstreamAccountsByIDs(ids)
+			for _, account := range savedAccounts[start:end] {
+				if err == nil {
+					if current, ok := updated[account.ManagementID]; ok {
+						account = current
+					}
+				}
+				items = append(items, h.store.accountProjection(account))
+			}
 		}
 	}
 	payload := accountMutationPayload(added, skipped, synced, 0, 0, len(errorsList), items, updatedIDs, errorsList, "导入完成", "账号导入完成")
@@ -426,13 +441,19 @@ func (h *Handler) deleteAccounts(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "没有找到可删除的账号"})
 		return
 	}
-	removedIDs := []string{}
-	for _, target := range targets {
-		if err := h.store.DeleteUpstreamAccount(target.Account.ManagementID); err != nil {
+	removedIDs := make([]string, 0, len(targets))
+	for start := 0; start < len(targets); start += upstreamAccountBatchSize {
+		end := min(start+upstreamAccountBatchSize, len(targets))
+		ids := make([]string, 0, end-start)
+		for _, target := range targets[start:end] {
+			ids = append(ids, target.Account.ManagementID)
+		}
+		deleted, err := h.store.DeleteUpstreamAccountBatch(ids)
+		if err != nil {
 			writeStoreError(w, err)
 			return
 		}
-		removedIDs = append(removedIDs, target.Account.ManagementID)
+		removedIDs = append(removedIDs, deleted...)
 	}
 	payload := accountMutationPayload(0, 0, 0, 0, 0, len(removedIDs), nil, []string{}, []map[string]string{}, "删除完成", "账号已删除")
 	payload["removed_ids"] = removedIDs
@@ -650,14 +671,19 @@ func (h *Handler) batchUpdateAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	ids := make([]string, 0, len(targets))
 	for _, target := range targets {
-		target.Account.Data["status"] = status
-		if err := h.store.updateUpstreamAccount(target.Account.ManagementID, target.Account.AccessToken, target.Account.RefreshToken, target.Account.Data); err != nil {
+		ids = append(ids, target.Account.ManagementID)
+	}
+	updatedIDs := make([]string, 0, len(ids))
+	for start := 0; start < len(ids); start += upstreamAccountBatchSize {
+		end := min(start+upstreamAccountBatchSize, len(ids))
+		updated, _, err := h.store.BatchUpdateUpstreamAccountStatus(ids[start:end], status)
+		if err != nil {
 			writeStoreError(w, err)
 			return
 		}
-		ids = append(ids, target.Account.ManagementID)
+		updatedIDs = append(updatedIDs, updated...)
 	}
-	payload := accountMutationPayload(0, 0, 0, 0, len(ids), 0, nil, ids, []map[string]string{}, "更新完成", "账号状态已更新")
+	payload := accountMutationPayload(0, 0, 0, 0, len(updatedIDs), 0, nil, updatedIDs, []map[string]string{}, "更新完成", "账号状态已更新")
 	payload["status"] = status
 	writeJSON(w, http.StatusOK, payload)
 }
@@ -693,17 +719,22 @@ func (h *Handler) bindAccountsGroup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	ids := []string{}
+	ids := make([]string, 0, len(targets))
 	for _, target := range targets {
-		target.Account.Data["group_id"] = groupID
-		if err := h.store.updateUpstreamAccount(target.Account.ManagementID, target.Account.AccessToken, target.Account.RefreshToken, target.Account.Data); err != nil {
+		ids = append(ids, target.Account.ManagementID)
+	}
+	updatedIDs := make([]string, 0, len(ids))
+	for start := 0; start < len(ids); start += upstreamAccountBatchSize {
+		end := min(start+upstreamAccountBatchSize, len(ids))
+		updated, _, err := h.store.BatchUpdateUpstreamAccountGroup(ids[start:end], groupID)
+		if err != nil {
 			writeStoreError(w, err)
 			return
 		}
-		ids = append(ids, target.Account.ManagementID)
+		updatedIDs = append(updatedIDs, updated...)
 	}
 	groups, _ := h.store.ListAccountGroups()
-	payload := accountMutationPayload(0, 0, 0, 0, len(ids), 0, nil, ids, []map[string]string{}, "分组已更新", "账号分组已更新")
+	payload := accountMutationPayload(0, 0, 0, 0, len(updatedIDs), 0, nil, updatedIDs, []map[string]string{}, "分组已更新", "账号分组已更新")
 	payload["group_id"] = groupID
 	payload["groups"] = groups
 	writeJSON(w, http.StatusOK, payload)
@@ -723,15 +754,25 @@ func (h *Handler) importCleanup(w http.ResponseWriter, r *http.Request) {
 	if value, ok := body["auto_remove_rate_limited_accounts"].(bool); ok {
 		removeRate = value
 	}
-	items, _ := h.store.ListUpstreamAccounts()
-	removedIDs := []string{}
-	for _, account := range items {
+	removeIDs := make([]string, 0)
+	scanErr := h.store.ForEachUpstreamAccount(r.Context(), func(account UpstreamAccount) error {
 		projection := h.store.accountProjection(account)
 		category := projection["status_category"]
 		if category == "abnormal" && removeInvalid || category == "limited" && removeRate {
-			if h.store.DeleteUpstreamAccount(account.ManagementID) == nil {
-				removedIDs = append(removedIDs, account.ManagementID)
-			}
+			removeIDs = append(removeIDs, account.ManagementID)
+		}
+		return nil
+	})
+	if scanErr != nil {
+		writeStoreError(w, scanErr)
+		return
+	}
+	removedIDs := make([]string, 0, len(removeIDs))
+	for start := 0; start < len(removeIDs); start += upstreamAccountBatchSize {
+		end := min(start+upstreamAccountBatchSize, len(removeIDs))
+		deleted, err := h.store.DeleteUpstreamAccountBatch(removeIDs[start:end])
+		if err == nil {
+			removedIDs = append(removedIDs, deleted...)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"removed": len(removedIDs), "removed_ids": removedIDs, "errors": []any{}, "status_label": "清理完成", "tone": "success", "message": "账号清理完成"})
@@ -751,59 +792,126 @@ func (h *Handler) accountRemoteOperation(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "没有有效账号", "errors": missing})
 		return
 	}
-	synced, refreshed := 0, 0
-	errorsList := []map[string]string{}
-	updatedIDs := []string{}
-	effective, _, _, _ := h.store.settingsSnapshot()
-	concurrency := toInt(effective["account_processing_concurrency"], 30)
-	if concurrency < 1 {
-		concurrency = 1
+	operationPath := r.URL.Path
+	progressID := newID("op_")
+	total := len(targets) + len(missing)
+	initialErrors := append([]map[string]string(nil), missing...)
+	initial := accountMutationPayload(0, 0, 0, 0, 0, 0, nil, nil, initialErrors, "等待处理", "账号同步任务已进入队列")
+	initial["progress_id"] = progressID
+	initial["total"] = total
+	initial["processed"] = len(missing)
+	initial["done"] = false
+	initial["stage"] = "sync_accounts"
+	initial["stage_label"] = "同步账号与额度"
+	initial["poll_timeout_seconds"] = 300
+	initial["summary_items"] = []any{
+		map[string]any{"key": "success", "label": "成功", "value": 0, "tone": "success"},
+		map[string]any{"key": "pending", "label": "待处理", "value": len(targets)},
+		map[string]any{"key": "failed", "label": "失败", "value": len(missing), "tone": "danger"},
 	}
-	if concurrency > len(targets) {
-		concurrency = len(targets)
-	}
-	sem := make(chan struct{}, concurrency)
-	var waitGroup sync.WaitGroup
-	var resultMu sync.Mutex
-	for _, target := range targets {
-		waitGroup.Add(1)
-		sem <- struct{}{}
-		go func(item accountTarget) {
-			defer waitGroup.Done()
-			defer func() { <-sem }()
-			account := item.Account
-			var opErr error
-			switch r.URL.Path {
-			case "/api/accounts/refresh-access-token":
-				opErr = h.refreshAccountToken(&account)
-			case "/api/accounts/refresh":
-				opErr = h.syncAccount(&account)
-			default:
-				opErr = h.syncAccount(&account)
-			}
+	h.storeAccountProgress(progressID, initial)
+
+	go func() {
+		synced, refreshed := 0, 0
+		errorsList := append([]map[string]string(nil), missing...)
+		updatedIDs := []string{}
+		processed := len(missing)
+		effective, _, _, _ := h.store.settingsSnapshot()
+		concurrency := toInt(effective["account_processing_concurrency"], 30)
+		if concurrency < 1 {
+			concurrency = 1
+		}
+		if concurrency > len(targets) {
+			concurrency = len(targets)
+		}
+		sem := make(chan struct{}, concurrency)
+		var waitGroup sync.WaitGroup
+		var resultMu sync.Mutex
+		lastPublished := time.Now()
+		completedSincePublish := 0
+		events := make([]map[string]any, 0, min(total, 500))
+		publish := func(force, done bool) {
 			resultMu.Lock()
 			defer resultMu.Unlock()
-			if opErr != nil {
-				errorsList = append(errorsList, map[string]string{"id": account.ManagementID, "code": "remote_failed", "message": opErr.Error()})
+			if !force && completedSincePublish < 20 && time.Since(lastPublished) < 250*time.Millisecond {
 				return
 			}
-			if r.URL.Path == "/api/accounts/refresh-access-token" {
-				refreshed++
-			} else {
-				synced++
+			label := "同步账号与额度"
+			message := fmt.Sprintf("已完成 %d / %d，待处理 %d", processed, total, max(0, total-processed))
+			if done {
+				label = "操作完成"
+				message = fmt.Sprintf("已同步 %d 个账号，刷新令牌 %d 个", synced, refreshed)
 			}
-			updatedIDs = append(updatedIDs, account.ManagementID)
-		}(target)
-	}
-	waitGroup.Wait()
-	payload := accountMutationPayload(0, 0, synced, refreshed, 0, 0, nil, updatedIDs, errorsList, "操作完成", fmt.Sprintf("已同步 %d 个账号，刷新令牌 %d 个", synced, refreshed))
-	progressID := newID("op_")
-	payload["progress_id"] = progressID
-	payload["total"] = len(targets) + len(missing)
-	payload["processed"] = len(targets) + len(missing)
-	payload["done"] = true
-	h.storeAccountProgress(progressID, payload)
-	writeJSON(w, http.StatusOK, payload)
+			payload := accountMutationPayload(0, 0, synced, refreshed, 0, 0, nil,
+				append([]string(nil), updatedIDs...), append([]map[string]string(nil), errorsList...), label, message)
+			payload["progress_id"] = progressID
+			payload["total"] = total
+			payload["processed"] = processed
+			payload["done"] = done
+			payload["stage"] = map[bool]string{true: "completed", false: "sync_accounts"}[done]
+			payload["stage_label"] = map[bool]string{true: "完成", false: "同步账号与额度"}[done]
+			payload["poll_timeout_seconds"] = 300
+			successCount := synced
+			if operationPath == "/api/accounts/refresh-access-token" {
+				successCount = refreshed
+			}
+			payload["status_label"] = fmt.Sprintf("成功 %d，待处理 %d", successCount, max(0, total-processed))
+			if done {
+				payload["status_label"] = "操作完成"
+			}
+			payload["summary_items"] = []any{
+				map[string]any{"key": "success", "label": "成功", "value": successCount, "tone": "success"},
+				map[string]any{"key": "pending", "label": "待处理", "value": max(0, total-processed)},
+				map[string]any{"key": "failed", "label": "失败", "value": len(errorsList), "tone": "danger"},
+			}
+			if done {
+				payload["result"] = map[string]any{
+					"done": true, "synced": synced, "refreshed": refreshed,
+					"updated_ids": append([]string(nil), updatedIDs...), "removed_ids": []string{},
+					"errors": append([]map[string]string(nil), errorsList...),
+				}
+			}
+			h.storeAccountProgress(progressID, payload)
+			completedSincePublish = 0
+			lastPublished = time.Now()
+		}
+
+		for start := 0; start < len(targets); start += upstreamAccountBatchSize {
+			end := min(start+upstreamAccountBatchSize, len(targets))
+			for _, target := range targets[start:end] {
+				waitGroup.Add(1)
+				sem <- struct{}{}
+				go func(item accountTarget) {
+					defer waitGroup.Done()
+					defer func() { <-sem }()
+					account := item.Account
+					var opErr error
+					if operationPath == "/api/accounts/refresh-access-token" {
+						opErr = h.refreshAccountToken(&account)
+					} else {
+						opErr = h.syncAccount(&account)
+					}
+					resultMu.Lock()
+					if opErr != nil {
+						errorsList = append(errorsList, map[string]string{"id": account.ManagementID, "code": "remote_failed", "message": opErr.Error()})
+					} else if operationPath == "/api/accounts/refresh-access-token" {
+						refreshed++
+						updatedIDs = append(updatedIDs, account.ManagementID)
+					} else {
+						synced++
+						updatedIDs = append(updatedIDs, account.ManagementID)
+					}
+					processed++
+					completedSincePublish++
+					resultMu.Unlock()
+					publish(false, false)
+				}(target)
+			}
+			waitGroup.Wait()
+		}
+		publish(true, true)
+	}()
+	writeJSON(w, http.StatusOK, initial)
 }
 
 func (h *Handler) storeAccountProgress(id string, payload map[string]any) {
@@ -1671,27 +1779,42 @@ func (h *Handler) runSessionAutoImport(stored, settings map[string]any) error {
 	if err := json.Unmarshal(data, &payload); err != nil || !payload.OK {
 		return errors.New("账号池 API 响应无效")
 	}
-	added, skipped, synced := 0, 0, 0
+	added, skipped, synced, failed := 0, 0, 0, 0
+	imports := make([]upstreamAccountImportInput, 0, len(payload.Accounts))
 	for _, raw := range payload.Accounts {
 		credentials := importCredentials(raw)
 		token := credentials["access_token"]
 		if token == "" {
+			failed++
 			continue
 		}
-		account, inserted, err := h.store.SaveUpstreamAccount(token, normalizeImportedAccountData(raw, false))
+		imports = append(imports, upstreamAccountImportInput{Token: token, Data: normalizeImportedAccountData(raw, false)})
+	}
+	for start := 0; start < len(imports); start += upstreamAccountBatchSize {
+		end := min(start+upstreamAccountBatchSize, len(imports))
+		results, err := h.store.SaveUpstreamAccountBatch(imports[start:end])
 		if err != nil {
+			failed += end - start
 			continue
 		}
-		if inserted {
-			added++
-		} else {
-			skipped++
-		}
-		if h.syncAccount(&account) == nil {
-			synced++
+		for _, result := range results {
+			if result.Inserted {
+				added++
+			} else {
+				skipped++
+			}
+			if h.syncAccount(&result.Account) == nil {
+				synced++
+			} else {
+				failed++
+			}
 		}
 	}
-	lastRun := map[string]any{"started_at": time.Now().UTC().Format(time.RFC3339Nano), "ended_at": time.Now().UTC().Format(time.RFC3339Nano), "fetched": len(payload.Accounts), "added": added, "skipped": skipped, "synced": synced, "failed": 0, "error": ""}
+	errorMessage := ""
+	if failed > 0 {
+		errorMessage = "部分账号导入或同步失败"
+	}
+	lastRun := map[string]any{"started_at": time.Now().UTC().Format(time.RFC3339Nano), "ended_at": time.Now().UTC().Format(time.RFC3339Nano), "fetched": len(payload.Accounts), "added": added, "skipped": skipped, "synced": synced, "failed": failed, "error": errorMessage}
 	stored["session_json_auto_import_last_run"] = lastRun
 	return h.store.saveStoredSettings(stored)
 }

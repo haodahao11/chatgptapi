@@ -17,6 +17,23 @@ import (
 	"time"
 )
 
+const upstreamAccountBatchSize = 128
+
+type upstreamAccountImportInput struct {
+	Token string
+	Data  map[string]any
+}
+
+type upstreamAccountSaveResult struct {
+	Account  UpstreamAccount
+	Inserted bool
+}
+
+type upstreamAccountSQLExecutor interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
 type AccountGroup struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`
@@ -74,6 +91,9 @@ func (s *Store) listAccountGroups(includeAccountCounts bool) ([]AccountGroup, er
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	hasDefault := false
 	for _, group := range groups {
 		if group.ID == "__ungrouped__" {
@@ -88,18 +108,25 @@ func (s *Store) listAccountGroups(includeAccountCounts bool) ([]AccountGroup, er
 		})
 	}
 	if includeAccountCounts {
-		accounts, err := s.ListUpstreamAccounts()
+		countRows, err := s.db.Query(`SELECT CASE WHEN json_valid(data)=1 THEN COALESCE(NULLIF(json_extract(data,'$.group_id'),''),'__ungrouped__') ELSE '__ungrouped__' END,COUNT(*) FROM upstream_accounts GROUP BY 1`)
 		if err != nil {
 			return nil, err
 		}
 		counts := make(map[string]int)
-		for _, account := range accounts {
-			groupID := accountText(account.Data, "group_id")
-			if groupID == "" {
-				groupID = "__ungrouped__"
+		for countRows.Next() {
+			var groupID string
+			var count int
+			if err := countRows.Scan(&groupID, &count); err != nil {
+				countRows.Close()
+				return nil, err
 			}
-			counts[groupID]++
+			counts[groupID] = count
 		}
+		if err := countRows.Err(); err != nil {
+			countRows.Close()
+			return nil, err
+		}
+		countRows.Close()
 		for index := range groups {
 			groups[index].AccountCount = counts[groups[index].ID]
 		}
@@ -156,14 +183,12 @@ func (s *Store) DeleteAccountGroup(id string) error {
 	if id == "" || id == "__ungrouped__" {
 		return errors.New("默认分组不能删除")
 	}
-	accounts, err := s.ListUpstreamAccounts()
-	if err != nil {
+	var accountCount int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM upstream_accounts WHERE json_valid(data)=0 OR (json_valid(data)=1 AND COALESCE(NULLIF(json_extract(data,'$.group_id'),''),'__ungrouped__')=?)`, id).Scan(&accountCount); err != nil {
 		return err
 	}
-	for _, account := range accounts {
-		if accountText(account.Data, "group_id") == id {
-			return errors.New("该分组中有账号，请先移到其他分组后再删除")
-		}
+	if accountCount > 0 {
+		return errors.New("该分组中有账号，请先移到其他分组后再删除")
 	}
 	result, err := s.db.Exec(`DELETE FROM account_groups WHERE id=?`, id)
 	if err != nil {
@@ -613,6 +638,7 @@ func nullableAccountTimestamp(value int64) any {
 // UpstreamAccount 保存本地账号原始业务数据。凭据只用于 Go 服务本地调度，
 // 不直接作为管理列表响应的一部分。
 type UpstreamAccount struct {
+	RowID        int64          `json:"-"`
 	ManagementID string         `json:"management_id"`
 	AccessToken  string         `json:"access_token"`
 	RefreshToken string         `json:"refresh_token,omitempty"`
@@ -627,6 +653,10 @@ func managementIDForToken(token string) string {
 }
 
 func (s *Store) SaveUpstreamAccount(token string, data map[string]any) (UpstreamAccount, bool, error) {
+	return saveUpstreamAccount(s.db, token, data)
+}
+
+func saveUpstreamAccount(db upstreamAccountSQLExecutor, token string, data map[string]any) (UpstreamAccount, bool, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return UpstreamAccount{}, false, errors.New("Access Token 不能为空")
@@ -642,7 +672,10 @@ func (s *Store) SaveUpstreamAccount(token string, data map[string]any) (Upstream
 	// 这样普通 JSON、完整备份和远程导入都不会因为字段缺失而清空账号生命周期。
 	managementID := managementIDForToken(token)
 	var existingData map[string]any
-	if encodedExisting := ""; s.db.QueryRow(`SELECT data FROM upstream_accounts WHERE management_id=?`, managementID).Scan(&encodedExisting) == nil {
+	var existingCreatedAt string
+	encodedExisting := ""
+	lookupErr := db.QueryRow(`SELECT data,created_at FROM upstream_accounts WHERE management_id=?`, managementID).Scan(&encodedExisting, &existingCreatedAt)
+	if lookupErr == nil {
 		_ = json.Unmarshal([]byte(encodedExisting), &existingData)
 		if existingData != nil {
 			merged := make(map[string]any, len(existingData)+len(copyData))
@@ -654,6 +687,8 @@ func (s *Store) SaveUpstreamAccount(token string, data map[string]any) (Upstream
 			}
 			copyData = merged
 		}
+	} else if !errors.Is(lookupErr, sql.ErrNoRows) {
+		return UpstreamAccount{}, false, fmt.Errorf("读取已有账号失败：%w", lookupErr)
 	}
 	copyData["access_token"] = token
 	if _, exists := copyData["status"]; !exists {
@@ -675,7 +710,21 @@ func (s *Store) SaveUpstreamAccount(token string, data map[string]any) (Upstream
 	}
 	refreshToken, _ := copyData["refresh_token"].(string)
 	now := time.Now().UTC().Format(time.RFC3339)
-	result, err := s.db.Exec(`INSERT OR IGNORE INTO upstream_accounts(management_id,access_token,refresh_token,data,created_at,updated_at) VALUES(?,?,?,?,?,?)`, managementID, token, refreshToken, string(encoded), now, now)
+	if lookupErr == nil {
+		updated, err := db.Exec(`UPDATE upstream_accounts SET access_token=?,refresh_token=?,data=?,updated_at=? WHERE management_id=?`, token, refreshToken, string(encoded), now, managementID)
+		if err != nil {
+			return UpstreamAccount{}, false, fmt.Errorf("保存账号失败：%w", err)
+		}
+		updatedCount, err := updated.RowsAffected()
+		if err != nil {
+			return UpstreamAccount{}, false, err
+		}
+		if updatedCount != 1 {
+			return UpstreamAccount{}, false, sql.ErrNoRows
+		}
+		return UpstreamAccount{ManagementID: managementID, AccessToken: token, RefreshToken: refreshToken, Data: copyData, CreatedAt: existingCreatedAt, UpdatedAt: now}, false, nil
+	}
+	result, err := db.Exec(`INSERT OR IGNORE INTO upstream_accounts(management_id,access_token,refresh_token,data,created_at,updated_at) VALUES(?,?,?,?,?,?)`, managementID, token, refreshToken, string(encoded), now, now)
 	if err != nil {
 		return UpstreamAccount{}, false, fmt.Errorf("保存账号失败：%w", err)
 	}
@@ -686,7 +735,7 @@ func (s *Store) SaveUpstreamAccount(token string, data map[string]any) (Upstream
 	if insertedCount == 1 {
 		return UpstreamAccount{ManagementID: managementID, AccessToken: token, RefreshToken: refreshToken, Data: copyData, CreatedAt: now, UpdatedAt: now}, true, nil
 	}
-	updated, err := s.db.Exec(`UPDATE upstream_accounts SET access_token=?,refresh_token=?,data=?,updated_at=? WHERE management_id=?`, token, refreshToken, string(encoded), now, managementID)
+	updated, err := db.Exec(`UPDATE upstream_accounts SET access_token=?,refresh_token=?,data=?,updated_at=? WHERE management_id=?`, token, refreshToken, string(encoded), now, managementID)
 	if err != nil {
 		return UpstreamAccount{}, false, fmt.Errorf("保存账号失败：%w", err)
 	}
@@ -697,15 +746,41 @@ func (s *Store) SaveUpstreamAccount(token string, data map[string]any) (Upstream
 	if updatedCount != 1 {
 		return UpstreamAccount{}, false, sql.ErrNoRows
 	}
-	var createdAt string
-	if err := s.db.QueryRow(`SELECT created_at FROM upstream_accounts WHERE management_id=?`, managementID).Scan(&createdAt); err != nil {
-		return UpstreamAccount{}, false, err
+	createdAt := existingCreatedAt
+	if createdAt == "" {
+		if err := db.QueryRow(`SELECT created_at FROM upstream_accounts WHERE management_id=?`, managementID).Scan(&createdAt); err != nil {
+			return UpstreamAccount{}, false, err
+		}
 	}
 	return UpstreamAccount{ManagementID: managementID, AccessToken: token, RefreshToken: refreshToken, Data: copyData, CreatedAt: createdAt, UpdatedAt: now}, false, nil
 }
 
+// SaveUpstreamAccountBatch 在一个小事务中保存一批导入账号，避免逐条提交造成写入高峰。
+func (s *Store) SaveUpstreamAccountBatch(inputs []upstreamAccountImportInput) ([]upstreamAccountSaveResult, error) {
+	if len(inputs) == 0 || len(inputs) > upstreamAccountBatchSize {
+		return nil, errors.New("账号导入批次大小无效")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	results := make([]upstreamAccountSaveResult, 0, len(inputs))
+	for _, input := range inputs {
+		account, inserted, err := saveUpstreamAccount(tx, input.Token, input.Data)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, upstreamAccountSaveResult{Account: account, Inserted: inserted})
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
 func (s *Store) ListUpstreamAccounts() ([]UpstreamAccount, error) {
-	rows, err := s.db.Query(`SELECT management_id,access_token,refresh_token,data,created_at,updated_at FROM upstream_accounts ORDER BY created_at DESC,management_id`)
+	rows, err := s.db.Query(`SELECT rowid,management_id,access_token,refresh_token,data,created_at,updated_at FROM upstream_accounts ORDER BY created_at ASC,rowid ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -714,7 +789,7 @@ func (s *Store) ListUpstreamAccounts() ([]UpstreamAccount, error) {
 	for rows.Next() {
 		var account UpstreamAccount
 		var encoded string
-		if err := rows.Scan(&account.ManagementID, &account.AccessToken, &account.RefreshToken, &encoded, &account.CreatedAt, &account.UpdatedAt); err != nil {
+		if err := rows.Scan(&account.RowID, &account.ManagementID, &account.AccessToken, &account.RefreshToken, &encoded, &account.CreatedAt, &account.UpdatedAt); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(encoded), &account.Data); err != nil {
@@ -727,7 +802,7 @@ func (s *Store) ListUpstreamAccounts() ([]UpstreamAccount, error) {
 
 // ListUpstreamAccountIDs 只读取账号标识，供后台巡检等需要逐条加载详情的任务使用。
 func (s *Store) ListUpstreamAccountIDs() ([]string, error) {
-	rows, err := s.db.Query(`SELECT management_id FROM upstream_accounts ORDER BY created_at DESC,management_id`)
+	rows, err := s.db.Query(`SELECT management_id FROM upstream_accounts ORDER BY created_at ASC,rowid ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -745,7 +820,7 @@ func (s *Store) ListUpstreamAccountIDs() ([]string, error) {
 
 // FindUpstreamAccountByScope 按来源和套餐查找第一个匹配账号，只保留当前扫描行。
 func (s *Store) FindUpstreamAccountByScope(source, plan string) (UpstreamAccount, bool, error) {
-	rows, err := s.db.Query(`SELECT management_id,access_token,refresh_token,data,created_at,updated_at FROM upstream_accounts ORDER BY created_at DESC,management_id`)
+	rows, err := s.db.Query(`SELECT rowid,management_id,access_token,refresh_token,data,created_at,updated_at FROM upstream_accounts ORDER BY created_at ASC,rowid ASC`)
 	if err != nil {
 		return UpstreamAccount{}, false, err
 	}
@@ -753,7 +828,7 @@ func (s *Store) FindUpstreamAccountByScope(source, plan string) (UpstreamAccount
 	for rows.Next() {
 		var account UpstreamAccount
 		var encoded string
-		if err := rows.Scan(&account.ManagementID, &account.AccessToken, &account.RefreshToken, &encoded, &account.CreatedAt, &account.UpdatedAt); err != nil {
+		if err := rows.Scan(&account.RowID, &account.ManagementID, &account.AccessToken, &account.RefreshToken, &encoded, &account.CreatedAt, &account.UpdatedAt); err != nil {
 			return UpstreamAccount{}, false, err
 		}
 		if err := json.Unmarshal([]byte(encoded), &account.Data); err != nil {
@@ -774,27 +849,62 @@ func (s *Store) FindUpstreamAccountByScope(source, plan string) (UpstreamAccount
 	return UpstreamAccount{}, false, rows.Err()
 }
 
-// ForEachUpstreamAccount 按数据库顺序逐条读取账号，避免列表投影为分页时同时保留全部账号对象。
-func (s *Store) ForEachUpstreamAccount(ctx context.Context, visit func(UpstreamAccount) error) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT management_id,access_token,refresh_token,data,created_at,updated_at FROM upstream_accounts ORDER BY created_at DESC,management_id`)
+// ListUpstreamAccountBatch 按创建时间和编号游标读取一页账号，供长任务分批遍历。
+func (s *Store) ListUpstreamAccountBatch(ctx context.Context, afterCreatedAt string, afterRowID int64, limit int) ([]UpstreamAccount, error) {
+	if limit < 1 || limit > upstreamAccountBatchSize {
+		limit = upstreamAccountBatchSize
+	}
+	query := `SELECT rowid,management_id,access_token,refresh_token,data,created_at,updated_at FROM upstream_accounts`
+	args := []any{}
+	if afterCreatedAt != "" || afterRowID > 0 {
+		query += ` WHERE created_at>? OR (created_at=? AND rowid>?)`
+		args = append(args, afterCreatedAt, afterCreatedAt, afterRowID)
+	}
+	query += ` ORDER BY created_at ASC,rowid ASC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
+	accounts := make([]UpstreamAccount, 0, limit)
 	for rows.Next() {
 		var account UpstreamAccount
 		var encoded string
-		if err := rows.Scan(&account.ManagementID, &account.AccessToken, &account.RefreshToken, &encoded, &account.CreatedAt, &account.UpdatedAt); err != nil {
-			return err
+		if err := rows.Scan(&account.RowID, &account.ManagementID, &account.AccessToken, &account.RefreshToken, &encoded, &account.CreatedAt, &account.UpdatedAt); err != nil {
+			return nil, err
 		}
 		if err := json.Unmarshal([]byte(encoded), &account.Data); err != nil {
-			return fmt.Errorf("账号 %s 数据损坏：%w", account.ManagementID, err)
+			return nil, fmt.Errorf("账号 %s 数据损坏：%w", account.ManagementID, err)
 		}
-		if err := visit(account); err != nil {
+		accounts = append(accounts, account)
+	}
+	return accounts, rows.Err()
+}
+
+// ForEachUpstreamAccount 每批读取有限账号并在读取结束后再调用处理器，避免长时间占用数据库游标。
+func (s *Store) ForEachUpstreamAccount(ctx context.Context, visit func(UpstreamAccount) error) error {
+	afterCreatedAt := ""
+	var afterRowID int64
+	for {
+		accounts, err := s.ListUpstreamAccountBatch(ctx, afterCreatedAt, afterRowID, upstreamAccountBatchSize)
+		if err != nil {
 			return err
 		}
+		if len(accounts) == 0 {
+			return nil
+		}
+		for _, account := range accounts {
+			if err := visit(account); err != nil {
+				return err
+			}
+		}
+		last := accounts[len(accounts)-1]
+		afterCreatedAt, afterRowID = last.CreatedAt, last.RowID
+		if len(accounts) < upstreamAccountBatchSize {
+			return nil
+		}
 	}
-	return rows.Err()
 }
 
 func (s *Store) GetUpstreamAccount(id string) (UpstreamAccount, error) {
@@ -808,6 +918,39 @@ func (s *Store) GetUpstreamAccount(id string) (UpstreamAccount, error) {
 		return UpstreamAccount{}, fmt.Errorf("账号数据损坏：%w", err)
 	}
 	return account, nil
+}
+
+// GetUpstreamAccountsByIDs 按编号一次读取有限数量账号，避免导入结果逐个查询。
+func (s *Store) GetUpstreamAccountsByIDs(ids []string) (map[string]UpstreamAccount, error) {
+	accounts := make(map[string]UpstreamAccount, len(ids))
+	if len(ids) == 0 {
+		return accounts, nil
+	}
+	if len(ids) > upstreamAccountBatchSize {
+		return nil, errors.New("账号读取批次大小无效")
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, len(ids))
+	for index, id := range ids {
+		args[index] = strings.ToLower(strings.TrimSpace(id))
+	}
+	rows, err := s.db.Query(`SELECT rowid,management_id,access_token,refresh_token,data,created_at,updated_at FROM upstream_accounts WHERE management_id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var account UpstreamAccount
+		var encoded string
+		if err := rows.Scan(&account.RowID, &account.ManagementID, &account.AccessToken, &account.RefreshToken, &encoded, &account.CreatedAt, &account.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(encoded), &account.Data); err != nil {
+			return nil, fmt.Errorf("账号 %s 数据损坏：%w", account.ManagementID, err)
+		}
+		accounts[account.ManagementID] = account
+	}
+	return accounts, rows.Err()
 }
 
 func (s *Store) GetUpstreamAccountByToken(token string) (UpstreamAccount, error) {
@@ -839,6 +982,96 @@ func (s *Store) DeleteUpstreamAccount(id string) error {
 	s.accountSyncLocks.Delete(id)
 	s.imageAccountSlots.Delete(id)
 	return nil
+}
+
+// DeleteUpstreamAccountBatch 在单个短事务中删除有限数量的账号。
+func (s *Store) DeleteUpstreamAccountBatch(ids []string) ([]string, error) {
+	uniqueIDs := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		id = strings.ToLower(strings.TrimSpace(id))
+		if id == "" {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	if len(uniqueIDs) == 0 {
+		return []string{}, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	deleted := make([]string, 0, len(uniqueIDs))
+	for _, id := range uniqueIDs {
+		result, err := tx.Exec(`DELETE FROM upstream_accounts WHERE management_id=?`, id)
+		if err != nil {
+			return nil, err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if count > 0 {
+			deleted = append(deleted, id)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	for _, id := range deleted {
+		s.accountSyncLocks.Delete(id)
+		s.imageAccountSlots.Delete(id)
+	}
+	return deleted, nil
+}
+
+// BatchUpdateUpstreamAccountGroup 在一个短事务中更新一批账号的分组。
+func (s *Store) BatchUpdateUpstreamAccountGroup(ids []string, groupID string) ([]string, []string, error) {
+	uniqueIDs := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		id = strings.ToLower(strings.TrimSpace(id))
+		if id == "" {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	updated, missing := make([]string, 0, len(uniqueIDs)), make([]string, 0)
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, id := range uniqueIDs {
+		result, err := tx.Exec(`UPDATE upstream_accounts SET data=json_set(data,'$.group_id',?),updated_at=? WHERE management_id=?`, groupID, now, id)
+		if err != nil {
+			return nil, nil, fmt.Errorf("更新账号 %s 分组失败：%w", id, err)
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return nil, nil, err
+		}
+		if count == 0 {
+			missing = append(missing, id)
+			continue
+		}
+		updated = append(updated, id)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return updated, missing, nil
 }
 
 func (s *Store) BatchUpdateUpstreamAccountStatus(ids []string, status string) ([]string, []string, error) {

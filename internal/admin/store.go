@@ -140,6 +140,7 @@ CREATE TABLE IF NOT EXISTS upstream_accounts (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_upstream_accounts_created_at ON upstream_accounts(created_at);
 CREATE TABLE IF NOT EXISTS account_groups (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,

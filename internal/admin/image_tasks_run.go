@@ -15,10 +15,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"chatgptapi/internal/logging"
@@ -779,8 +779,6 @@ func uploadTaskEditImages(ctx context.Context, client *chatgpt.Client, bodyFile,
 	return uploaded, nil
 }
 
-var imageTaskTargetRotation atomic.Uint64
-
 type imageUpstreamTarget struct {
 	BaseURL string
 	APIKey  string
@@ -793,6 +791,11 @@ func (h *Handler) imageUpstreamTargets() []imageUpstreamTarget {
 	targets := []imageUpstreamTarget{}
 	accounts, _ := h.store.ListUpstreamAccounts()
 	effective, _, _, _ := h.store.settingsSnapshot()
+	groupPriorities := make(map[string]int)
+	groups, _ := h.store.ListAccountGroupsWithoutCounts()
+	for _, group := range groups {
+		groupPriorities[group.ID] = group.Priority
+	}
 	for _, account := range accounts {
 		if status := accountText(account.Data, "status"); status == "禁用" || status == "异常" {
 			continue
@@ -833,21 +836,43 @@ func (h *Handler) imageUpstreamTargets() []imageUpstreamTarget {
 		}
 		targets = append(targets, imageUpstreamTarget{BaseURL: base, APIKey: account.AccessToken, Account: &item, Client: h.store.HTTPClientForAccount(&item, 10*time.Minute, false)})
 	}
+	sort.SliceStable(targets, func(i, j int) bool {
+		left, right := targets[i].Account, targets[j].Account
+		if left == nil || right == nil {
+			return left != nil
+		}
+		leftGroupID, rightGroupID := accountText(left.Data, "group_id"), accountText(right.Data, "group_id")
+		if leftGroupID == "" {
+			leftGroupID = "__ungrouped__"
+		}
+		if rightGroupID == "" {
+			rightGroupID = "__ungrouped__"
+		}
+		leftPriority, leftGrouped := groupPriorities[leftGroupID]
+		rightPriority, rightGrouped := groupPriorities[rightGroupID]
+		if !leftGrouped {
+			leftPriority = int(^uint(0) >> 1)
+		}
+		if !rightGrouped {
+			rightPriority = int(^uint(0) >> 1)
+		}
+		if leftPriority != rightPriority {
+			return leftPriority < rightPriority
+		}
+		if left.CreatedAt != right.CreatedAt {
+			return left.CreatedAt < right.CreatedAt
+		}
+		if left.RowID != right.RowID {
+			return left.RowID < right.RowID
+		}
+		return left.ManagementID < right.ManagementID
+	})
 	base := strings.TrimRight(strings.TrimSpace(os.Getenv("CHATGPT2API_GO_UPSTREAM_BASE_URL")), "/")
 	if base != "" {
 		if !strings.HasSuffix(base, "/v1") {
 			base += "/v1"
 		}
 		targets = append(targets, imageUpstreamTarget{BaseURL: base, APIKey: strings.TrimSpace(os.Getenv("CHATGPT2API_GO_UPSTREAM_API_KEY")), Client: h.store.HTTPClientDefault(10*time.Minute, false)})
-	}
-	if len(targets) > 1 {
-		shift := int(imageTaskTargetRotation.Add(1) % uint64(len(targets)))
-		if shift > 0 {
-			rotated := make([]imageUpstreamTarget, 0, len(targets))
-			rotated = append(rotated, targets[shift:]...)
-			rotated = append(rotated, targets[:shift]...)
-			targets = rotated
-		}
 	}
 	return targets
 }

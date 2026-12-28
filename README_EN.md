@@ -1,6 +1,6 @@
 # ChatGPTAPI Go
 
-Current release **v3.3.69** validates public API model requests against the system model catalog and uses the configured default when no model is supplied. It prioritizes the latest chat message, uses prior turns when relevant, and normalizes upstream structured fragments into readable responses. The console shows only the remaining User Key quota. Chat and image usage is settled after a successful response is written, while failed requests release their reservations.
+Current release **v3.3.70** processes account imports, inspections, synchronization, and management operations in batches. JSON imports save every batch before starting a unified quota synchronization phase, with separate save and sync progress in the console. Accounts are displayed oldest first, and earlier accounts are preferred for image generation. Public API model requests are validated against the system model catalog, with the configured default used when no model is supplied. Chat prioritizes the latest message, uses prior turns when relevant, and normalizes upstream structured fragments into readable responses. The console shows only the remaining User Key quota. Chat and image usage is settled after a successful response is written, while failed requests release their reservations.
 
 The Go rewrite of ChatGPTAPI. It provides an OpenAI-compatible API and the management console, including accounts, chat, image generation, logs, settings, user keys, and image storage.
 
@@ -24,6 +24,12 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 
 Useful flags include `--install-dir`, `--port`, `--thread-tokens`, `--auth-key`, `--image`, `--branch`, and `--disable-update`. Run with `--help` for the full list.
 
+## v3.3.70 Release notes
+
+- Account inspection, synchronization, imports, and management operations are processed in batches to reduce database and upstream request pressure with large account pools.
+- JSON imports finish all save batches before unified quota synchronization begins. The progress drawer shows saved, pending, synchronized, and failed counts.
+- Account lists show older accounts first. Image generation follows group priority and prefers older accounts within that order.
+
 ## v3.3.69 Release notes
 
 - Chat Completions, Responses, Messages, image generation and editing, and image generation through chat validate models against the system catalog. Unsupported models are rejected, and saving model settings refreshes the validation cache immediately.
@@ -31,7 +37,7 @@ Useful flags include `--install-dir`, `--port`, `--thread-tokens`, `--auth-key`,
 
 ## Batch account import and quota synchronization
 
-Account management supports batch import from plain JSON, full backups, Session, CPA, and Sub2API. The console automatically splits submissions into batches of at most 100 accounts and 4 MiB of request JSON. The server accepts management JSON bodies up to 32 MiB and returns HTTP 413 with a batching hint when the limit is exceeded.
+Account management supports batch import from plain JSON, full backups, Session, CPA, and Sub2API. The console automatically splits submissions into batches of at most 100 accounts and 4 MiB of request JSON. Plain JSON imports finish all save batches before starting quota synchronization and show both stages in the progress drawer. The server accepts management JSON bodies up to 32 MiB and returns HTTP 413 with a batching hint when the limit is exceeded. Account lists sort oldest first, and account selection follows group priority while preferring older accounts.
 
 Import records can store Access Token, Refresh Token, and ID Token at the root or inside `credentials`, `credential`, `tokens`, or `auth`. Imports can target an account group, with `__ungrouped__` representing the ungrouped state. Re-importing updates fields supplied by the new record while preserving existing quota, status, and runtime diagnostics.
 
