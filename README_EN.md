@@ -1,6 +1,6 @@
 # ChatGPTAPI Go
 
-Current release **v3.3.75** fixes known image quota display after settlement. Quota is reduced by the actual number of returned images, shows `0` when exhausted, and successful settlement preserves account status and restore timing. It also includes source-address-based failure throttling for console login and API-key authentication, and clear busy responses when the request queue is full. Image quota settlement preserves rate-limit state during an active recovery period, and the basic settings fields for per-request image count and task queue capacity have been reordered. Account imports, inspections, synchronization, and management operations are processed in batches. JSON imports save every batch before starting a unified quota synchronization phase, with separate save and sync progress in the console. Accounts are displayed oldest first, and earlier accounts are preferred for image generation. Public API model requests are validated against the system model catalog, with the configured default used when no model is supplied. Chat prioritizes the latest message, uses prior turns when relevant, and normalizes upstream structured fragments into readable responses. The console shows only the remaining User Key quota. Chat and image usage is settled after a successful response is written, while failed requests release their reservations.
+Current release **v3.3.76** fixes numeric `image_quota_unknown` values written by SQLite being misread as unknown by Go, so known image quotas remain visible after settlement. Quota is reduced by the actual number of returned images, shows `0` when exhausted, and successful settlement preserves account status and restore timing. It also includes source-address-based failure throttling for console login and API-key authentication, and clear busy responses when the request queue is full. Image quota settlement preserves rate-limit state during an active recovery period, and the basic settings fields for per-request image count and task queue capacity have been reordered. Account imports, inspections, synchronization, and management operations are processed in batches. JSON imports save every batch before starting a unified quota synchronization phase, with separate save and sync progress in the console. Accounts are displayed oldest first, and earlier accounts are preferred for image generation. Public API model requests are validated against the system model catalog, with the configured default used when no model is supplied. Chat prioritizes the latest message, uses prior turns when relevant, and normalizes upstream structured fragments into readable responses. The console shows only the remaining User Key quota. Chat and image usage is settled after a successful response is written, while failed requests release their reservations.
 
 The Go rewrite of ChatGPTAPI. It provides an OpenAI-compatible API and the management console, including accounts, chat, image generation, logs, settings, user keys, and image storage.
 
@@ -23,6 +23,11 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 ```
 
 Useful flags include `--install-dir`, `--port`, `--thread-tokens`, `--auth-key`, `--image`, `--branch`, and `--disable-update`. Run with `--help` for the full list.
+
+## v3.3.76 Release notes
+
+- Fixed numeric `image_quota_unknown` values written by SQLite being misread as unknown by Go, so known image quotas remain visible after settlement.
+- Boolean, numeric, and string account state values are parsed consistently for quota display and scheduling.
 
 ## v3.3.75 Release notes
 

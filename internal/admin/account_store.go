@@ -224,11 +224,38 @@ func accountInt(data map[string]any, key string, fallback int64) int64 {
 }
 
 func accountBool(data map[string]any, key string, fallback bool) bool {
-	value, ok := data[key].(bool)
-	if !ok {
+	// SQLite json_set 可能把布尔值读回为 0/1 数字，导入数据也可能使用字符串。
+	// 统一兼容这些表示，避免 image_quota_unknown=0 被误判为未知。
+	value, ok := data[key]
+	if !ok || value == nil {
 		return fallback
 	}
-	return value
+	switch typed := value.(type) {
+	case bool:
+		return typed
+	case float64:
+		return typed != 0
+	case float32:
+		return typed != 0
+	case int:
+		return typed != 0
+	case int64:
+		return typed != 0
+	case json.Number:
+		parsed, err := strconv.ParseFloat(string(typed), 64)
+		if err == nil {
+			return parsed != 0
+		}
+	case string:
+		text := strings.TrimSpace(typed)
+		if parsed, err := strconv.ParseBool(text); err == nil {
+			return parsed
+		}
+		if parsed, err := strconv.ParseFloat(text, 64); err == nil {
+			return parsed != 0
+		}
+	}
+	return fallback
 }
 
 func accountTokenTimestamps(token string) (int64, int64) {
