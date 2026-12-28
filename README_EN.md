@@ -1,6 +1,6 @@
 # ChatGPTAPI Go
 
-Current release **v3.3.68** prioritizes the latest chat message, uses prior turns when relevant, and normalizes upstream structured fragments into readable responses. The console shows only the remaining User Key quota. Chat and image usage is settled after a successful response is written, while failed requests release their reservations.
+Current release **v3.3.69** validates public API model requests against the system model catalog and uses the configured default when no model is supplied. It prioritizes the latest chat message, uses prior turns when relevant, and normalizes upstream structured fragments into readable responses. The console shows only the remaining User Key quota. Chat and image usage is settled after a successful response is written, while failed requests release their reservations.
 
 The Go rewrite of ChatGPTAPI. It provides an OpenAI-compatible API and the management console, including accounts, chat, image generation, logs, settings, user keys, and image storage.
 
@@ -23,6 +23,11 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 ```
 
 Useful flags include `--install-dir`, `--port`, `--thread-tokens`, `--auth-key`, `--image`, `--branch`, and `--disable-update`. Run with `--help` for the full list.
+
+## v3.3.69 Release notes
+
+- Chat Completions, Responses, Messages, image generation and editing, and image generation through chat validate models against the system catalog. Unsupported models are rejected, and saving model settings refreshes the validation cache immediately.
+- Streaming chat is charged after complete delivery and records content-policy violations for User Key cooldown. Image streams are charged only for images returned, and failed or empty results release the reservation.
 
 ## Batch account import and quota synchronization
 

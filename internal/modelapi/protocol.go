@@ -70,10 +70,21 @@ func (h *Handler) serveChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	modelKind := "chat"
+	if isImageChatRequest(payload) {
+		modelKind = "image"
+	}
 	model := strings.TrimSpace(fmt.Sprint(payload["model"]))
 	if model == "" || model == "<nil>" {
-		model = "auto"
+		model, err = h.defaultAPIModel(modelKind)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "读取系统默认对话模型失败")
+			return
+		}
 		payload["model"] = model
+	}
+	if !h.requireAPIModel(w, model, modelKind) {
+		return
 	}
 	done := h.registerActive("/v1/chat/completions", model, identity)
 	defer done()
@@ -91,7 +102,7 @@ func (h *Handler) serveChat(w http.ResponseWriter, r *http.Request) {
 		payload["messages"] = messages
 		body, _ = json.Marshal(payload)
 	}
-	if isImageChatRequest(payload) {
+	if modelKind == "image" {
 		h.handleImageChat(w, r, identity, payload, model, extractImageChatPrompt(payload), requestText, done)
 		return
 	}
@@ -146,8 +157,7 @@ func (h *Handler) serveChat(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	if stream {
 		done("upstream_streaming", "连接上游", "正在转发流式响应")
-		h.streamForward(w, r, identity, "/chat/completions", body, "application/json", "chat", model, requestText, quotaReservation, done, nil)
-		quotaSettled = true
+		_, quotaSettled = h.streamForward(w, r, identity, "/chat/completions", body, "application/json", "chat", model, requestText, quotaReservation, done, nil)
 		return
 	}
 	done("upstream_request", "请求上游", "正在等待上游响应")
@@ -229,9 +239,16 @@ func (h *Handler) serveResponses(w http.ResponseWriter, r *http.Request) {
 	body, _ := json.Marshal(payload)
 	model := strings.TrimSpace(fmt.Sprint(payload["model"]))
 	if model == "" || model == "<nil>" {
-		model = "auto"
+		model, err = h.defaultAPIModel("chat")
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "读取系统默认对话模型失败")
+			return
+		}
 		payload["model"] = model
 		body, _ = json.Marshal(payload)
+	}
+	if !h.requireAPIModel(w, model, "chat") {
+		return
 	}
 	done := h.registerActive("/v1/responses", model, identity)
 	defer done()
@@ -267,8 +284,7 @@ func (h *Handler) serveResponses(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	if stream, _ := payload["stream"].(bool); stream {
 		done("upstream_streaming", "连接上游", "正在转发流式响应")
-		h.streamForward(w, r, identity, "/responses", body, "application/json", "responses", model, requestText, quotaReservation, done, nil)
-		quotaSettled = true
+		_, quotaSettled = h.streamForward(w, r, identity, "/responses", body, "application/json", "responses", model, requestText, quotaReservation, done, nil)
 		return
 	}
 	done("upstream_request", "请求上游", "正在等待上游响应")
@@ -424,12 +440,23 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 				release()
 				if imageErr != nil {
 					statusCode, _, errorCode, message := imageProtocolError(imageErr)
+					policyFailure := admin.IsContentPolicyViolation(errorCode, message)
+					if policyFailure {
+						if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, message, fmt.Sprint(time.Now().UnixNano())); settleErr == nil {
+							quotaFinalized = true
+							message = h.appendUserKeyPolicyNotice(identity, message)
+						}
+					}
 					h.recordImageTargetResult(target, false, statusCode, imageErr.Error(), true)
-					h.recordCallWithMeta(identity, target, "/v1"+path, model, start, statusCode, "failed", message, requestText, "", nil, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), 0))
+					outcome := "failed"
+					if policyFailure {
+						outcome = "text_review"
+					}
+					h.recordCallWithMeta(identity, target, "/v1"+path, model, start, statusCode, outcome, message, requestText, "", nil, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), 0))
 					lastErr = imageErr
 					if statusCode == http.StatusBadRequest {
 						writeJSON(w, statusCode, map[string]any{"error": map[string]any{"message": message, "type": "invalid_request_error", "param": nil, "code": errorCode}})
-						return 0, false
+						return 0, quotaFinalized
 					}
 					continue
 				}
@@ -437,8 +464,24 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 				// 图片结果已经完成解析，尽快释放上游响应字节，避免流式响应组装期间继续持有大对象。
 				response.Body = nil
 				if processErr != nil {
+					statusCode, _, errorCode, message := imageProtocolError(processErr)
+					policyFailure := admin.IsContentPolicyViolation(errorCode, message)
+					if policyFailure {
+						if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, message, fmt.Sprint(time.Now().UnixNano())); settleErr == nil {
+							quotaFinalized = true
+							message = h.appendUserKeyPolicyNotice(identity, message)
+						}
+					}
 					h.recordImageTargetResult(target, false, http.StatusBadGateway, processErr.Error(), true)
-					h.recordCallWithMeta(identity, target, "/v1"+path, model, start, http.StatusBadGateway, "failed", processErr.Error(), requestText, "", imageURLs, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), len(imageURLs)))
+					outcome := "failed"
+					if policyFailure {
+						outcome = "text_review"
+					}
+					h.recordCallWithMeta(identity, target, "/v1"+path, model, start, statusCode, outcome, message, requestText, "", imageURLs, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), len(imageURLs)))
+					if policyFailure {
+						writeImageProtocolErrorWithMessage(w, processErr, message)
+						return 0, quotaFinalized
+					}
 					return 0, false
 				}
 				if len(imageURLs) == 0 {
@@ -501,9 +544,21 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 			}
 			if started {
 				if streamErr != nil {
+					statusCode, _, errorCode, message := textProtocolError(streamErr)
+					policyFailure := admin.IsContentPolicyViolation(errorCode, message)
+					if policyFailure {
+						if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, message, fmt.Sprint(time.Now().UnixNano())); settleErr == nil {
+							quotaFinalized = true
+							message = h.appendUserKeyPolicyNotice(identity, message)
+						}
+					}
 					h.recordImageTargetResult(target, false, statusCodeFromError(streamErr), streamErr.Error(), kind == "image")
-					h.recordCall(identity, target, "/v1"+path, model, start, 502, "failed", streamErr.Error(), requestText, "", nil)
-					return 0, false
+					outcome := "failed"
+					if policyFailure {
+						outcome = "text_review"
+					}
+					h.recordCall(identity, target, "/v1"+path, model, start, statusCode, outcome, message, requestText, "", nil)
+					return 0, quotaFinalized
 				}
 				h.recordImageTargetResult(target, true, http.StatusOK, "", kind == "image")
 				h.recordCall(identity, target, "/v1"+path, model, start, http.StatusOK, "success", "", requestText, "", nil)
@@ -515,12 +570,27 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 			}
 			lastErr = streamErr
 			if streamErr != nil {
-				statusCode, _, _, message := textProtocolError(streamErr)
+				statusCode, _, errorCode, message := textProtocolError(streamErr)
+				policyFailure := admin.IsContentPolicyViolation(errorCode, message)
+				if policyFailure {
+					if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, message, fmt.Sprint(time.Now().UnixNano())); settleErr == nil {
+						quotaFinalized = true
+						message = h.appendUserKeyPolicyNotice(identity, message)
+					}
+				}
 				h.recordImageTargetResult(target, false, statusCode, streamErr.Error(), kind == "image")
-				h.recordCall(identity, target, "/v1"+path, model, start, statusCode, "failed", message, requestText, "", nil)
+				outcome := "failed"
+				if policyFailure {
+					outcome = "text_review"
+				}
+				h.recordCall(identity, target, "/v1"+path, model, start, statusCode, outcome, message, requestText, "", nil)
 				if statusCode == http.StatusBadRequest {
-					writeTextProtocolError(w, streamErr)
-					return 0, false
+					if policyFailure {
+						writeTextProtocolErrorWithMessage(w, streamErr, message)
+					} else {
+						writeTextProtocolError(w, streamErr)
+					}
+					return 0, quotaFinalized
 				}
 			}
 			continue
@@ -572,6 +642,23 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 			lastErr = fmt.Errorf("上游返回 HTTP %d: %s", response.StatusCode, truncate(string(detail), 300))
 			h.recordImageTargetResult(target, false, response.StatusCode, string(detail), kind == "image")
 			if response.StatusCode == http.StatusBadRequest {
+				message := strings.TrimSpace(string(detail))
+				policyFailure := admin.IsContentPolicyViolation("", message)
+				if policyFailure {
+					if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, message, fmt.Sprint(time.Now().UnixNano())); settleErr == nil {
+						quotaFinalized = true
+						message = h.appendUserKeyPolicyNotice(identity, message)
+					}
+				}
+				outcome := "failed"
+				if policyFailure {
+					outcome = "text_review"
+				}
+				h.recordCallWithMeta(identity, target, "/v1"+path, model, start, response.StatusCode, outcome, message, requestText, string(detail), nil, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), 0))
+				if policyFailure {
+					writeError(w, response.StatusCode, message)
+					return 0, quotaFinalized
+				}
 				break
 			}
 			continue
@@ -649,14 +736,40 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 			h.recordCallWithMeta(identity, target, "/v1"+path, model, start, http.StatusBadGateway, "failed", streamErr.Error(), requestText, transcript.String(), imageURLs, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), imageCount))
 			return 0, false
 		}
+		transcriptText := transcript.String()
+		policyFailure := admin.IsContentPolicyViolation("", transcriptText)
+		if kind == "image" && imageCount > 0 {
+			policyFailure = false
+		}
 		if kind == "image" && imageCount == 0 {
 			message := "上游流式响应未返回图片"
+			if policyFailure {
+				if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, transcriptText, fmt.Sprint(time.Now().UnixNano())); settleErr == nil {
+					quotaFinalized = true
+					message = h.appendUserKeyPolicyNotice(identity, transcriptText)
+				}
+				h.recordImageTargetResult(target, true, response.StatusCode, "", true)
+				h.recordCallWithMeta(identity, target, "/v1"+path, model, start, response.StatusCode, "text_review", message, requestText, transcriptText, nil, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), 0))
+				return 0, quotaFinalized
+			}
 			h.recordImageTargetResult(target, false, http.StatusBadGateway, message, true)
-			h.recordCallWithMeta(identity, target, "/v1"+path, model, start, http.StatusBadGateway, "failed", message, requestText, transcript.String(), nil, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), 0))
+			h.recordCallWithMeta(identity, target, "/v1"+path, model, start, http.StatusBadGateway, "failed", message, requestText, transcriptText, nil, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), 0))
 			return 0, false
 		}
 		h.recordImageTargetResult(target, true, response.StatusCode, "", kind == "image")
-		h.recordCallWithMeta(identity, target, "/v1"+path, model, start, response.StatusCode, "success", "", requestText, transcript.String(), imageURLs, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), imageCount))
+		if policyFailure {
+			quotaFinalized = true
+			if err := h.settleDeliveredQuotaWithPolicy(quotaReservation, 1, true, transcriptText, fmt.Sprint(time.Now().UnixNano())); err != nil {
+				logging.Errorf("流式策略拒绝已返回，但用户密钥违规结算失败：%v", err)
+			} else {
+				message := h.appendUserKeyPolicyNotice(identity, transcriptText)
+				transcriptText = message
+			}
+			message := transcriptText
+			h.recordCallWithMeta(identity, target, "/v1"+path, model, start, response.StatusCode, "text_review", message, requestText, transcriptText, imageURLs, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), imageCount))
+			return imageCount, quotaFinalized
+		}
+		h.recordCallWithMeta(identity, target, "/v1"+path, model, start, response.StatusCode, "success", "", requestText, transcriptText, imageURLs, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), imageCount))
 		settleUnits := int64(1)
 		if kind == "image" && imageCount > 0 {
 			settleUnits = int64(imageCount)

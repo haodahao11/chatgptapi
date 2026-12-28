@@ -442,4 +442,16 @@ func (s *Store) APIModels() []string {
 	chat, image, _, _, _, _, _ := s.modelCatalogState()
 	return normalizeModelList(append(append([]string{}, chat...), image...))
 }
+
+// APIModelCatalog 返回公开 API 当前启用的对话和图片模型目录。
+func (s *Store) APIModelCatalog() (chat, image []string, defaultChat, defaultImage string, err error) {
+	chat, image, _, _, _, _, err = s.modelCatalogState()
+	if err != nil {
+		return nil, nil, "", "", err
+	}
+	defaultChat = defaultAPIChatModel(chat)
+	defaultImage = defaultAPIImageModel(image)
+	return chat, image, defaultChat, defaultImage, nil
+}
+
 func (s *Store) DataDirectory() string { return s.dataDirectory }

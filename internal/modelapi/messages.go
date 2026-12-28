@@ -32,7 +32,17 @@ func (h *Handler) serveMessages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求内容无效")
 		return
 	}
-	model := fmt.Sprint(input["model"])
+	model := strings.TrimSpace(fmt.Sprint(input["model"]))
+	if strings.TrimSpace(model) == "" || model == "<nil>" {
+		model, err = h.defaultAPIModel("chat")
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "读取系统默认对话模型失败")
+			return
+		}
+	}
+	if !h.requireAPIModel(w, model, "chat") {
+		return
+	}
 	messages := []any{}
 	if systemText := anthropicSystemText(input["system"]); systemText != "" {
 		messages = append(messages, map[string]any{"role": "system", "content": systemText})

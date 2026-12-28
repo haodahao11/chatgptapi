@@ -63,7 +63,20 @@ type Handler struct {
 	editableTaskDone    chan struct{}
 	targetRotation      atomic.Uint64
 	requestLimiter      *admin.RequestLimiter
+	modelCatalogMu      sync.RWMutex
+	modelCatalogRefresh sync.Mutex
+	modelCatalog        apiModelCatalogCache
 }
+
+type apiModelCatalogCache struct {
+	chat         map[string]struct{}
+	image        map[string]struct{}
+	defaultChat  string
+	defaultImage string
+	loadedAt     time.Time
+}
+
+const apiModelCatalogCacheTTL = 30 * time.Minute
 
 type editableTaskJob struct {
 	store   *admin.Store
@@ -215,7 +228,135 @@ func (h *Handler) SetStore(store *admin.Store) {
 			h.models = models
 			_ = h.rebuildModels()
 		}
+		_ = h.refreshAPIModelCatalog(store, true)
 	}
+}
+
+func (h *Handler) refreshAPIModelCatalog(store *admin.Store, force bool) error {
+	if store == nil {
+		return nil
+	}
+	h.modelCatalogRefresh.Lock()
+	defer h.modelCatalogRefresh.Unlock()
+	if !force {
+		h.modelCatalogMu.RLock()
+		fresh := !h.modelCatalog.loadedAt.IsZero() && time.Since(h.modelCatalog.loadedAt) < apiModelCatalogCacheTTL
+		h.modelCatalogMu.RUnlock()
+		if fresh {
+			return nil
+		}
+	}
+	chat, image, defaultChat, defaultImage, err := store.APIModelCatalog()
+	if err != nil {
+		return err
+	}
+	cache := apiModelCatalogCache{
+		chat:         make(map[string]struct{}, len(chat)),
+		image:        make(map[string]struct{}, len(image)),
+		defaultChat:  defaultChat,
+		defaultImage: defaultImage,
+		loadedAt:     time.Now(),
+	}
+	for _, model := range chat {
+		cache.chat[strings.TrimSpace(model)] = struct{}{}
+	}
+	for _, model := range image {
+		cache.image[strings.TrimSpace(model)] = struct{}{}
+	}
+	h.modelCatalogMu.Lock()
+	h.modelCatalog = cache
+	h.modelCatalogMu.Unlock()
+	return nil
+}
+
+func (h *Handler) apiModelEnabled(model, kind string) (bool, error) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return false, nil
+	}
+	h.modelCatalogMu.RLock()
+	cache := h.modelCatalog
+	if !cache.loadedAt.IsZero() && time.Since(cache.loadedAt) < apiModelCatalogCacheTTL {
+		_, chatEnabled := cache.chat[model]
+		_, imageEnabled := cache.image[model]
+		h.modelCatalogMu.RUnlock()
+		if kind == "image" {
+			return imageEnabled, nil
+		}
+		return chatEnabled, nil
+	}
+	h.modelCatalogMu.RUnlock()
+
+	h.mu.RLock()
+	store := h.store
+	h.mu.RUnlock()
+	if store == nil {
+		return false, errors.New("系统模型目录未初始化")
+	}
+	if err := h.refreshAPIModelCatalog(store, false); err != nil {
+		return false, err
+	}
+	h.modelCatalogMu.RLock()
+	defer h.modelCatalogMu.RUnlock()
+	if kind == "image" {
+		_, ok := h.modelCatalog.image[model]
+		return ok, nil
+	}
+	_, ok := h.modelCatalog.chat[model]
+	return ok, nil
+}
+
+func (h *Handler) defaultAPIModel(kind string) (string, error) {
+	h.modelCatalogMu.RLock()
+	cache := h.modelCatalog
+	if !cache.loadedAt.IsZero() && time.Since(cache.loadedAt) < apiModelCatalogCacheTTL {
+		model := cache.defaultChat
+		if kind == "image" {
+			model = cache.defaultImage
+		}
+		h.modelCatalogMu.RUnlock()
+		if model == "" {
+			return "", errors.New("系统未启用可用模型")
+		}
+		return model, nil
+	}
+	h.modelCatalogMu.RUnlock()
+	h.mu.RLock()
+	store := h.store
+	h.mu.RUnlock()
+	if store == nil {
+		return "", errors.New("系统模型目录未初始化")
+	}
+	if err := h.refreshAPIModelCatalog(store, false); err != nil {
+		return "", err
+	}
+	h.modelCatalogMu.RLock()
+	defer h.modelCatalogMu.RUnlock()
+	model := h.modelCatalog.defaultChat
+	if kind == "image" {
+		model = h.modelCatalog.defaultImage
+	}
+	if model == "" {
+		return "", errors.New("系统未启用可用模型")
+	}
+	return model, nil
+}
+
+func (h *Handler) requireAPIModel(w http.ResponseWriter, model, kind string) bool {
+	enabled, err := h.apiModelEnabled(model, kind)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取系统启用模型失败")
+		return false
+	}
+	if enabled {
+		return true
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusBadRequest)
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{
+		"message": "不支持该模型！", "type": "invalid_request_error", "param": "model", "code": "unsupported_model",
+	}})
+	return false
 }
 func (h *Handler) rebuildModels() error {
 	encoded, err := marshalModelList(h.models)
@@ -247,6 +388,15 @@ func (h *Handler) ReplaceModels(models []string) error {
 	h.models = normalized
 	h.response = response
 	h.mu.Unlock()
+	h.mu.RLock()
+	store := h.store
+	h.mu.RUnlock()
+	if err := h.refreshAPIModelCatalog(store, true); err != nil {
+		h.modelCatalogMu.Lock()
+		h.modelCatalog = apiModelCatalogCache{}
+		h.modelCatalogMu.Unlock()
+		logging.Errorf("公开 API 模型目录刷新失败：%v", err)
+	}
 	return nil
 }
 

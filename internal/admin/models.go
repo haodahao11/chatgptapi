@@ -141,20 +141,8 @@ func (h *Handler) modelCatalogView() map[string]any {
 	if effective["image_resolution_4k_enabled"] == true {
 		tiers = append(tiers, "4K")
 	}
-	defaultChat := "auto"
-	if !containsModel(chat, "auto") && len(chat) > 0 {
-		defaultChat = chat[0]
-	}
-	defaultImage := ""
-	for _, preferred := range []string{"gpt-image-2.6", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "gpt-image-2"} {
-		if containsModel(image, preferred) {
-			defaultImage = preferred
-			break
-		}
-	}
-	if defaultImage == "" && len(image) > 0 {
-		defaultImage = image[0]
-	}
+	defaultChat := defaultAPIChatModel(chat)
+	defaultImage := defaultAPIImageModel(image)
 	encoded, _ := json.Marshal(map[string]any{"chat": chat, "image": image})
 	sum := sha256.Sum256(encoded)
 	return map[string]any{"object": "model_catalog", "schema_version": 1, "generated_at": time.Now().UTC().Format(time.RFC3339Nano), "revision": hex.EncodeToString(sum[:8]), "chat_models": chat, "image_models": image, "all_models": all, "defaults": map[string]any{"chat_model": defaultChat, "image_model": defaultImage}, "capabilities": map[string]any{"image_upscale": effective["image_upscale_enabled"], "image_resolution_tiers": tiers, "high_resolution_image_models": highResolutionModels, "image_max_n": toInt(effective["image_max_n"], 4), "gif_image_models": gifModels, "image_output_formats": formats}, "source": map[string]any{"chat": sourceChat, "image": sourceImage}, "openai_models_endpoint": "/v1/models"}
@@ -167,6 +155,28 @@ func containsModel(list []string, value string) bool {
 		}
 	}
 	return false
+}
+
+func defaultAPIChatModel(chat []string) string {
+	if containsModel(chat, "auto") {
+		return "auto"
+	}
+	if len(chat) > 0 {
+		return chat[0]
+	}
+	return ""
+}
+
+func defaultAPIImageModel(image []string) string {
+	for _, preferred := range []string{"gpt-image-2.6", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "gpt-image-2"} {
+		if containsModel(image, preferred) {
+			return preferred
+		}
+	}
+	if len(image) > 0 {
+		return image[0]
+	}
+	return ""
 }
 
 func (h *Handler) modelManagementView() map[string]any {

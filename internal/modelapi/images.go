@@ -48,7 +48,7 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 	var body []byte
 	var input map[string]any
 	var err error
-	model := "gpt-image-2"
+	model := ""
 	prompt := ""
 	n := 1
 	outputFormat := "png"
@@ -192,6 +192,17 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 			}
 		}
 	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		model, err = h.defaultAPIModel("image")
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "读取系统默认生图模型失败")
+			return
+		}
+	}
+	if !h.requireAPIModel(w, model, "image") {
+		return
+	}
 	normalizedFormat, formatErr := h.normalizePublicImageOutputFormat(model, outputFormat, stream, edit)
 	if formatErr != nil {
 		writeImageProtocolError(w, invalidImageInputError(formatErr.Error()))
@@ -300,13 +311,12 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 				return
 			}
 		}
-		h.streamForward(w, r, identity, path, body, contentType, "image", model, prompt, quotaReservation, done, &imageStreamOptions{
+		_, quotaSettled = h.streamForward(w, r, identity, path, body, contentType, "image", model, prompt, quotaReservation, done, &imageStreamOptions{
 			outputFormat:   outputFormat,
 			responseFormat: responseFormat,
 			size:           size,
 			requestMeta:    requestMeta,
 		})
-		quotaSettled = true
 		return
 	}
 	var response upstreamResponse
