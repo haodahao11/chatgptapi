@@ -32,8 +32,13 @@ func (s *Store) TryReserveImageAccountQuota(account UpstreamAccount, units int64
 	if accountID == "" || units <= 0 {
 		return nil, false
 	}
-	known := !accountBool(account.Data, "image_quota_unknown", true)
 	quota := max(int64(0), int64(accountInt(account.Data, "quota", 0)))
+	_, hasQuotaUnknown := account.Data["image_quota_unknown"]
+	known := !accountBool(account.Data, "image_quota_unknown", true)
+	// 兼容早期账号记录：已有正额度但没有 unknown 字段时，额度本身就是已确认值。
+	if !hasQuotaUnknown && quota > 0 {
+		known = true
+	}
 	if !known && quota == 0 && accountText(account.Data, "last_quota_estimated_empty_at") != "" {
 		known = true
 	}
@@ -107,6 +112,10 @@ func (s *Store) RecordImageAccountResultWithQuota(accountID string, success bool
 	if reservation != nil && quotaUnits > reservation.units {
 		quotaUnits = reservation.units
 	}
+	quotaKnown := 0
+	if reservation != nil && reservation.known {
+		quotaKnown = 1
+	}
 	now := time.Now()
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	const statement = `UPDATE upstream_accounts
@@ -115,53 +124,25 @@ SET data=json_set(
   '$.last_used_at', ?,
   '$.success', CAST(COALESCE(json_extract(data,'$.success'),0) AS INTEGER)+1,
   '$.last_error', '',
-  '$.status', CASE
-    WHEN COALESCE(json_extract(data,'$.status'),'')='限流'
-      AND NOT (COALESCE(json_extract(data,'$.last_remote_check_event'),'')='image_rate_limited'
-        AND json_extract(data,'$.restore_at') IS NOT NULL) THEN '正常'
-    ELSE json_extract(data,'$.status')
-  END,
-  '$.status_reason_code', CASE
-    WHEN COALESCE(json_extract(data,'$.status'),'')='限流'
-      AND NOT (COALESCE(json_extract(data,'$.last_remote_check_event'),'')='image_rate_limited'
-        AND json_extract(data,'$.restore_at') IS NOT NULL) THEN ''
-    ELSE json_extract(data,'$.status_reason_code')
-  END,
-  '$.status_reason', CASE
-    WHEN COALESCE(json_extract(data,'$.status'),'')='限流'
-      AND NOT (COALESCE(json_extract(data,'$.last_remote_check_event'),'')='image_rate_limited'
-        AND json_extract(data,'$.restore_at') IS NOT NULL) THEN ''
-    ELSE json_extract(data,'$.status_reason')
-  END,
-  '$.cooldown_until', CASE
-    WHEN COALESCE(json_extract(data,'$.status'),'')='限流'
-      AND NOT (COALESCE(json_extract(data,'$.last_remote_check_event'),'')='image_rate_limited'
-        AND json_extract(data,'$.restore_at') IS NOT NULL) THEN NULL
-    ELSE json_extract(data,'$.cooldown_until')
-  END,
-  '$.restore_at', CASE
-    WHEN COALESCE(json_extract(data,'$.status'),'')='限流'
-      AND NOT (COALESCE(json_extract(data,'$.last_remote_check_event'),'')='image_rate_limited'
-        AND json_extract(data,'$.restore_at') IS NOT NULL) THEN NULL
-    ELSE json_extract(data,'$.restore_at')
-  END,
   '$.quota', CASE
-    WHEN ? > 0 AND COALESCE(CAST(json_extract(data,'$.image_quota_unknown') AS INTEGER),1)=0
+    WHEN ? > 0 AND (? = 1 OR COALESCE(CAST(json_extract(data,'$.image_quota_unknown') AS INTEGER),
+      CASE WHEN CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER) > 0 THEN 0 ELSE 1 END)=0)
     THEN MAX(0,CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER)-?)
     ELSE CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER)
   END,
   '$.image_quota_unknown', CASE
-    WHEN COALESCE(json_extract(data,'$.status'),'')='限流'
-      AND NOT (COALESCE(json_extract(data,'$.last_remote_check_event'),'')='image_rate_limited'
-        AND json_extract(data,'$.restore_at') IS NOT NULL) THEN 1
-    ELSE COALESCE(CAST(json_extract(data,'$.image_quota_unknown') AS INTEGER),1)
+    WHEN ? > 0 AND ? = 1 THEN 0
+    WHEN COALESCE(CAST(json_extract(data,'$.image_quota_unknown') AS INTEGER),
+      CASE WHEN CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER) > 0 THEN 0 ELSE 1 END)=0 THEN 0
+    ELSE 1
   END
 ), updated_at=?
 WHERE management_id=?
 RETURNING CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER),
           COALESCE(CAST(json_extract(data,'$.image_quota_unknown') AS INTEGER),1), updated_at,
           CASE WHEN ? > 0
-            AND COALESCE(CAST(json_extract(data,'$.image_quota_unknown') AS INTEGER),1)=0
+            AND COALESCE(CAST(json_extract(data,'$.image_quota_unknown') AS INTEGER),
+              CASE WHEN CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER) > 0 THEN 0 ELSE 1 END)=0
             AND CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER) <= 0
           THEN 1 ELSE 0 END`
 	var remaining int64
@@ -169,7 +150,7 @@ RETURNING CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER),
 	var updatedAtText string
 	var exhausted int
 	err := s.db.QueryRow(statement,
-		now.Unix(), quotaUnits, quotaUnits, stamp, accountID, quotaUnits,
+		now.Unix(), quotaUnits, quotaKnown, quotaUnits, quotaUnits, quotaKnown, stamp, accountID, quotaUnits,
 	).Scan(&remaining, &unknown, &updatedAtText, &exhausted)
 	if err == nil {
 		updatedAt, _ := time.Parse(time.RFC3339Nano, updatedAtText)
