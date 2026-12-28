@@ -50,6 +50,8 @@
               :image-poll-initial-wait-field="imagePollInitialWaitField"
               :image-poll-interval-field="imagePollIntervalField"
               :image-account-concurrency-field="imageAccountConcurrencyField"
+              :image-task-workers-field="imageTaskWorkersField"
+              :image-task-queue-size-field="imageTaskQueueSizeField"
               :thread-tokens-field="threadTokensField"
               :image-max-n-field="imageMaxNField"
               :account-processing-concurrency-field="accountProcessingConcurrencyField"
@@ -563,6 +565,22 @@ const imageMaxNField = useNumberSettingField(
   },
   { integer: true, metadata: () => fieldMetadata('image_max_n') },
 )
+const imageTaskWorkersField = useNumberSettingField(
+  () => localSettings.value?.image_task_workers,
+  (value) => {
+    if (!localSettings.value) return
+    localSettings.value.image_task_workers = value
+  },
+  { integer: true, metadata: () => fieldMetadata('image_task_workers') },
+)
+const imageTaskQueueSizeField = useNumberSettingField(
+  () => localSettings.value?.image_task_queue_size,
+  (value) => {
+    if (!localSettings.value) return
+    localSettings.value.image_task_queue_size = value
+  },
+  { integer: true, metadata: () => fieldMetadata('image_task_queue_size') },
+)
 const threadTokensField = useNumberSettingField(
   () => localSettings.value?.thread_tokens,
   (value) => {
@@ -634,6 +652,8 @@ const numberSettingFields = [
   imagePollInitialWaitField,
   imagePollIntervalField,
   imageAccountConcurrencyField,
+  imageTaskWorkersField,
+  imageTaskQueueSizeField,
   imageMaxNField,
   accountProcessingConcurrencyField,
   imageMaxAccountAttemptsField,

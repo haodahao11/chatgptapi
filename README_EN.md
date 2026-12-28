@@ -1,6 +1,6 @@
 # ChatGPTAPI Go
 
-Current release **v3.3.72** processes account imports, inspections, synchronization, and management operations in batches. JSON imports save every batch before starting a unified quota synchronization phase, with separate save and sync progress in the console. Accounts are displayed oldest first, and earlier accounts are preferred for image generation. Public API model requests are validated against the system model catalog, with the configured default used when no model is supplied. Chat prioritizes the latest message, uses prior turns when relevant, and normalizes upstream structured fragments into readable responses. The console shows only the remaining User Key quota. Chat and image usage is settled after a successful response is written, while failed requests release their reservations.
+Current release **v3.3.73** processes account imports, inspections, synchronization, and management operations in batches. JSON imports save every batch before starting a unified quota synchronization phase, with separate save and sync progress in the console. Accounts are displayed oldest first, and earlier accounts are preferred for image generation. Public API model requests are validated against the system model catalog, with the configured default used when no model is supplied. Chat prioritizes the latest message, uses prior turns when relevant, and normalizes upstream structured fragments into readable responses. The console shows only the remaining User Key quota. Chat and image usage is settled after a successful response is written, while failed requests release their reservations.
 
 The Go rewrite of ChatGPTAPI. It provides an OpenAI-compatible API and the management console, including accounts, chat, image generation, logs, settings, user keys, and image storage.
 
@@ -23,6 +23,13 @@ curl -fsSL https://raw.githubusercontent.com/haodahao11/chatgptapi/main/deploy/i
 ```
 
 Useful flags include `--install-dir`, `--port`, `--thread-tokens`, `--auth-key`, `--image`, `--branch`, and `--disable-update`. Run with `--help` for the full list.
+
+## v3.3.73 Release notes
+
+- Fixed image account quotas showing unknown after local settlement reaches zero. Remaining quota is reduced by the number of successfully returned images for account selection and scheduling.
+- Recognize legacy estimated-empty markers and clear them after manual or scheduled synchronization, using the upstream quota as the authoritative value.
+- Added image task Worker concurrency and queue capacity fields to basic settings, with defaults of 16/256 and ranges of 1–64 and 1–1024.
+- Task capacity settings apply dynamically. Reducing capacity preserves running and accepted tasks, while new tasks are rejected once capacity is reached.
 
 ## v3.3.72 Release notes
 

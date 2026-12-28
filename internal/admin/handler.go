@@ -48,11 +48,15 @@ type Handler struct {
 	releaseAt               time.Time
 	updateMu                sync.Mutex
 	updateTask              map[string]any
-	imageTaskSlots          chan struct{}
 	imageTaskQueue          chan func()
 	imageTaskMu             sync.Mutex
 	imageTaskClosed         bool
 	imageTaskWorkers        sync.WaitGroup
+	imageTaskSlotMu         sync.Mutex
+	imageTaskSlotUsed       int
+	imageTaskRunMu          sync.Mutex
+	imageTaskRunning        int
+	imageTaskRunChanged     chan struct{}
 	imageTaskContext        context.Context
 	accountProcessingMu     sync.Mutex
 	accountProcessingCond   *sync.Cond
@@ -64,22 +68,24 @@ type Handler struct {
 }
 
 func NewHandler(store *Store, adminKey string, updateModels func([]string) error) *Handler {
-	workers := positiveEnvInt("CHATGPT2API_IMAGE_TASK_WORKERS", 16)
-	queueSize := positiveEnvInt("CHATGPT2API_IMAGE_TASK_QUEUE_SIZE", 256)
 	handler := &Handler{
 		store: store, adminKey: adminKey, startedAt: time.Now(), updateModel: updateModels,
 		requestLimiter: NewRequestLimiter(store),
 		progress:       map[string]map[string]any{}, progressAt: map[string]time.Time{}, oauth: map[string]oauthSession{},
-		imageTaskSlots: make(chan struct{}, workers+queueSize), imageTaskQueue: make(chan func(), queueSize),
+		imageTaskQueue: make(chan func(), 1088), imageTaskRunChanged: make(chan struct{}),
 		imageTaskContext: context.Background(),
 	}
 	handler.accountProcessingCond = sync.NewCond(&handler.accountProcessingMu)
-	for worker := 0; worker < workers; worker++ {
+	for worker := 0; worker < 64; worker++ {
 		handler.imageTaskWorkers.Add(1)
 		go func() {
 			defer handler.imageTaskWorkers.Done()
 			for task := range handler.imageTaskQueue {
+				if !handler.acquireImageTaskWorker() {
+					return
+				}
 				task()
+				handler.releaseImageTaskWorker()
 			}
 		}()
 	}
@@ -96,6 +102,66 @@ func (h *Handler) notifyRequestLimiterSettingsChanged() {
 	if h != nil && h.requestLimiter != nil {
 		h.requestLimiter.NotifySettingsChanged()
 	}
+}
+
+func (h *Handler) notifyImageTaskSettingsChanged() {
+	if h == nil {
+		return
+	}
+	h.imageTaskRunMu.Lock()
+	close(h.imageTaskRunChanged)
+	h.imageTaskRunChanged = make(chan struct{})
+	h.imageTaskRunMu.Unlock()
+}
+
+func imageTaskWorkersSetting(store *Store) int {
+	if store != nil {
+		if value := toInt(store.PublicSettings()["image_task_workers"], 16); value >= 1 {
+			return min(value, 64)
+		}
+	}
+	return positiveEnvInt("CHATGPT2API_IMAGE_TASK_WORKERS", 16)
+}
+
+func imageTaskQueueSizeSetting(store *Store) int {
+	if store != nil {
+		if value := toInt(store.PublicSettings()["image_task_queue_size"], 256); value >= 1 {
+			return min(value, 1024)
+		}
+	}
+	return positiveEnvInt("CHATGPT2API_IMAGE_TASK_QUEUE_SIZE", 256)
+}
+
+func (h *Handler) acquireImageTaskWorker() bool {
+	for {
+		limit := imageTaskWorkersSetting(h.store)
+		h.imageTaskMu.Lock()
+		closed := h.imageTaskClosed
+		h.imageTaskMu.Unlock()
+		h.imageTaskRunMu.Lock()
+		if closed {
+			h.imageTaskRunMu.Unlock()
+			return false
+		}
+		if h.imageTaskRunning < limit {
+			h.imageTaskRunning++
+			h.imageTaskRunMu.Unlock()
+			return true
+		}
+		changed := h.imageTaskRunChanged
+		h.imageTaskRunMu.Unlock()
+		<-changed
+	}
+}
+
+func (h *Handler) releaseImageTaskWorker() {
+	h.imageTaskRunMu.Lock()
+	if h.imageTaskRunning > 0 {
+		h.imageTaskRunning--
+	}
+	close(h.imageTaskRunChanged)
+	h.imageTaskRunChanged = make(chan struct{})
+	h.imageTaskRunMu.Unlock()
 }
 
 // acquireAccountProcessingSlot 按当前配置动态限制账号维护请求。
@@ -163,6 +229,7 @@ func (h *Handler) closeImageTaskQueue() <-chan struct{} {
 		close(h.imageTaskQueue)
 	}
 	h.imageTaskMu.Unlock()
+	h.notifyImageTaskSettingsChanged()
 	go func() {
 		h.imageTaskWorkers.Wait()
 		close(done)

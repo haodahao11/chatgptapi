@@ -1492,6 +1492,7 @@ func (h *Handler) syncAccountOnce(account *UpstreamAccount) error {
 	}
 	account.Data["quota"] = quota
 	account.Data["image_quota_unknown"] = !quotaKnown
+	delete(account.Data, "last_quota_estimated_empty_at")
 	accountDisabled := accountText(account.Data, "status") == "禁用" || accountBool(account.Data, "auto_disabled", false)
 	if enabled, exists := account.Data["enabled"].(bool); exists && !enabled {
 		accountDisabled = true

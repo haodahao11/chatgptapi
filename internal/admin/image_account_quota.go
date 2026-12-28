@@ -34,6 +34,9 @@ func (s *Store) TryReserveImageAccountQuota(account UpstreamAccount, units int64
 	}
 	known := !accountBool(account.Data, "image_quota_unknown", true)
 	quota := max(int64(0), int64(accountInt(account.Data, "quota", 0)))
+	if !known && quota == 0 && accountText(account.Data, "last_quota_estimated_empty_at") != "" {
+		known = true
+	}
 	plan := strings.ToLower(normalizeAccountType(accountText(account.Data, "type")))
 	unlimited := !known && (plan == "pro" || plan == "prolite")
 	updatedAt, _ := time.Parse(time.RFC3339Nano, account.UpdatedAt)
@@ -121,28 +124,21 @@ SET data=json_set(
     WHEN ? > 0 AND COALESCE(CAST(json_extract(data,'$.image_quota_unknown') AS INTEGER),1)=0
     THEN MAX(0,CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER)-?)
     ELSE CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER)
-  END,
-  '$.image_quota_unknown', CASE
-    WHEN ? > 0 AND COALESCE(CAST(json_extract(data,'$.image_quota_unknown') AS INTEGER),1)=0
-      AND CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER) <= ? THEN 1
-    ELSE COALESCE(json_extract(data,'$.image_quota_unknown'),1)
-  END,
-  '$.last_quota_estimated_empty_at', CASE
-    WHEN ? > 0 AND COALESCE(CAST(json_extract(data,'$.image_quota_unknown') AS INTEGER),1)=0
-      AND CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER) <= ? THEN ?
-    ELSE json_extract(data,'$.last_quota_estimated_empty_at')
   END
 ), updated_at=?
 WHERE management_id=?
 RETURNING CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER),
           COALESCE(CAST(json_extract(data,'$.image_quota_unknown') AS INTEGER),1), updated_at,
-          CASE WHEN json_extract(data,'$.last_quota_estimated_empty_at')=? THEN 1 ELSE 0 END`
+          CASE WHEN ? > 0
+            AND COALESCE(CAST(json_extract(data,'$.image_quota_unknown') AS INTEGER),1)=0
+            AND CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER) <= 0
+          THEN 1 ELSE 0 END`
 	var remaining int64
 	var unknown int
 	var updatedAtText string
 	var exhausted int
 	err := s.db.QueryRow(statement,
-		now.Unix(), quotaUnits, quotaUnits, quotaUnits, quotaUnits, quotaUnits, quotaUnits, stamp, stamp, accountID, stamp,
+		now.Unix(), quotaUnits, quotaUnits, stamp, accountID, quotaUnits,
 	).Scan(&remaining, &unknown, &updatedAtText, &exhausted)
 	if err == nil {
 		updatedAt, _ := time.Parse(time.RFC3339Nano, updatedAtText)

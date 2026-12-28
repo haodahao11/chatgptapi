@@ -56,6 +56,20 @@
           <SettingsNumberInput :field="imageAccountConcurrencyField" />
         </FormField>
 
+        <FormField label="图片任务 worker 并发">
+          <template #label-extra>
+            <HelpTip text="控制异步图片任务同时执行的数量，默认 16，范围 1–64。保存后立即生效，正在执行的任务不会中断。" />
+          </template>
+          <SettingsNumberInput :field="imageTaskWorkersField" />
+        </FormField>
+
+        <FormField label="图片任务排队上限">
+          <template #label-extra>
+            <HelpTip text="控制异步图片任务等待队列的最大数量，默认 256，范围 1–1024。保存后立即生效，缩小时不会删除已有任务，超出后返回繁忙提示。" />
+          </template>
+          <SettingsNumberInput :field="imageTaskQueueSizeField" />
+        </FormField>
+
         <FormField label="单次图片数量上限">
           <template #label-extra>
             <HelpTip text="控制 API 和 Studio 单次图片请求的最大数量，范围 1–99，默认 4；用户界面仅显示不超过该值的点击选项。超过该值的请求会返回 400。" />
@@ -146,6 +160,8 @@ const props = defineProps<{
   imagePollInitialWaitField: NumberSettingField
   imagePollIntervalField: NumberSettingField
   imageAccountConcurrencyField: NumberSettingField
+  imageTaskWorkersField: NumberSettingField
+  imageTaskQueueSizeField: NumberSettingField
   threadTokensField: NumberSettingField
   imageMaxNField: NumberSettingField
   accountProcessingConcurrencyField: NumberSettingField

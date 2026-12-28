@@ -552,6 +552,9 @@ func accountProjectionWithConcurrency(account UpstreamAccount, fallbackConcurren
 	}
 	quota := max(int64(0), int64(accountInt(d, "quota", 0)))
 	quotaUnknown := accountBool(d, "image_quota_unknown", true)
+	if quotaUnknown && quota == 0 && accountText(d, "last_quota_estimated_empty_at") != "" {
+		quotaUnknown = false
+	}
 	plan := accountText(d, "type")
 	planType := normalizeAccountType(plan)
 	quotaUnlimited := quotaUnknown && (planType == "Pro" || planType == "ProLite")

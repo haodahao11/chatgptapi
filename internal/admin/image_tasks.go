@@ -514,16 +514,22 @@ func writeImageTaskJSON(w http.ResponseWriter, status int, value any) bool {
 }
 
 func (h *Handler) tryAcquireImageTaskSlot() bool {
-	select {
-	case h.imageTaskSlots <- struct{}{}:
-		return true
-	default:
+	limit := imageTaskWorkersSetting(h.store) + imageTaskQueueSizeSetting(h.store)
+	h.imageTaskSlotMu.Lock()
+	defer h.imageTaskSlotMu.Unlock()
+	if h.imageTaskSlotUsed >= limit {
 		return false
 	}
+	h.imageTaskSlotUsed++
+	return true
 }
 
 func (h *Handler) releaseImageTaskSlot() {
-	<-h.imageTaskSlots
+	h.imageTaskSlotMu.Lock()
+	if h.imageTaskSlotUsed > 0 {
+		h.imageTaskSlotUsed--
+	}
+	h.imageTaskSlotMu.Unlock()
 }
 
 func imageTaskView(task map[string]any) map[string]any {
