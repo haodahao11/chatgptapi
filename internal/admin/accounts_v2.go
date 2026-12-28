@@ -864,11 +864,14 @@ func (h *Handler) accountRemoteOperation(w http.ResponseWriter, r *http.Request)
 				map[string]any{"key": "pending", "label": "待处理", "value": max(0, total-processed)},
 				map[string]any{"key": "failed", "label": "失败", "value": len(errorsList), "tone": "danger"},
 			}
+			progressEvents := make([]map[string]any, len(events))
+			copy(progressEvents, events)
+			payload["events"] = progressEvents
 			if done {
 				payload["result"] = map[string]any{
 					"done": true, "synced": synced, "refreshed": refreshed,
 					"updated_ids": append([]string(nil), updatedIDs...), "removed_ids": []string{},
-					"errors": append([]map[string]string(nil), errorsList...),
+					"errors": append([]map[string]string(nil), errorsList...), "events": progressEvents,
 				}
 			}
 			h.storeAccountProgress(progressID, payload)
@@ -894,12 +897,18 @@ func (h *Handler) accountRemoteOperation(w http.ResponseWriter, r *http.Request)
 					resultMu.Lock()
 					if opErr != nil {
 						errorsList = append(errorsList, map[string]string{"id": account.ManagementID, "code": "remote_failed", "message": opErr.Error()})
+						events = append(events, map[string]any{"sequence": processed + 1, "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "account_id": account.ManagementID, "account_label": textValue(item.Projection["display_name"]), "action": "sync_account", "status": "failed", "tone": "danger", "message": opErr.Error()})
 					} else if operationPath == "/api/accounts/refresh-access-token" {
 						refreshed++
 						updatedIDs = append(updatedIDs, account.ManagementID)
+						events = append(events, map[string]any{"sequence": processed + 1, "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "account_id": account.ManagementID, "account_label": textValue(item.Projection["display_name"]), "action": "refresh_access_token", "status": "success", "tone": "success", "message": "Access Token 刷新成功"})
 					} else {
 						synced++
 						updatedIDs = append(updatedIDs, account.ManagementID)
+						events = append(events, map[string]any{"sequence": processed + 1, "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "account_id": account.ManagementID, "account_label": textValue(item.Projection["display_name"]), "action": "sync_account", "status": "success", "tone": "success", "message": "账号与额度同步成功"})
+					}
+					if len(events) > 500 {
+						events = append([]map[string]any(nil), events[len(events)-500:]...)
 					}
 					processed++
 					completedSincePublish++
