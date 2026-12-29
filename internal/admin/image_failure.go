@@ -55,6 +55,42 @@ func imagePolicy(code string) imageFailurePolicy {
 	}
 }
 
+// shouldCountImageAccountFailure 只统计可归因于实际调用账号的上游故障。
+func shouldCountImageAccountFailure(statusCode int, code, detail string) bool {
+	code = strings.ToLower(strings.TrimSpace(code))
+	lowerDetail := strings.ToLower(strings.TrimSpace(detail))
+	if statusCode == 429 || isRateLimitedOutcomeCode(code) {
+		return false
+	}
+	if code == "client_canceled" || code == "no_available_account" || code == "task_interrupted" ||
+		code == "queue_full" || code == "image_task_queue_full" || code == "image_save_failed" {
+		return false
+	}
+	if isTextReviewOutcomeCode(code) || IsContentPolicyViolation(code, detail) || IsContentPolicyViolation("", detail) {
+		return false
+	}
+	for _, marker := range []string{
+		"上游未返回图片", "上游未返回图片结果", "上游返回文本", "只返回文本", "仅返回文本", "文本回复",
+		"模型不支持", "不支持该模型", "图片输入无效", "图片存储失败", "队列满", "队列已满", "暂无可用账号",
+		"图片结果保存失败", "图片下载失败", "图床", "image_save_failed", "image storage failed",
+		"download image failed", "model not supported", "unsupported model", "invalid image input", "invalid input image",
+		"queue full", "no available account",
+		"upstream returned text", "upstream only returned text", "no image generated",
+	} {
+		if strings.Contains(lowerDetail, strings.ToLower(marker)) {
+			return false
+		}
+	}
+	policy := imagePolicy(code)
+	if policy.Scope == "request" || policy.Scope == "delivery" {
+		return false
+	}
+	if statusCode == 401 || statusCode == 403 || statusCode == 408 || statusCode >= 500 {
+		return true
+	}
+	return statusCode == 0 && policy.VerifyAccount
+}
+
 func isImageFailureRetryableForAccount(code string) bool {
 	policy := imagePolicy(code)
 	return policy.VerifyAccount && !policy.Retryable

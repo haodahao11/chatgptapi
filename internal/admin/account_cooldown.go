@@ -27,14 +27,29 @@ func (s *Store) recordImageAccountFailure(accountID string, statusCode int, deta
 	if accountID == "" {
 		return nil
 	}
+	rateLimited := statusCode == 429 || isRateLimitedOutcomeCode(code)
+	if statusCode == 429 {
+		code = "rate_limited"
+	} else if code == "insufficient_quota" || code == "quota_exhausted" {
+		code = "image_quota_exhausted"
+	} else if code == "upstream_rate_limited" || code == "429" {
+		code = "rate_limited"
+	}
+	countFailure := shouldCountImageAccountFailure(statusCode, code, detail)
+	if !countFailure && !rateLimited {
+		return nil
+	}
 	nowTime := time.Now()
 	now := nowTime.Unix()
 	dataExpr := `json_set(data,
   '$.last_used_at', ?,
-  '$.fail', CAST(COALESCE(json_extract(data,'$.fail'),0) AS INTEGER)+1,
   '$.last_error', ?,
   '$.last_error_at', ?)`
 	args := []any{now, truncateText(detail, 500), now}
+	if countFailure {
+		dataExpr = `json_set(` + dataExpr + `,
+  '$.fail', CAST(COALESCE(json_extract(data,'$.fail'),0) AS INTEGER)+1)`
+	}
 	// Python 项目只把明确的 401 认证失效归为账号异常；403 可能是
 	// Cloudflare/出口策略拒绝，不能直接停用账号，否则会破坏账号轮询。
 	policy := imagePolicy(code)
