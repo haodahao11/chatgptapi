@@ -929,7 +929,7 @@ func (h *Handler) processChatGPTImageResults(results []chatgpt.ImageResult, prom
 			encoded.Write(urlJSON)
 		} else {
 			encoded.WriteString(`"b64_json":"`)
-			base64Encoder := base64.NewEncoder(base64.StdEncoding, &encoded)
+			base64Encoder := base64.NewEncoder(base64.StdEncoding, encoded)
 			if _, err := base64Encoder.Write(imageData); err != nil {
 				_ = encoded.Close()
 				return nil, imageURLs, resultImages, err
