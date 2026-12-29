@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,7 +48,9 @@ type upstreamTarget struct {
 }
 
 func (target *upstreamTarget) ensureClient() {
-	if target == nil || target.initialize == nil { return }
+	if target == nil || target.initialize == nil {
+		return
+	}
 	initialize := target.initialize
 	target.initialize = nil
 	initialize(target)
@@ -127,7 +130,7 @@ func (h *Handler) upstreamTargets(image bool) []upstreamTarget {
 	return h.upstreamTargetsWithContext(context.Background(), image)
 }
 
-func (h *Handler) upstreamTargetsWithContext(ctx context.Context, _ bool) []upstreamTarget {
+func (h *Handler) upstreamTargetsWithContext(ctx context.Context, image bool) []upstreamTarget {
 	h.mu.RLock()
 	store := h.store
 	h.mu.RUnlock()
@@ -145,8 +148,13 @@ func (h *Handler) upstreamTargetsWithContext(ctx context.Context, _ bool) []upst
 			if status == "禁用" || status == "异常" || account.Data["enabled"] == false {
 				continue
 			}
-			if status == "限流" && admin.AccountCooldownUntil(account.Data) > time.Now().Unix() {
-				continue
+			if status == "限流" {
+				if admin.AccountCooldownUntil(account.Data) > time.Now().Unix() {
+					continue
+				}
+				if required, ok := account.Data["image_quota_sync_required"].(bool); ok && required {
+					continue
+				}
 			}
 			if admin.AccountCooldownUntil(account.Data) > time.Now().Unix() {
 				continue
@@ -204,6 +212,48 @@ func (h *Handler) upstreamTargetsWithContext(ctx context.Context, _ bool) []upst
 			targets = append(targets, upstreamTarget{BaseURL: accountBase, APIKey: account.AccessToken, AccountID: account.ManagementID, Email: fmt.Sprint(account.Data["email"]), Mode: "openai", Account: &item, initialize: func(candidate *upstreamTarget) { candidate.Client = clientFactory() }})
 		}
 	}
+	// 候选账号保持稳定顺序：分组优先级、最早导入时间、行号。
+	// 不按请求轮换起点，保证并发调用优先消耗排序靠前账号的额度。
+	if len(targets) > 1 && store != nil {
+		groupPriorities := make(map[string]int)
+		if groups, err := store.ListAccountGroupsWithoutCounts(); err == nil {
+			for _, group := range groups {
+				groupPriorities[group.ID] = group.Priority
+			}
+		}
+		maxPriority := int(^uint(0) >> 1)
+		sort.SliceStable(targets, func(i, j int) bool {
+			left, right := targets[i].Account, targets[j].Account
+			if left == nil || right == nil {
+				return left != nil
+			}
+			leftGroup, rightGroup := strings.TrimSpace(fmt.Sprint(left.Data["group_id"])), strings.TrimSpace(fmt.Sprint(right.Data["group_id"]))
+			if leftGroup == "" || leftGroup == "<nil>" {
+				leftGroup = "__ungrouped__"
+			}
+			if rightGroup == "" || rightGroup == "<nil>" {
+				rightGroup = "__ungrouped__"
+			}
+			leftPriority, leftOK := groupPriorities[leftGroup]
+			rightPriority, rightOK := groupPriorities[rightGroup]
+			if !leftOK {
+				leftPriority = maxPriority
+			}
+			if !rightOK {
+				rightPriority = maxPriority
+			}
+			if leftPriority != rightPriority {
+				return leftPriority < rightPriority
+			}
+			if left.CreatedAt != right.CreatedAt {
+				return left.CreatedAt < right.CreatedAt
+			}
+			if left.RowID != right.RowID {
+				return left.RowID < right.RowID
+			}
+			return left.ManagementID < right.ManagementID
+		})
+	}
 	if base != "" && envKey != "" {
 		target := upstreamTarget{BaseURL: base, APIKey: envKey, AccountID: "env", Email: ""}
 		if store != nil {
@@ -212,9 +262,8 @@ func (h *Handler) upstreamTargetsWithContext(ctx context.Context, _ bool) []upst
 		}
 		targets = append(targets, target)
 	}
-	if len(targets) > 1 {
-		// 每次请求从不同账号开始，避免按数据库顺序长期偏向第一个账号。
-		// 账号列表仍由数据库决定，旋转只改变本次尝试的起点，不改变可用账号集合。
+	if !image && len(targets) > 1 {
+		// 文本请求保留原有轮换策略，图片请求使用稳定账号顺序。
 		shift := int(h.targetRotation.Add(1) % uint64(len(targets)))
 		if shift > 0 {
 			rotated := make([]upstreamTarget, 0, len(targets))
@@ -314,6 +363,10 @@ func (h *Handler) forwardWithFailover(ctx context.Context, method, path string, 
 }
 
 func (h *Handler) forwardWithFailoverTracked(ctx context.Context, method, path string, body []byte, contentType string, image, collectAttempts bool) (upstreamResponse, upstreamTarget, error, []map[string]any) {
+	return h.forwardWithFailoverTrackedLimit(ctx, method, path, body, contentType, image, collectAttempts, 0)
+}
+
+func (h *Handler) forwardWithFailoverTrackedLimit(ctx context.Context, method, path string, body []byte, contentType string, image, collectAttempts bool, maxAttemptsOverride int) (upstreamResponse, upstreamTarget, error, []map[string]any) {
 	targets := h.upstreamTargetsWithContext(ctx, image)
 	targets = h.limitTargetAttempts(targets, image)
 	if len(targets) == 0 {
@@ -335,7 +388,16 @@ func (h *Handler) forwardWithFailoverTracked(ctx context.Context, method, path s
 	}
 	var lastErr error
 	var lastTarget upstreamTarget
-	for _, target := range targets {
+	maxAttempts := h.maxUpstreamAttempts(image, len(targets))
+	if maxAttemptsOverride > 0 && maxAttemptsOverride < maxAttempts {
+		maxAttempts = maxAttemptsOverride
+	}
+	attemptsUsed := 0
+	for targetIndex := 0; targetIndex < len(targets); targetIndex++ {
+		target := targets[targetIndex]
+		if attemptsUsed >= maxAttempts {
+			break
+		}
 		started := time.Now()
 		lastTarget = target
 		target.attemptMonitor = newUpstreamAttemptMonitor()
@@ -344,11 +406,28 @@ func (h *Handler) forwardWithFailoverTracked(ctx context.Context, method, path s
 			var acquired bool
 			release, acquired = h.acquireImageTargetSlot(&target, imageLimit, requestedImageQuotaUnits(body))
 			if !acquired {
+				if imageTargetHasNoUsableQuota(target) {
+					continue
+				}
 				lastErr = fmt.Errorf("上游账号图片并发已满")
-				appendAttempt(target, started, "failed", 0, lastErr.Error(), "account_concurrency_full")
+				if target.Account != nil {
+					timer := time.NewTimer(500 * time.Millisecond)
+					select {
+					case <-ctx.Done():
+						if !timer.Stop() {
+							<-timer.C
+						}
+						return upstreamResponse{}, target, ctx.Err(), attempts
+					case <-timer.C:
+					}
+					targetIndex = -1
+					continue
+				}
+				// 并发满不是一次上游尝试，不写入 attempts，也不计账号失败。
 				continue
 			}
 		}
+		attemptsUsed++
 		target.ensureClient()
 		if target.ChatGPT != nil {
 			target.ChatGPT.ImageStageCallback = target.attemptMonitor.recordStage
@@ -521,6 +600,45 @@ func upstreamAttemptEvents(events []map[string]any) []any {
 	return items
 }
 
+func (h *Handler) maxUpstreamAttempts(image bool, fallback int) int {
+	if h.store == nil {
+		return fallback
+	}
+	value := toInt(h.store.PublicSettings()["image_max_account_attempts"], fallback)
+	if image && h.store.PublicSettings()["image_account_retry_enabled"] == false {
+		value = 1
+	}
+	if value < 1 {
+		value = 1
+	}
+	return value
+}
+
+func imageTargetHasNoUsableQuota(target upstreamTarget) bool {
+	if target.Account == nil {
+		return false
+	}
+	if required, ok := target.Account.Data["image_quota_sync_required"].(bool); ok && required {
+		return true
+	}
+	unknown, ok := target.Account.Data["image_quota_unknown"].(bool)
+	if ok && unknown {
+		return false
+	}
+	quota := 0
+	switch value := target.Account.Data["quota"].(type) {
+	case int:
+		quota = value
+	case int64:
+		quota = int(value)
+	case float64:
+		quota = int(value)
+	case string:
+		quota, _ = strconv.Atoi(strings.TrimSpace(value))
+	}
+	return quota <= 0
+}
+
 func (h *Handler) limitTargetAttempts(targets []upstreamTarget, image bool) []upstreamTarget {
 	if h.store == nil || len(targets) <= 1 {
 		return targets
@@ -534,9 +652,8 @@ func (h *Handler) limitTargetAttempts(targets []upstreamTarget, image bool) []up
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
-	if maxAttempts < len(targets) {
-		return targets[:maxAttempts]
-	}
+	// 保留完整候选列表，最大尝试次数在真正发起上游请求时计算，
+	// 避免额度不足或并发已满的账号提前消耗候选名额。
 	return targets
 }
 func (h *Handler) limitImageTargetAttempts(targets []upstreamTarget) []upstreamTarget {
@@ -611,6 +728,10 @@ func (h *Handler) forwardImageEditFile(ctx context.Context, path, bodyPath, cont
 }
 
 func (h *Handler) forwardImageEditFileTracked(ctx context.Context, path, bodyPath, contentType string, quotaUnits int64, collectAttempts bool) (upstreamResponse, upstreamTarget, error, []map[string]any) {
+	return h.forwardImageEditFileTrackedLimit(ctx, path, bodyPath, contentType, quotaUnits, collectAttempts, 0)
+}
+
+func (h *Handler) forwardImageEditFileTrackedLimit(ctx context.Context, path, bodyPath, contentType string, quotaUnits int64, collectAttempts bool, maxAttemptsOverride int) (upstreamResponse, upstreamTarget, error, []map[string]any) {
 	targets := h.upstreamTargetsWithContext(ctx, true)
 	targets = h.limitTargetAttempts(targets, true)
 	if len(targets) == 0 {
@@ -629,16 +750,42 @@ func (h *Handler) forwardImageEditFileTracked(ctx context.Context, path, bodyPat
 	}
 	var lastErr error
 	var lastTarget upstreamTarget
-	for _, target := range targets {
+	maxAttempts := h.maxUpstreamAttempts(true, len(targets))
+	if maxAttemptsOverride > 0 && maxAttemptsOverride < maxAttempts {
+		maxAttempts = maxAttemptsOverride
+	}
+	attemptsUsed := 0
+	for targetIndex := 0; targetIndex < len(targets); targetIndex++ {
+		target := targets[targetIndex]
+		if attemptsUsed >= maxAttempts {
+			break
+		}
 		started := time.Now()
 		lastTarget = target
 		target.attemptMonitor = newUpstreamAttemptMonitor()
 		release, acquired := h.acquireImageTargetSlot(&target, imageLimit, quotaUnits)
 		if !acquired {
+			if imageTargetHasNoUsableQuota(target) {
+				continue
+			}
 			lastErr = fmt.Errorf("上游账号图片并发已满")
-			appendAttempt(target, started, "failed", 0, lastErr.Error(), "account_concurrency_full")
+			if target.Account != nil {
+				timer := time.NewTimer(500 * time.Millisecond)
+				select {
+				case <-ctx.Done():
+					if !timer.Stop() {
+						<-timer.C
+					}
+					return upstreamResponse{}, target, ctx.Err(), attempts
+				case <-timer.C:
+				}
+				targetIndex = -1
+				continue
+			}
+			// 并发满不是一次上游尝试，不写入 attempts，也不计账号失败。
 			continue
 		}
+		attemptsUsed++
 		target.ensureClient()
 		if target.ChatGPT != nil {
 			target.ChatGPT.ImageStageCallback = target.attemptMonitor.recordStage

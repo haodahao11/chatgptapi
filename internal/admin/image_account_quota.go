@@ -11,9 +11,9 @@ import (
 type imageAccountQuotaBudget struct {
 	updatedAt time.Time
 	remaining int64
-	known    bool
+	known     bool
 	unlimited bool
-	blocked  bool
+	blocked   bool
 }
 
 // ImageAccountQuotaReservation 只在进程内占用额度，避免每个请求在发往上游前额外写数据库。
@@ -28,9 +28,23 @@ type ImageAccountQuotaReservation struct {
 }
 
 func (s *Store) TryReserveImageAccountQuota(account UpstreamAccount, units int64) (*ImageAccountQuotaReservation, bool) {
+	reservation, reserved, ok := s.TryReserveImageAccountQuotaUpTo(account, units)
+	if !ok {
+		return nil, false
+	}
+	if reserved != units {
+		reservation.Release()
+		return nil, false
+	}
+	return reservation, true
+}
+
+// TryReserveImageAccountQuotaUpTo 按账号当前可用额度预占，允许多图任务部分占用旧账号剩余额度。
+// 返回的 reserved 是实际占用数量，调用方必须按该数量重建后续任务分配。
+func (s *Store) TryReserveImageAccountQuotaUpTo(account UpstreamAccount, units int64) (*ImageAccountQuotaReservation, int64, bool) {
 	accountID := strings.TrimSpace(account.ManagementID)
 	if accountID == "" || units <= 0 {
-		return nil, false
+		return nil, 0, false
 	}
 	quota := max(int64(0), int64(accountInt(account.Data, "quota", 0)))
 	_, hasQuotaUnknown := account.Data["image_quota_unknown"]
@@ -55,25 +69,34 @@ func (s *Store) TryReserveImageAccountQuota(account UpstreamAccount, units int64
 		s.imageAccountQuotaBudget = make(map[string]imageAccountQuotaBudget)
 	}
 	if _, deleted := s.imageAccountQuotaDeleted[accountID]; deleted {
-		return nil, false
+		return nil, 0, false
 	}
 	budget, exists := s.imageAccountQuotaBudget[accountID]
 	if !exists || updatedAt.After(budget.updatedAt) {
 		budget = imageAccountQuotaBudget{updatedAt: updatedAt, remaining: quota, known: known, unlimited: unlimited}
 	}
 	if budget.blocked {
-		return nil, false
+		return nil, 0, false
 	}
 	held := s.imageAccountQuotaHeld[accountID]
-	if budget.known && budget.remaining-held < units {
-		return nil, false
-	}
-	if !budget.known && !budget.unlimited && held > 0 {
-		return nil, false
+	reservedUnits := units
+	if budget.known {
+		available := budget.remaining - held
+		if available <= 0 {
+			return nil, 0, false
+		}
+		if reservedUnits > available {
+			reservedUnits = available
+		}
+	} else if !budget.unlimited {
+		if held > 0 {
+			return nil, 0, false
+		}
+		reservedUnits = 1
 	}
 	s.imageAccountQuotaBudget[accountID] = budget
-	s.imageAccountQuotaHeld[accountID] = held + units
-	return &ImageAccountQuotaReservation{store: s, accountID: accountID, units: units, known: budget.known, held: true}, true
+	s.imageAccountQuotaHeld[accountID] = held + reservedUnits
+	return &ImageAccountQuotaReservation{store: s, accountID: accountID, units: reservedUnits, known: budget.known, held: true}, reservedUnits, true
 }
 
 // Release 释放未结算的额度占用，幂等。
@@ -242,7 +265,6 @@ func (s *Store) cleanupDeletedImageAccountQuotaLocked(accountID string) {
 	delete(s.imageAccountQuotaBudget, accountID)
 	delete(s.imageAccountQuotaDeleted, accountID)
 }
-
 
 func (s *Store) clearDeletedImageAccountQuotaMarker(accountID string) {
 	s.imageAccountQuotaMu.Lock()

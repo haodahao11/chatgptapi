@@ -184,32 +184,40 @@ func (s *Store) TryAcquireImageAccountSlotReleases(accountID string, limit, requ
 	if accountID == "" || limit <= 0 || requested <= 0 {
 		return []func(){}, 0, true
 	}
-	value, _ := s.imageAccountSlots.LoadOrStore(accountID, &atomic.Int64{})
+	s.imageAccountSlotsMu.Lock()
+	value, exists := s.imageAccountSlots.Load(accountID)
+	if !exists {
+		value = &atomic.Int64{}
+		s.imageAccountSlots.Store(accountID, value)
+	}
 	counter := value.(*atomic.Int64)
-	for {
-		current := counter.Load()
-		available := int64(limit) - current
-		if available <= 0 {
-			return nil, 0, false
-		}
-		acquired := int64(requested)
-		if acquired > available {
-			acquired = available
-		}
-		if counter.CompareAndSwap(current, current+acquired) {
-			releases := make([]func(), int(acquired))
-			for index := range releases {
-				released := atomic.Bool{}
-				releases[index] = func() {
-					if released.CompareAndSwap(false, true) {
-						counter.Add(-1)
-						s.notifyImageSlotReleased()
-					}
+	available := int64(limit) - counter.Load()
+	if available <= 0 {
+		s.imageAccountSlotsMu.Unlock()
+		return nil, 0, false
+	}
+	acquired := min(int64(requested), available)
+	counter.Add(acquired)
+	s.imageAccountSlotsMu.Unlock()
+	releases := make([]func(), int(acquired))
+	for index := range releases {
+		released := atomic.Bool{}
+		releases[index] = func() {
+			if !released.CompareAndSwap(false, true) {
+				return
+			}
+			s.imageAccountSlotsMu.Lock()
+			remaining := counter.Add(-1)
+			if remaining == 0 {
+				if current, ok := s.imageAccountSlots.Load(accountID); ok && current == counter {
+					s.imageAccountSlots.Delete(accountID)
 				}
 			}
-			return releases, int(acquired), true
+			s.imageAccountSlotsMu.Unlock()
+			s.notifyImageSlotReleased()
 		}
 	}
+	return releases, int(acquired), true
 }
 
 func (s *Store) imageSlotChangeChannel() <-chan struct{} {

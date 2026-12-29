@@ -1051,7 +1051,6 @@ func (s *Store) DeleteUpstreamAccount(id string) error {
 	s.markImageAccountQuotaDeletedLocked(id)
 	s.imageAccountQuotaMu.Unlock()
 	s.accountSyncLocks.Delete(id)
-	s.imageAccountSlots.Delete(id)
 	return nil
 }
 
@@ -1111,10 +1110,14 @@ func (s *Store) DeleteUpstreamAccountBatch(ids []string) ([]string, error) {
 			deleted = append(deleted, id)
 		}
 	}
-	if err := tx.Commit(); err != nil { return nil, err }
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
 	committed = true
 	deletedSet := make(map[string]struct{}, len(deleted))
-	for _, id := range deleted { deletedSet[id] = struct{}{} }
+	for _, id := range deleted {
+		deletedSet[id] = struct{}{}
+	}
 	for _, id := range uniqueIDs {
 		s.imageAccountQuotaMu.Lock()
 		if _, ok := deletedSet[id]; ok {

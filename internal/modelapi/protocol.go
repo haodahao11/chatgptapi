@@ -420,7 +420,13 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 	start := time.Now()
 	var lastErr error
 	var lastTarget upstreamTarget
-	for _, target := range targets {
+	maxAttempts := h.maxUpstreamAttempts(kind == "image", len(targets))
+	attemptsUsed := 0
+	for targetIndex := 0; targetIndex < len(targets); targetIndex++ {
+		target := targets[targetIndex]
+		if attemptsUsed >= maxAttempts {
+			break
+		}
 		lastTarget = target
 		if target.Email != "" && updateStage != nil {
 			updateStage("account_selected", "已选择账号", "已选择上游账号", target.Email)
@@ -434,10 +440,27 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 			}
 			release, acquired = h.acquireImageTargetSlot(&target, imageLimit, quotaUnits)
 			if !acquired {
+				if imageTargetHasNoUsableQuota(target) {
+					continue
+				}
 				lastErr = fmt.Errorf("上游账号图片并发已满")
+				if target.Account != nil {
+					timer := time.NewTimer(500 * time.Millisecond)
+					select {
+					case <-r.Context().Done():
+						if !timer.Stop() {
+							<-timer.C
+						}
+						return 0, false
+					case <-timer.C:
+					}
+					targetIndex = -1
+					continue
+				}
 				continue
 			}
 		}
+		attemptsUsed++
 		target.ensureClient()
 		if target.Mode == "chatgpt" {
 			// ChatGPT 图片上游不是 OpenAI SSE：它先提交会话，再轮询并下载结果。
@@ -661,8 +684,8 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 		request, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target.BaseURL+path, requestReader)
 		if err != nil {
 			if requestCloser != nil {
-			_ = requestCloser.Close()
-		}
+				_ = requestCloser.Close()
+			}
 			release()
 			lastErr = err
 			continue

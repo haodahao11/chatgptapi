@@ -155,6 +155,7 @@ func (s *Store) MarkAccountCooldown(accountID string, seconds int) {
 	account.Data["status_reason_code"] = "upstream_rate_limited"
 	account.Data["status_reason"] = "上游限流"
 	account.Data["last_remote_check_event"] = "image_rate_limited"
+	account.Data["image_quota_sync_required"] = true
 	_ = s.updateUpstreamAccount(account.ManagementID, account.AccessToken, account.RefreshToken, account.Data)
 }
 
@@ -206,6 +207,7 @@ func (s *Store) MarkAccountQuotaCooldown(accountID string, until time.Time, deta
 	account.Data["restore_at"] = beijingTimestamp(until)
 	account.Data["quota"] = 0
 	account.Data["image_quota_unknown"] = false
+	account.Data["image_quota_sync_required"] = true
 	account.Data["last_error"] = truncateText(detail, 500)
 	account.Data["last_error_at"] = now.Unix()
 	_ = s.updateUpstreamAccount(account.ManagementID, account.AccessToken, account.RefreshToken, account.Data)

@@ -557,7 +557,6 @@ func (s *Store) rekeyUpstreamAccount(oldID, newToken, refresh string, data map[s
 	s.markImageAccountQuotaDeletedLocked(oldID)
 	s.imageAccountQuotaMu.Unlock()
 	s.accountSyncLocks.Delete(oldID)
-	s.imageAccountSlots.Delete(oldID)
 	return nil
 }
 
@@ -1527,6 +1526,7 @@ func (h *Handler) syncAccountOnce(account *UpstreamAccount) error {
 	account.Data["last_remote_checked_at"] = checkedAt
 	account.Data["last_remote_check_error_at"] = nil
 	account.Data["last_remote_check_event"] = "sync_accounts_and_quota"
+	account.Data["image_quota_sync_required"] = false
 	return h.store.updateUpstreamAccount(account.ManagementID, account.AccessToken, account.RefreshToken, account.Data)
 }
 func chatGPTBase(account UpstreamAccount) string {

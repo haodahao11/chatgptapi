@@ -85,9 +85,15 @@ func xorString(text, key string) string {
 }
 
 type turnstileVM struct {
-	process map[int]any
-	result  string
-	start   time.Time
+	process     map[int]any
+	result      string
+	start       time.Time
+	queueFrames []turnstileQueueFrame
+}
+
+type turnstileQueueFrame struct {
+	restore any
+	after   func()
 }
 
 func (vm *turnstileVM) get(key any) any {
@@ -209,7 +215,17 @@ func (vm *turnstileVM) runQueue(limit int) error {
 	for {
 		queue, ok := vm.process[9].([]any)
 		if !ok || len(queue) == 0 {
-			return nil
+			if len(vm.queueFrames) == 0 {
+				return nil
+			}
+			last := len(vm.queueFrames) - 1
+			frame := vm.queueFrames[last]
+			vm.queueFrames = vm.queueFrames[:last]
+			vm.process[9] = frame.restore
+			if frame.after != nil {
+				frame.after()
+			}
+			continue
 		}
 		steps++
 		if steps > limit {
@@ -393,9 +409,10 @@ func SolveTurnstileToken(dx, p string) string {
 		if len(args) >= 2 {
 			previous := vm.process[9]
 			vm.process[9] = args[1]
-			_ = vm.runQueue(20000)
-			vm.set(args[0], "None")
-			vm.process[9] = previous
+			vm.queueFrames = append(vm.queueFrames, turnstileQueueFrame{
+				restore: previous,
+				after:   func() { vm.set(args[0], "None") },
+			})
 		}
 		return nil
 	}
@@ -464,8 +481,7 @@ func SolveTurnstileToken(dx, p string) string {
 				}
 			}
 			vm.process[9] = append([]any{}, queueCopy...)
-			_ = vm.runQueue(20000)
-			vm.process[9] = previous
+			vm.queueFrames = append(vm.queueFrames, turnstileQueueFrame{restore: previous})
 			return nil
 		})
 		return nil

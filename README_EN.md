@@ -1,11 +1,15 @@
 # ChatGPTAPI Go
 
-Current release **v3.3.78**. Account failures are counted only when an error is attributable to the upstream account. Content-policy refusals, invalid image input, unsupported models, text-only upstream replies, request validation, a full queue, unavailable accounts, client cancellations, and local image-delivery errors do not increment account failures. HTTP 429 and exhausted quotas keep their existing cooldown and recovery handling without incrementing failures. This release also reclaims image-quota budget records after account deletion or token rotation, while retaining reservations until in-flight requests settle. Startup and periodic maintenance remove OAuth sessions and account-operation progress after their existing expiration periods. HTTP clients for candidate accounts are initialized only when an account is attempted. Image-edit requests are replayed from temporary files to avoid loading the full request body into memory again. The dashboard aggregates account statistics incrementally instead of loading every account record at once.
+Current release **v3.3.79**. Account failures are counted only when an error is attributable to the upstream account. Content-policy refusals, invalid image input, unsupported models, text-only upstream replies, request validation, a full queue, unavailable accounts, client cancellations, and local image-delivery errors do not increment account failures. HTTP 429 and exhausted quotas keep their existing cooldown and recovery handling without incrementing failures. This release also reclaims image-quota budget records after account deletion or token rotation, while retaining reservations until in-flight requests settle. Startup and periodic maintenance remove OAuth sessions and account-operation progress after their existing expiration periods. HTTP clients for candidate accounts are initialized only when an account is attempted. Image-edit requests are replayed from temporary files to avoid loading the full request body into memory again. The dashboard aggregates account statistics incrementally instead of loading every account record at once.
 
-## 3.3.78 release notes
+## 3.3.79 release notes
 
-- Count account failures only for upstream errors attributable to the selected account.
-- Keep request and image-delivery errors out of account failure counts, while preserving separate cooldown handling for rate limits and exhausted quotas.
+- Align Studio and API image scheduling by group priority and account import order. When an account is at its concurrency limit, wait for a slot and recheck from the highest-priority account.
+- Reserve concurrency slots and image quota per image in multi-image requests. Release each slot as soon as its image finishes and settle quota after successful delivery.
+- Keep in-flight concurrency counters through account deletion or token rotation, preventing overlapping old and new counters from exceeding the actual limit. Reclaim idle counters afterward.
+- Accumulate the API multi-image account-attempt budget across images. A full concurrency limit is not recorded as an upstream failure or an account failure.
+- Preserve existing account rate-limit state handling for HTTP 429, exhausted quotas, and recovery synchronization. Release reservations for failed or undelivered images.
+- Fix Turnstile VM nested asynchronous queue frame restoration order.
 
 ## 3.3.77 release notes
 

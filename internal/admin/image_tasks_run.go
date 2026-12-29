@@ -780,17 +780,19 @@ func uploadTaskEditImages(ctx context.Context, client *chatgpt.Client, bodyFile,
 }
 
 type imageUpstreamTarget struct {
-	BaseURL string
-	APIKey  string
-	Account *UpstreamAccount
-	Client       *http.Client
-	ChatGPT      *chatgpt.Client
-	ChatGPTMode  bool
-	initialize   func(*imageUpstreamTarget)
+	BaseURL     string
+	APIKey      string
+	Account     *UpstreamAccount
+	Client      *http.Client
+	ChatGPT     *chatgpt.Client
+	ChatGPTMode bool
+	initialize  func(*imageUpstreamTarget)
 }
 
 func (target *imageUpstreamTarget) ensureClient() {
-	if target == nil || target.initialize == nil { return }
+	if target == nil || target.initialize == nil {
+		return
+	}
 	initialize := target.initialize
 	target.initialize = nil
 	initialize(target)
@@ -813,6 +815,9 @@ func (h *Handler) imageUpstreamTargets() []imageUpstreamTarget {
 			continue
 		}
 		if AccountCooldownUntil(account.Data) > time.Now().Unix() {
+			continue
+		}
+		if accountBool(account.Data, "image_quota_sync_required", false) {
 			continue
 		}
 		base := upstreamOpenAIBase(account)
@@ -993,11 +998,9 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 	slotAttemptCounts := make(map[int]int, requested)
 	attemptSlot := 1
 	attemptedTargets := make([]bool, len(targets))
+	blockedTargets := make([]bool, len(targets))
 	// 多图任务按图片槽位调度。一个账号本轮可以承接多个空闲槽位，
 	// 剩余图片在账号切换时继续分配给其他账号。
-	if requested > maxAttempts {
-		maxAttempts = requested
-	}
 	waitTimeoutSecs := toInt(effective["image_stream_timeout_secs"], 80) + toInt(effective["image_poll_timeout_secs"], 60) + 30
 	if waitTimeoutSecs < 30 {
 		waitTimeoutSecs = 30
@@ -1017,11 +1020,12 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 	}
 	for attempts < maxAttempts {
 		stopSwitching := false
+		waitForAccountSlot := false
 		for targetIndex := 0; targetIndex < len(targets); targetIndex++ {
 			if attempts >= maxAttempts {
 				break
 			}
-			if attemptedTargets[targetIndex] {
+			if attemptedTargets[targetIndex] || blockedTargets[targetIndex] {
 				continue
 			}
 			target := targets[targetIndex]
@@ -1029,6 +1033,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 			var release func()
 			var slotReleases []func()
 			var quotaReservation *ImageAccountQuotaReservation
+			var quotaReservations []*ImageAccountQuotaReservation
 			reservedSlots := 1
 			if target.Account != nil {
 				requestedSlots := max(1, requested-completedCount())
@@ -1041,25 +1046,68 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				var ok bool
 				slotReleases, acquiredSlots, ok = h.store.TryAcquireImageAccountSlotReleases(target.Account.ManagementID, h.store.ImageAccountConcurrencyFor(target.Account), requestedSlots)
 				if !ok {
-					continue
+					// 账号并发已满时等待槽位释放，并从排序第一的账号重新检查。
+					waitForAccountSlot = true
+					break
 				}
 				reservedSlots = max(1, acquiredSlots)
 				quotaUnits := int64(reservedSlots)
 				if !target.ChatGPTMode {
 					quotaUnits = int64(max(1, requested-completedCount()))
 				}
-				quotaReservation, ok = h.store.TryReserveImageAccountQuota(*target.Account, quotaUnits)
-				if !ok {
+				var reservedQuota int64
+				var quotaOK bool
+				if target.ChatGPTMode {
+					// 每个 ChatGPT 图片槽位独立预占，避免多张图片共用
+					// 同一个 reservation 导致后续图片无法继续结算。
+					quotaOK = true
+					for slot := 0; slot < reservedSlots; slot++ {
+						reservation, reserved, ok := h.store.TryReserveImageAccountQuotaUpTo(*target.Account, 1)
+						if !ok || reserved < 1 {
+							quotaOK = false
+							break
+						}
+						quotaReservations = append(quotaReservations, reservation)
+						reservedQuota++
+					}
+					if len(quotaReservations) > 0 {
+						quotaReservation = quotaReservations[0]
+					}
+				} else {
+					quotaReservation, quotaOK = h.store.TryReserveImageAccountQuota(*target.Account, quotaUnits)
+					if quotaOK {
+						reservedQuota = quotaUnits
+					}
+				}
+				if !quotaOK {
+					for _, reservation := range quotaReservations {
+						reservation.Release()
+					}
 					for _, releaseSlot := range slotReleases {
 						releaseSlot()
 					}
+					if accountBool(target.Account.Data, "image_quota_unknown", true) == false && accountInt(target.Account.Data, "quota", 0) <= 0 {
+						blockedTargets[targetIndex] = true
+					}
 					continue
+				}
+				if reservedQuota < int64(len(slotReleases)) {
+					for _, releaseSlot := range slotReleases[reservedQuota:] {
+						releaseSlot()
+					}
+					slotReleases = slotReleases[:reservedQuota]
+					reservedSlots = int(reservedQuota)
 				}
 				release = releaseOnce(func() {
 					for _, releaseSlot := range slotReleases {
 						releaseSlot()
 					}
-					quotaReservation.Release()
+					for _, reservation := range quotaReservations {
+						reservation.Release()
+					}
+					if len(quotaReservations) == 0 && quotaReservation != nil {
+						quotaReservation.Release()
+					}
 				})
 			} else {
 				release = func() {}
@@ -1110,6 +1158,12 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				finishedAt := time.Now()
 				cleanMessage := SanitizeDiagnosticText(truncateText(message, 8192))
 				normalizedOutcome := NormalizeCallOutcome(statusCode, outcome, code)
+				if target.Account != nil {
+					normalizedCode := strings.ToLower(strings.TrimSpace(code))
+					if statusCode == http.StatusUnauthorized || statusCode == http.StatusTooManyRequests || normalizedCode == "auth_invalid" || normalizedCode == "image_quota_exhausted" || normalizedCode == "rate_limited" || normalizedCode == "file_upload_throttled" {
+						blockedTargets[targetIndex] = true
+					}
+				}
 				if normalizedOutcome != "success" && normalizedOutcome != "partial_success" {
 					attemptEvents = append(attemptEvents, map[string]any{
 						"time": beijingTimestamp(finishedAt), "event": "image_attempt_failed", "status": normalizedOutcome,
@@ -1192,6 +1246,10 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 					attemptFinished = false
 					slotResultStart = len(results)
 					chatGenerationAttempt = true
+					activeQuotaReservation := quotaReservation
+					if slotOffset < len(quotaReservations) {
+						activeQuotaReservation = quotaReservations[slotOffset]
+					}
 					images, conversationID, err := target.ChatGPT.GenerateImageWithConversation(h.taskContext(), generationPrompt, textValue(task["model"]), references)
 					// 上游一次生成调用结束后，该图片槽位已经进入终态候选。
 					// 立即释放对应名额，避免必须等待同账号批次全部结束。
@@ -1214,7 +1272,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 							statusCode := imageFailureStatusCode(code)
 							publicError := SanitizeDiagnosticText(truncateText(generationErr.Message, 8192))
 							if target.Account != nil {
-								_ = h.store.RecordImageAccountResultWithQuota(target.Account.ManagementID, false, statusCode, publicError, 0, quotaReservation, code)
+								_ = h.store.RecordImageAccountResultWithQuota(target.Account.ManagementID, false, statusCode, publicError, 0, activeQuotaReservation, code)
 								if code == "image_quota_exhausted" {
 									if resetAt, ok := parseQuotaResetTime(publicError, time.Now()); ok {
 										h.store.MarkAccountQuotaCooldown(target.Account.ManagementID, resetAt, publicError)
@@ -1232,7 +1290,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 						var pollTimeout *chatgpt.ImagePollTimeoutError
 						if errors.As(err, &pollTimeout) && conversationID != "" {
 							if target.Account != nil {
-								_ = h.store.RecordImageAccountResultWithQuota(target.Account.ManagementID, false, 504, err.Error(), 0, quotaReservation, "image_poll_timeout")
+								_ = h.store.RecordImageAccountResultWithQuota(target.Account.ManagementID, false, 504, err.Error(), 0, activeQuotaReservation, "image_poll_timeout")
 								task["upstream_account_id"] = target.Account.ManagementID
 							}
 							task["conversation_id"] = conversationID
@@ -1256,7 +1314,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 						}
 						publicError := SanitizeDiagnosticText(truncateText(err.Error(), 8192))
 						if target.Account != nil {
-							_ = h.store.RecordImageAccountResultWithQuota(target.Account.ManagementID, false, statusCode, publicError, 0, quotaReservation, code)
+							_ = h.store.RecordImageAccountResultWithQuota(target.Account.ManagementID, false, statusCode, publicError, 0, activeQuotaReservation, code)
 						}
 						lastErrorCode, lastError = code, publicError
 						finishAttempt("failed", code, publicError, statusCode)
@@ -1287,7 +1345,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 					if generationSucceeded {
 						if target.Account != nil {
 							consumed := int64(max(0, len(results)-slotResultStart))
-							if err := h.store.RecordImageAccountResultWithQuota(target.Account.ManagementID, true, 200, "", consumed, quotaReservation); err != nil {
+							if err := h.store.RecordImageAccountResultWithQuota(target.Account.ManagementID, true, 200, "", consumed, activeQuotaReservation); err != nil {
 								logging.Errorf("图片任务成功后更新账号额度失败：%v", err)
 							}
 						}
@@ -1475,6 +1533,15 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 			stopSwitching = true
 			break
 		}
+		if waitForAccountSlot {
+			if !h.store.waitForImageSlot(h.taskContext(), waitDeadline) {
+				break
+			}
+			for index := range attemptedTargets {
+				attemptedTargets[index] = false
+			}
+			continue
+		}
 		if attempts >= maxAttempts || completedCount() >= requested || stopSwitching {
 			break
 		}
@@ -1489,7 +1556,9 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 			// 所有账号都尝试过且仍有未完成图片时，先等待已占用槽位
 			// 释放，再开启下一轮账号选择，允许同一账号继续承接剩余图片。
 			for index := range attemptedTargets {
-				attemptedTargets[index] = false
+				if !blockedTargets[index] {
+					attemptedTargets[index] = false
+				}
 			}
 			pendingAccountSlot = true
 		}
