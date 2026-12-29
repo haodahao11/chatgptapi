@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -130,7 +131,8 @@ func (h *Handler) listAccountsV2(w http.ResponseWriter, r *http.Request) {
 		groupNames[group.ID] = name
 	}
 	filtered := make([]map[string]any, 0, size)
-	matched, allTotal := 0, 0
+	candidates := make([]accountTarget, 0)
+	allTotal := 0
 	err = h.store.ForEachUpstreamAccount(r.Context(), func(item UpstreamAccount) error {
 		projection := accountProjectionWithConcurrency(item, fallbackConcurrency)
 		projection["image_inflight"] = h.store.imageAccountInflight(item.ManagementID)
@@ -154,15 +156,37 @@ func (h *Handler) listAccountsV2(w http.ResponseWriter, r *http.Request) {
 		if memory != "" && memory != "all" && projection["memory_state"] != memory {
 			return nil
 		}
-		if matched >= start && len(filtered) < size {
-			filtered = append(filtered, projection)
-		}
-		matched++
+		candidates = append(candidates, accountTarget{Account: item, Projection: projection})
 		return nil
 	})
 	if err != nil {
 		writeStoreError(w, err)
 		return
+	}
+	groupPriorities := make(map[string]int, len(groups))
+	for _, group := range groups {
+		groupPriorities[group.ID] = group.Priority
+	}
+	maxPriority := int(^uint(0) >> 1)
+	sort.SliceStable(candidates, func(i, j int) bool {
+		left, right := candidates[i].Account, candidates[j].Account
+		leftGroup, rightGroup := textValue(candidates[i].Projection["group_id"]), textValue(candidates[j].Projection["group_id"])
+		if leftGroup == "" { leftGroup = "__ungrouped__" }
+		if rightGroup == "" { rightGroup = "__ungrouped__" }
+		leftPriority, leftOK := groupPriorities[leftGroup]
+		rightPriority, rightOK := groupPriorities[rightGroup]
+		if !leftOK { leftPriority = maxPriority }
+		if !rightOK { rightPriority = maxPriority }
+		if leftPriority != rightPriority { return leftPriority < rightPriority }
+		if left.CreatedAt != right.CreatedAt { return left.CreatedAt < right.CreatedAt }
+		if left.RowID != right.RowID { return left.RowID < right.RowID }
+		return left.ManagementID < right.ManagementID
+	})
+	matched = len(candidates)
+	if start < matched {
+		end := start + size
+		if end > matched { end = matched }
+		for _, item := range candidates[start:end] { filtered = append(filtered, item.Projection) }
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": filtered, "total": matched, "all_total": allTotal, "page": page, "page_size": size})
 }

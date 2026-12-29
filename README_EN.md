@@ -1,6 +1,11 @@
 # ChatGPTAPI Go
 
-Current release **v3.3.87**. This release adds image-task and image-response concurrency and queue statistics to the dashboard and live monitoring, and updates the dashboard card layout.
+Current release **v3.3.88**. Account-list ordering now matches account-group priority and dispatch order, and SQLite numeric boolean values are handled correctly for unknown image quotas.
+
+## 3.3.88 release notes
+
+- Sort the account list by group priority, import time within each group, and stable identifiers to match dispatch order.
+- Handle SQLite numeric boolean values for image-quota state so unknown-quota accounts are not incorrectly excluded.
 
 ## 3.3.87 release notes
 

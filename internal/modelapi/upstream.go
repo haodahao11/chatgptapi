@@ -153,7 +153,7 @@ func (h *Handler) upstreamTargetsWithContext(ctx context.Context, image bool) []
 				if admin.AccountCooldownUntil(account.Data) > time.Now().Unix() {
 					continue
 				}
-				if required, ok := account.Data["image_quota_sync_required"].(bool); ok && required {
+				if admin.AccountBool(account.Data, "image_quota_sync_required", false) {
 					continue
 				}
 			}
@@ -213,8 +213,8 @@ func (h *Handler) upstreamTargetsWithContext(ctx context.Context, image bool) []
 			targets = append(targets, upstreamTarget{BaseURL: accountBase, APIKey: account.AccessToken, AccountID: account.ManagementID, Email: fmt.Sprint(account.Data["email"]), Mode: "openai", Account: &item, initialize: func(candidate *upstreamTarget) { candidate.Client = clientFactory() }})
 		}
 	}
-	// 候选账号保持稳定顺序：分组优先级、最早导入时间、行号。
-	// 不按请求轮换起点，保证并发调用优先消耗排序靠前账号的额度。
+	// 候选账号与账号管理页保持同一稳定顺序：账号组优先级、组内最早导入时间、行号。
+	// 不按请求轮换起点，保证页面排序首位就是调度首选。
 	if len(targets) > 1 && store != nil {
 		groupPriorities := make(map[string]int)
 		if groups, err := store.ListAccountGroupsWithoutCounts(); err == nil {
@@ -228,7 +228,8 @@ func (h *Handler) upstreamTargetsWithContext(ctx context.Context, image bool) []
 			if left == nil || right == nil {
 				return left != nil
 			}
-			leftGroup, rightGroup := strings.TrimSpace(fmt.Sprint(left.Data["group_id"])), strings.TrimSpace(fmt.Sprint(right.Data["group_id"]))
+			leftGroup := strings.TrimSpace(fmt.Sprint(left.Data["group_id"]))
+			rightGroup := strings.TrimSpace(fmt.Sprint(right.Data["group_id"]))
 			if leftGroup == "" || leftGroup == "<nil>" {
 				leftGroup = "__ungrouped__"
 			}
@@ -656,11 +657,12 @@ func imageTargetHasNoUsableQuota(target upstreamTarget) bool {
 	if target.Account == nil {
 		return false
 	}
-	if required, ok := target.Account.Data["image_quota_sync_required"].(bool); ok && required {
+	if admin.AccountBool(target.Account.Data, "image_quota_sync_required", false) {
 		return true
 	}
-	unknown, ok := target.Account.Data["image_quota_unknown"].(bool)
-	if ok && unknown {
+	// SQLite 的 json_set 可能把布尔值读回为 0/1 数字，必须统一兼容，
+	// 否则未知额度账号会被误判为 quota=0 并提前排除。
+	if admin.AccountBool(target.Account.Data, "image_quota_unknown", false) {
 		return false
 	}
 	quota := 0
