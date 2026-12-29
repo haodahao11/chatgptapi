@@ -1,6 +1,14 @@
 # ChatGPTAPI Go
 
-Current release **v3.3.76** fixes numeric `image_quota_unknown` values written by SQLite being misread as unknown by Go, so known image quotas remain visible after settlement. Quota is reduced by the actual number of returned images, shows `0` when exhausted, and successful settlement preserves account status and restore timing. It also includes source-address-based failure throttling for console login and API-key authentication, and clear busy responses when the request queue is full. Image quota settlement preserves rate-limit state during an active recovery period, and the basic settings fields for per-request image count and task queue capacity have been reordered. Account imports, inspections, synchronization, and management operations are processed in batches. JSON imports save every batch before starting a unified quota synchronization phase, with separate save and sync progress in the console. Accounts are displayed oldest first, and earlier accounts are preferred for image generation. Public API model requests are validated against the system model catalog, with the configured default used when no model is supplied. Chat prioritizes the latest message, uses prior turns when relevant, and normalizes upstream structured fragments into readable responses. The console shows only the remaining User Key quota. Chat and image usage is settled after a successful response is written, while failed requests release their reservations.
+Current release **v3.3.77** reclaims image-quota budget records after account deletion or token rotation, while retaining reservations until in-flight requests settle. Startup and periodic maintenance remove OAuth sessions and account-operation progress after their existing expiration periods. HTTP clients for candidate accounts are initialized only when an account is attempted. Image-edit requests are replayed from temporary files to avoid loading the full request body into memory again. The dashboard aggregates account statistics incrementally instead of loading every account record at once.
+
+## 3.3.77 release notes
+
+- Reclaim image-quota budget records for deleted and token-rotated accounts after active reservations settle.
+- Clean up expired OAuth sessions and account-operation progress on startup and during periodic maintenance.
+- Create candidate-account HTTP clients on demand to reduce resources for accounts that are not attempted.
+- Replay image-edit request bodies from temporary files instead of loading the complete body into memory again.
+- Aggregate dashboard account statistics incrementally to reduce transient memory use for large account pools.
 
 The Go rewrite of ChatGPTAPI. It provides an OpenAI-compatible API and the management console, including accounts, chat, image generation, logs, settings, user keys, and image storage.
 

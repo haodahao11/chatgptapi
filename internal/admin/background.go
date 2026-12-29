@@ -39,6 +39,7 @@ func (h *Handler) warmUpProxyClearance(ctx context.Context) {
 
 func (h *Handler) retentionCleanupLoop(ctx context.Context) {
 	// 启动后先执行一次清理，随后按设置中的间隔周期执行。
+	h.cleanupEphemeralState()
 	h.runScheduledImageCleanup()
 	h.runScheduledLogCleanup(ctx)
 	ticker := time.NewTicker(time.Minute)
@@ -50,6 +51,7 @@ func (h *Handler) retentionCleanupLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			h.cleanupEphemeralState()
 			effective, _, _, _ := h.store.settingsSnapshot()
 			imageInterval := toInt(effective["image_cleanup_interval_minutes"], 30)
 			logInterval := toInt(effective["log_cleanup_interval_minutes"], 30)
@@ -211,4 +213,25 @@ func (h *Handler) cleanupAutoRemoveAccounts() {
 		end := min(start+upstreamAccountBatchSize, len(removeIDs))
 		_, _ = h.store.DeleteUpstreamAccountBatch(removeIDs[start:end])
 	}
+}
+
+// cleanupEphemeralState 清理已经超过原有过期时限的 OAuth 会话和账号操作进度。
+func (h *Handler) cleanupEphemeralState() {
+	now := time.Now()
+	h.oauthMu.Lock()
+	for id, session := range h.oauth {
+		if now.Sub(session.CreatedAt) > 10*time.Minute {
+			delete(h.oauth, id)
+		}
+	}
+	h.oauthMu.Unlock()
+
+	h.progressMu.Lock()
+	for id, createdAt := range h.progressAt {
+		if now.Sub(createdAt) >= 10*time.Minute {
+			delete(h.progressAt, id)
+			delete(h.progress, id)
+		}
+	}
+	h.progressMu.Unlock()
 }

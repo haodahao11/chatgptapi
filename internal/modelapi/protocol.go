@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"time"
 
@@ -399,7 +400,7 @@ func imageStreamCallMeta(options *imageStreamOptions, requested, succeeded int) 
 
 // streamForward 统一处理流式上游。图片流不会直接透传，完成事件必须经过
 // 图片放大、资产存储、CF 图床和调用日志链路后再返回给客户端。
-func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity requestIdentity, path string, body []byte, contentType, kind, model, requestText string, quotaReservation *admin.QuotaReservation, updateStage func(...string), imageOptions *imageStreamOptions) (int, bool) {
+func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity requestIdentity, path string, body []byte, contentType, kind, model, requestText string, quotaReservation *admin.QuotaReservation, updateStage func(...string), imageOptions *imageStreamOptions, replayBody ...func() (io.ReadCloser, error)) (int, bool) {
 	quotaFinalized := false
 	defer func() {
 		if quotaReservation != nil && !quotaFinalized {
@@ -437,11 +438,28 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 				continue
 			}
 		}
+		target.ensureClient()
 		if target.Mode == "chatgpt" {
 			// ChatGPT 图片上游不是 OpenAI SSE：它先提交会话，再轮询并下载结果。
 			// 不能把图片请求交给文本 streamChatGPT，否则客户端只会收到文本块而没有图片。
 			if kind == "image" && (path == "/images/generations" || path == "/images/edits") && imageOptions != nil {
-				response, imageErr := h.forwardChatGPT(r.Context(), target, path, body, contentType)
+				var response upstreamResponse
+				var imageErr error
+				if path == "/images/edits" && len(replayBody) > 0 && replayBody[0] != nil {
+					editBody, openErr := replayBody[0]()
+					if openErr != nil {
+						release()
+						writeError(w, http.StatusInternalServerError, "读取图片编辑临时文件失败")
+						return 0, false
+					}
+					response, imageErr = h.forwardChatGPTImageEdit(r.Context(), target, editBody, contentType)
+					closeErr := editBody.Close()
+					if imageErr == nil {
+						imageErr = closeErr
+					}
+				} else {
+					response, imageErr = h.forwardChatGPT(r.Context(), target, path, body, contentType)
+				}
 				release()
 				if imageErr != nil {
 					if r.Context().Err() != nil {
@@ -612,6 +630,19 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 		}
 		requestBody := body
 		requestContentType := contentType
+		var requestReader io.Reader = bytes.NewReader(requestBody)
+		var requestCloser io.Closer
+		var replay func() (io.ReadCloser, error)
+		if len(replayBody) > 0 && replayBody[0] != nil && path == "/images/edits" && target.Mode != "chatgpt" {
+			fileBody, openErr := replayBody[0]()
+			if openErr != nil {
+				release()
+				writeError(w, http.StatusInternalServerError, "读取图片编辑临时文件失败")
+				return 0, false
+			}
+			requestReader, requestCloser = fileBody, fileBody
+			replay = replayBody[0]
+		}
 		if path == "/images/edits" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "application/json") {
 			converted, convertedType, convertErr := buildOpenAICompatibleImageEditMultipart(r.Context(), target, body)
 			if convertErr != nil {
@@ -627,7 +658,25 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 			requestBody = converted
 			requestContentType = convertedType
 		}
-		request, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target.BaseURL+path, bytes.NewReader(requestBody))
+		request, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target.BaseURL+path, requestReader)
+		if err != nil {
+			if requestCloser != nil {
+			_ = requestCloser.Close()
+		}
+			release()
+			lastErr = err
+			continue
+		}
+		if requestCloser != nil {
+			if file, ok := requestCloser.(*os.File); ok {
+				if info, statErr := file.Stat(); statErr == nil {
+					request.ContentLength = info.Size()
+				}
+			}
+		}
+		if replay != nil {
+			request.GetBody = replay
+		}
 		if err != nil {
 			release()
 			h.releaseImageTargetQuota(target)
@@ -642,6 +691,9 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 			client = &http.Client{Timeout: 5 * time.Minute}
 		}
 		response, err := client.Do(request)
+		if requestCloser != nil {
+			_ = requestCloser.Close()
+		}
 		if err != nil {
 			release()
 			if r.Context().Err() != nil {

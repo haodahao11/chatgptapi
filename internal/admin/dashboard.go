@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"time"
@@ -94,23 +95,26 @@ type dashboardRange struct {
 	} `json:"trend"`
 }
 
-func (h *Handler) dashboard() (map[string]any, error) {
-	accounts, err := h.store.ListUpstreamAccounts()
-	if err != nil {
-		return nil, err
+func (s *Store) dashboardAccountStats() (dashboardAccountCounts, int64, int64, int64, int, int, map[string]int, error) {
+	var counts dashboardAccountCounts
+	var legacyTotal, legacyDisabled int
+	if err := s.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN enabled=0 THEN 1 ELSE 0 END),0) FROM accounts`).Scan(&legacyTotal, &legacyDisabled); err != nil {
+		return counts, 0, 0, 0, 0, 0, nil, err
 	}
-	accountCounts, err := h.store.dashboardAccountCountsFor(accounts)
-	if err != nil {
-		return nil, err
-	}
-	ranges, _, _, _, err := h.dashboardCallMetrics()
-	if err != nil {
-		return nil, err
-	}
-	totalQuota, totalSuccess, totalFail := int64(0), int64(0), int64(0)
-	unknownQuota, unlimitedQuota := 0, 0
-	byType := map[string]int{}
-	for _, account := range accounts {
+	counts.total, counts.disabled = legacyTotal, legacyDisabled
+	var totalQuota, totalSuccess, totalFail int64
+	var unknownQuota, unlimitedQuota int
+	byType := make(map[string]int)
+	err := s.ForEachUpstreamAccount(context.Background(), func(account UpstreamAccount) error {
+		counts.total++
+		switch accountDashboardStatusCategory(account) {
+		case "limited":
+			counts.limited++
+		case "abnormal":
+			counts.abnormal++
+		case "disabled":
+			counts.disabled++
+		}
 		plan := accountText(account.Data, "type")
 		if plan == "" {
 			plan = "unknown"
@@ -118,18 +122,37 @@ func (h *Handler) dashboard() (map[string]any, error) {
 		byType[plan]++
 		totalSuccess += accountInt(account.Data, "success", 0)
 		totalFail += accountInt(account.Data, "fail", 0)
-		if accountText(account.Data, "status") != "正常" {
-			continue
-		}
-		if accountBool(account.Data, "image_quota_unknown", true) {
-			if normalized := normalizeAccountType(accountText(account.Data, "type")); normalized == "Pro" || normalized == "ProLite" {
-				unlimitedQuota++
+		if accountText(account.Data, "status") == "正常" {
+			if accountBool(account.Data, "image_quota_unknown", true) {
+				if normalized := normalizeAccountType(accountText(account.Data, "type")); normalized == "Pro" || normalized == "ProLite" {
+					unlimitedQuota++
+				} else {
+					unknownQuota++
+				}
 			} else {
-				unknownQuota++
+				totalQuota += max(int64(0), accountInt(account.Data, "quota", 0))
 			}
-		} else {
-			totalQuota += max(int64(0), accountInt(account.Data, "quota", 0))
 		}
+		return nil
+	})
+	if err != nil {
+		return counts, 0, 0, 0, 0, 0, nil, err
+	}
+	counts.active = counts.total - counts.disabled - counts.limited - counts.abnormal
+	if counts.active < 0 {
+		counts.active = 0
+	}
+	return counts, totalQuota, totalSuccess, totalFail, unknownQuota, unlimitedQuota, byType, nil
+}
+
+func (h *Handler) dashboard() (map[string]any, error) {
+	accountCounts, totalQuota, totalSuccess, totalFail, unknownQuota, unlimitedQuota, byType, err := h.store.dashboardAccountStats()
+	if err != nil {
+		return nil, err
+	}
+	ranges, _, _, _, err := h.dashboardCallMetrics()
+	if err != nil {
+		return nil, err
 	}
 	accountHealthy := accountCounts.active > 0 || unlimitedQuota > 0
 	effective, _, _, err := h.store.settingsSnapshot()

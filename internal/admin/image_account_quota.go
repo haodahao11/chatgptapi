@@ -54,6 +54,9 @@ func (s *Store) TryReserveImageAccountQuota(account UpstreamAccount, units int64
 	if s.imageAccountQuotaBudget == nil {
 		s.imageAccountQuotaBudget = make(map[string]imageAccountQuotaBudget)
 	}
+	if _, deleted := s.imageAccountQuotaDeleted[accountID]; deleted {
+		return nil, false
+	}
 	budget, exists := s.imageAccountQuotaBudget[accountID]
 	if !exists || updatedAt.After(budget.updatedAt) {
 		budget = imageAccountQuotaBudget{updatedAt: updatedAt, remaining: quota, known: known, unlimited: unlimited}
@@ -85,6 +88,7 @@ func (r *ImageAccountQuotaReservation) Release() {
 			r.store.imageAccountQuotaHeld[r.accountID] = remaining
 		} else {
 			delete(r.store.imageAccountQuotaHeld, r.accountID)
+			r.store.cleanupDeletedImageAccountQuotaLocked(r.accountID)
 		}
 	})
 }
@@ -181,6 +185,11 @@ func (s *Store) finishImageAccountQuotaReservation(accountID string, reservation
 			}
 			accountID = reservation.accountID
 		}
+		if deleted, finalized := s.imageAccountQuotaDeleted[accountID]; finalized && deleted && s.imageAccountQuotaHeld[accountID] == 0 {
+			delete(s.imageAccountQuotaBudget, accountID)
+			delete(s.imageAccountQuotaDeleted, accountID)
+			return
+		}
 		budget := s.imageAccountQuotaBudget[accountID]
 		if persisted {
 			if budget.updatedAt.IsZero() || updatedAt.After(budget.updatedAt) {
@@ -204,4 +213,39 @@ func (s *Store) finishImageAccountQuotaReservation(accountID string, reservation
 		return
 	}
 	reservation.once.Do(finish)
+}
+
+// markImageAccountQuotaDeletedLocked 延迟清除仍被请求占用的额度预算。
+// 调用方必须持有 imageAccountQuotaMu。
+func (s *Store) markImageAccountQuotaDeletedLocked(accountID string) {
+	if s.imageAccountQuotaHeld[accountID] > 0 {
+		if s.imageAccountQuotaDeleted == nil {
+			s.imageAccountQuotaDeleted = make(map[string]bool)
+		}
+		s.imageAccountQuotaDeleted[accountID] = true
+		return
+	}
+	delete(s.imageAccountQuotaBudget, accountID)
+	delete(s.imageAccountQuotaDeleted, accountID)
+}
+
+// cleanupDeletedImageAccountQuotaLocked 在最后一个额度预留结束后回收已删除账号的预算。
+// 调用方必须持有 imageAccountQuotaMu。
+func (s *Store) cleanupDeletedImageAccountQuotaLocked(accountID string) {
+	if s.imageAccountQuotaHeld[accountID] != 0 {
+		return
+	}
+	deleted, exists := s.imageAccountQuotaDeleted[accountID]
+	if !exists || !deleted {
+		return
+	}
+	delete(s.imageAccountQuotaBudget, accountID)
+	delete(s.imageAccountQuotaDeleted, accountID)
+}
+
+
+func (s *Store) clearDeletedImageAccountQuotaMarker(accountID string) {
+	s.imageAccountQuotaMu.Lock()
+	delete(s.imageAccountQuotaDeleted, accountID)
+	s.imageAccountQuotaMu.Unlock()
 }

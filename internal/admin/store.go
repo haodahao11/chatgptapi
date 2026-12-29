@@ -33,6 +33,7 @@ type Store struct {
 	imageAccountQuotaMu     sync.Mutex
 	imageAccountQuotaHeld   map[string]int64
 	imageAccountQuotaBudget map[string]imageAccountQuotaBudget
+	imageAccountQuotaDeleted map[string]bool
 	imageSlotWaitMu         sync.Mutex
 	imageSlotWaitCh         chan struct{}
 	userKeyConcurrencyMu    sync.Mutex

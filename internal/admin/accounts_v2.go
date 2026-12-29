@@ -512,6 +512,19 @@ func (s *Store) rekeyUpstreamAccount(oldID, newToken, refresh string, data map[s
 	if newID == oldID {
 		return s.updateUpstreamAccount(oldID, newToken, refresh, data)
 	}
+	s.imageAccountQuotaMu.Lock()
+	if s.imageAccountQuotaDeleted == nil {
+		s.imageAccountQuotaDeleted = make(map[string]bool)
+	}
+	s.imageAccountQuotaDeleted[oldID] = false
+	delete(s.imageAccountQuotaDeleted, newID)
+	s.imageAccountQuotaMu.Unlock()
+	committed := false
+	defer func() {
+		if !committed {
+			s.clearDeletedImageAccountQuotaMarker(oldID)
+		}
+	}()
 	data["access_token"] = newToken
 	if refresh != "" {
 		data["refresh_token"] = refresh
@@ -539,6 +552,10 @@ func (s *Store) rekeyUpstreamAccount(oldID, newToken, refresh string, data map[s
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	committed = true
+	s.imageAccountQuotaMu.Lock()
+	s.markImageAccountQuotaDeletedLocked(oldID)
+	s.imageAccountQuotaMu.Unlock()
 	s.accountSyncLocks.Delete(oldID)
 	s.imageAccountSlots.Delete(oldID)
 	return nil

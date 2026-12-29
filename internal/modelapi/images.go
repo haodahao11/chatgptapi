@@ -298,25 +298,16 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 	start := time.Now()
 	if stream {
 		done("upstream_streaming", "连接上游", "正在转发图片流式响应")
+		var replayBody func() (io.ReadCloser, error)
 		if bodyFile != "" {
-			spooledBody, err := os.Open(bodyFile)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, "读取图片编辑临时文件失败")
-				return
-			}
-			body, err = io.ReadAll(spooledBody)
-			closeErr := spooledBody.Close()
-			if err != nil || closeErr != nil {
-				writeError(w, http.StatusInternalServerError, "读取图片编辑临时文件失败")
-				return
-			}
+			replayBody = func() (io.ReadCloser, error) { return os.Open(bodyFile) }
 		}
 		_, quotaSettled = h.streamForward(w, r, identity, path, body, contentType, "image", model, prompt, quotaReservation, done, &imageStreamOptions{
 			outputFormat:   outputFormat,
 			responseFormat: responseFormat,
 			size:           size,
 			requestMeta:    requestMeta,
-		})
+		}, replayBody)
 		return
 	}
 	var response upstreamResponse

@@ -373,6 +373,7 @@ func (h *Handler) serveSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if chatGPTTarget != nil {
+		chatGPTTarget.ensureClient()
 		done("upstream_request", "请求搜索上游", "正在等待 ChatGPT 搜索结果")
 		result, searchErr := chatGPTTarget.ChatGPT.Search(r.Context(), effectivePrompt, "gpt-5-5", 120*time.Second)
 		if searchErr != nil {

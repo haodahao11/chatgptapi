@@ -43,6 +43,14 @@ type upstreamTarget struct {
 	attemptMonitor                    *upstreamAttemptMonitor
 	imageQuotaReservation             *admin.ImageAccountQuotaReservation
 	imageQuotaUnits                   int64
+	initialize                        func(*upstreamTarget)
+}
+
+func (target *upstreamTarget) ensureClient() {
+	if target == nil || target.initialize == nil { return }
+	initialize := target.initialize
+	target.initialize = nil
+	initialize(target)
 }
 
 type upstreamAttemptMonitor struct {
@@ -162,40 +170,45 @@ func (h *Handler) upstreamTargetsWithContext(ctx context.Context, _ bool) []upst
 				if chatBase == "" {
 					chatBase = "https://chatgpt.com"
 				}
-				client := store.HTTPClientForAccount(&item, 5*time.Minute, false)
-				chatClient := chatgpt.NewClient(chatBase, account.AccessToken, account.Data, client)
-				if callback, ok := ctx.Value(imageProgressContextKey{}).(func(string)); ok && callback != nil {
-					chatClient.ImageTextCallback = callback
-				}
-				cookie, userAgent := store.ProxyClearanceForTarget(chatBase)
-				chatClient.ClearanceCookie = cookie
-				chatClient.ClearanceUserAgent = userAgent
-				chatClient.RemoveConversationAfterResult = publicSettings["image_remove_conversation_after_result"] == true
-				chatClient.ImageSettleEnabled = publicSettings["image_settle_enabled"] != false
-				if value, ok := publicSettings["image_settle_secs"].(float64); ok && value > 0 {
-					chatClient.ImageSettleSecs = value
-				} else {
-					chatClient.ImageSettleSecs = 5
-				}
-				chatClient.ImageCheckBeforeHitEnabled = publicSettings["image_check_before_hit_enabled"] != false
-				targets = append(targets, upstreamTarget{
+				clientFactory := store.HTTPClientFactoryForAccount(&item, 5*time.Minute, false)
+				target := upstreamTarget{
 					BaseURL: chatBase, APIKey: account.AccessToken, AccountID: account.ManagementID,
-					Email: fmt.Sprint(account.Data["email"]), Mode: "chatgpt", Account: &item, Client: client,
-					ChatGPT: chatClient,
-				})
+					Email: fmt.Sprint(account.Data["email"]), Mode: "chatgpt", Account: &item,
+					initialize: func(candidate *upstreamTarget) {
+						candidate.Client = clientFactory()
+						chatClient := chatgpt.NewClient(chatBase, account.AccessToken, account.Data, candidate.Client)
+						if callback, ok := ctx.Value(imageProgressContextKey{}).(func(string)); ok && callback != nil {
+							chatClient.ImageTextCallback = callback
+						}
+						cookie, userAgent := store.ProxyClearanceForTarget(chatBase)
+						chatClient.ClearanceCookie, chatClient.ClearanceUserAgent = cookie, userAgent
+						chatClient.RemoveConversationAfterResult = publicSettings["image_remove_conversation_after_result"] == true
+						chatClient.ImageSettleEnabled = publicSettings["image_settle_enabled"] != false
+						if value, ok := publicSettings["image_settle_secs"].(float64); ok && value > 0 {
+							chatClient.ImageSettleSecs = value
+						} else {
+							chatClient.ImageSettleSecs = 5
+						}
+						chatClient.ImageCheckBeforeHitEnabled = publicSettings["image_check_before_hit_enabled"] != false
+						candidate.ChatGPT = chatClient
+					},
+				}
+				targets = append(targets, target)
 				continue
 			}
 			accountBase = strings.TrimRight(accountBase, "/")
 			if !strings.HasSuffix(accountBase, "/v1") {
 				accountBase += "/v1"
 			}
-			targets = append(targets, upstreamTarget{BaseURL: accountBase, APIKey: account.AccessToken, AccountID: account.ManagementID, Email: fmt.Sprint(account.Data["email"]), Mode: "openai", Account: &item, Client: store.HTTPClientForAccount(&item, 10*time.Minute, false)})
+			clientFactory := store.HTTPClientFactoryForAccount(&item, 10*time.Minute, false)
+			targets = append(targets, upstreamTarget{BaseURL: accountBase, APIKey: account.AccessToken, AccountID: account.ManagementID, Email: fmt.Sprint(account.Data["email"]), Mode: "openai", Account: &item, initialize: func(candidate *upstreamTarget) { candidate.Client = clientFactory() }})
 		}
 	}
 	if base != "" && envKey != "" {
 		target := upstreamTarget{BaseURL: base, APIKey: envKey, AccountID: "env", Email: ""}
 		if store != nil {
-			target.Client = store.HTTPClientDefault(10*time.Minute, false)
+			clientFactory := store.HTTPClientFactoryDefault(10*time.Minute, false)
+			target.initialize = func(candidate *upstreamTarget) { candidate.Client = clientFactory() }
 		}
 		targets = append(targets, target)
 	}
@@ -326,9 +339,6 @@ func (h *Handler) forwardWithFailoverTracked(ctx context.Context, method, path s
 		started := time.Now()
 		lastTarget = target
 		target.attemptMonitor = newUpstreamAttemptMonitor()
-		if target.ChatGPT != nil {
-			target.ChatGPT.ImageStageCallback = target.attemptMonitor.recordStage
-		}
 		release := func() {}
 		if image {
 			var acquired bool
@@ -338,6 +348,10 @@ func (h *Handler) forwardWithFailoverTracked(ctx context.Context, method, path s
 				appendAttempt(target, started, "failed", 0, lastErr.Error(), "account_concurrency_full")
 				continue
 			}
+		}
+		target.ensureClient()
+		if target.ChatGPT != nil {
+			target.ChatGPT.ImageStageCallback = target.attemptMonitor.recordStage
 		}
 		if target.Mode == "chatgpt" {
 			response, err := h.forwardChatGPT(ctx, target, path, body, contentType)
@@ -619,14 +633,15 @@ func (h *Handler) forwardImageEditFileTracked(ctx context.Context, path, bodyPat
 		started := time.Now()
 		lastTarget = target
 		target.attemptMonitor = newUpstreamAttemptMonitor()
-		if target.ChatGPT != nil {
-			target.ChatGPT.ImageStageCallback = target.attemptMonitor.recordStage
-		}
 		release, acquired := h.acquireImageTargetSlot(&target, imageLimit, quotaUnits)
 		if !acquired {
 			lastErr = fmt.Errorf("上游账号图片并发已满")
 			appendAttempt(target, started, "failed", 0, lastErr.Error(), "account_concurrency_full")
 			continue
+		}
+		target.ensureClient()
+		if target.ChatGPT != nil {
+			target.ChatGPT.ImageStageCallback = target.attemptMonitor.recordStage
 		}
 		body, err := os.Open(bodyPath)
 		if err != nil {

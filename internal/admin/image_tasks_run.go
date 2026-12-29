@@ -783,8 +783,17 @@ type imageUpstreamTarget struct {
 	BaseURL string
 	APIKey  string
 	Account *UpstreamAccount
-	Client  *http.Client
-	ChatGPT *chatgpt.Client
+	Client       *http.Client
+	ChatGPT      *chatgpt.Client
+	ChatGPTMode  bool
+	initialize   func(*imageUpstreamTarget)
+}
+
+func (target *imageUpstreamTarget) ensureClient() {
+	if target == nil || target.initialize == nil { return }
+	initialize := target.initialize
+	target.initialize = nil
+	initialize(target)
 }
 
 func (h *Handler) imageUpstreamTargets() []imageUpstreamTarget {
@@ -816,25 +825,30 @@ func (h *Handler) imageUpstreamTargets() []imageUpstreamTarget {
 			if chatBase == "" {
 				chatBase = "https://chatgpt.com"
 			}
-			client := h.store.HTTPClientForAccount(&item, 5*time.Minute, false)
-			chatClient := chatgpt.NewClient(chatBase, account.AccessToken, account.Data, client)
-			cookie, userAgent := h.store.ProxyClearanceForTarget(chatBase)
-			chatClient.ClearanceCookie = cookie
-			chatClient.ClearanceUserAgent = userAgent
-			chatClient.RemoveConversationAfterResult = effective["image_remove_conversation_after_result"] == true
-			chatClient.ImageSettleEnabled = effective["image_settle_enabled"] != false
-			chatClient.ImageSettleSecs = toFloat(effective["image_settle_secs"])
-			if chatClient.ImageSettleSecs <= 0 {
-				chatClient.ImageSettleSecs = 5
+			clientFactory := h.store.HTTPClientFactoryForAccount(&item, 5*time.Minute, false)
+			target := imageUpstreamTarget{BaseURL: chatBase, APIKey: account.AccessToken, Account: &item, ChatGPTMode: true}
+			target.initialize = func(candidate *imageUpstreamTarget) {
+				candidate.Client = clientFactory()
+				chatClient := chatgpt.NewClient(chatBase, account.AccessToken, account.Data, candidate.Client)
+				cookie, userAgent := h.store.ProxyClearanceForTarget(chatBase)
+				chatClient.ClearanceCookie, chatClient.ClearanceUserAgent = cookie, userAgent
+				chatClient.RemoveConversationAfterResult = effective["image_remove_conversation_after_result"] == true
+				chatClient.ImageSettleEnabled = effective["image_settle_enabled"] != false
+				chatClient.ImageSettleSecs = toFloat(effective["image_settle_secs"])
+				if chatClient.ImageSettleSecs <= 0 {
+					chatClient.ImageSettleSecs = 5
+				}
+				chatClient.ImageCheckBeforeHitEnabled = effective["image_check_before_hit_enabled"] != false
+				chatClient.ImagePollTimeout = imageTaskSettingDuration(effective["image_poll_timeout_secs"], 60*time.Second)
+				chatClient.ImagePollInitialWait = imageTaskSettingDuration(effective["image_poll_initial_wait_secs"], 5*time.Second)
+				chatClient.ImagePollInterval = imageTaskSettingDuration(effective["image_poll_interval_secs"], 5*time.Second)
+				candidate.ChatGPT = chatClient
 			}
-			chatClient.ImageCheckBeforeHitEnabled = effective["image_check_before_hit_enabled"] != false
-			chatClient.ImagePollTimeout = imageTaskSettingDuration(effective["image_poll_timeout_secs"], 60*time.Second)
-			chatClient.ImagePollInitialWait = imageTaskSettingDuration(effective["image_poll_initial_wait_secs"], 5*time.Second)
-			chatClient.ImagePollInterval = imageTaskSettingDuration(effective["image_poll_interval_secs"], 5*time.Second)
-			targets = append(targets, imageUpstreamTarget{BaseURL: chatBase, APIKey: account.AccessToken, Account: &item, Client: client, ChatGPT: chatClient})
+			targets = append(targets, target)
 			continue
 		}
-		targets = append(targets, imageUpstreamTarget{BaseURL: base, APIKey: account.AccessToken, Account: &item, Client: h.store.HTTPClientForAccount(&item, 10*time.Minute, false)})
+		clientFactory := h.store.HTTPClientFactoryForAccount(&item, 10*time.Minute, false)
+		targets = append(targets, imageUpstreamTarget{BaseURL: base, APIKey: account.AccessToken, Account: &item, initialize: func(candidate *imageUpstreamTarget) { candidate.Client = clientFactory() }})
 	}
 	sort.SliceStable(targets, func(i, j int) bool {
 		left, right := targets[i].Account, targets[j].Account
@@ -872,7 +886,8 @@ func (h *Handler) imageUpstreamTargets() []imageUpstreamTarget {
 		if !strings.HasSuffix(base, "/v1") {
 			base += "/v1"
 		}
-		targets = append(targets, imageUpstreamTarget{BaseURL: base, APIKey: strings.TrimSpace(os.Getenv("CHATGPT2API_GO_UPSTREAM_API_KEY")), Client: h.store.HTTPClientDefault(10*time.Minute, false)})
+		clientFactory := h.store.HTTPClientFactoryDefault(10*time.Minute, false)
+		targets = append(targets, imageUpstreamTarget{BaseURL: base, APIKey: strings.TrimSpace(os.Getenv("CHATGPT2API_GO_UPSTREAM_API_KEY")), initialize: func(candidate *imageUpstreamTarget) { candidate.Client = clientFactory() }})
 	}
 	return targets
 }
@@ -1019,7 +1034,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				requestedSlots := max(1, requested-completedCount())
 				// ChatGPT 网页上游每张图是一次独立生成调用，可以按账号
 				// 并发上限批量预留。OpenAI 兼容上游仍保持原有单请求语义。
-				if target.ChatGPT == nil {
+				if !target.ChatGPTMode {
 					requestedSlots = 1
 				}
 				var acquiredSlots int
@@ -1030,7 +1045,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				}
 				reservedSlots = max(1, acquiredSlots)
 				quotaUnits := int64(reservedSlots)
-				if target.ChatGPT == nil {
+				if !target.ChatGPTMode {
 					quotaUnits = int64(max(1, requested-completedCount()))
 				}
 				quotaReservation, ok = h.store.TryReserveImageAccountQuota(*target.Account, quotaUnits)
@@ -1049,6 +1064,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 			} else {
 				release = func() {}
 			}
+			target.ensureClient()
 			attemptedTargets[targetIndex] = true
 			attempts++
 			attemptSlot = min(requested, completedCount()+1)
@@ -1114,7 +1130,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 					resultStatus = "success"
 				}
 				slotCount := max(1, requested-completedCount())
-				if target.ChatGPT != nil && chatGenerationAttempt {
+				if target.ChatGPTMode && chatGenerationAttempt {
 					slotCount = 1
 					if normalizedOutcome == "success" {
 						slotCount = max(1, len(results)-slotResultStart)

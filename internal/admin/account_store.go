@@ -370,6 +370,23 @@ func (s *Store) accountProjection(account UpstreamAccount) map[string]any {
 	return projection
 }
 
+func accountDashboardStatusCategory(account UpstreamAccount) string {
+	backendCategory, _, _ := accountStatusPresentation(accountText(account.Data, "status"))
+	if backendCategory == "disabled" || backendCategory == "abnormal" {
+		return backendCategory
+	}
+	_, expiresAt := accountTokenTimestamps(account.AccessToken)
+	accessInvalid := strings.TrimSpace(account.AccessToken) == "" ||
+		strings.EqualFold(accountText(account.Data, "last_remote_check_result"), "invalid") ||
+		(expiresAt > 0 && expiresAt <= time.Now().Unix())
+	refreshValid := strings.TrimSpace(account.RefreshToken) != "" &&
+		!accountTimestampPresent(account.Data, "refresh_token_invalid_at")
+	if accessInvalid && !refreshValid {
+		return "abnormal"
+	}
+	return backendCategory
+}
+
 func accountStatusPresentation(status string) (category, label, tone string) {
 	switch status {
 	case "限流":
@@ -686,7 +703,11 @@ func managementIDForToken(token string) string {
 }
 
 func (s *Store) SaveUpstreamAccount(token string, data map[string]any) (UpstreamAccount, bool, error) {
-	return saveUpstreamAccount(s.db, token, data)
+	account, inserted, err := saveUpstreamAccount(s.db, token, data)
+	if err == nil {
+		s.clearDeletedImageAccountQuotaMarker(account.ManagementID)
+	}
+	return account, inserted, err
 }
 
 func saveUpstreamAccount(db upstreamAccountSQLExecutor, token string, data map[string]any) (UpstreamAccount, bool, error) {
@@ -809,6 +830,11 @@ func (s *Store) SaveUpstreamAccountBatch(inputs []upstreamAccountImportInput) ([
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	s.imageAccountQuotaMu.Lock()
+	for _, result := range results {
+		delete(s.imageAccountQuotaDeleted, result.Account.ManagementID)
+	}
+	s.imageAccountQuotaMu.Unlock()
 	return results, nil
 }
 
@@ -1001,17 +1027,29 @@ func (s *Store) GetUpstreamAccountByToken(token string) (UpstreamAccount, error)
 
 func (s *Store) DeleteUpstreamAccount(id string) error {
 	id = strings.ToLower(strings.TrimSpace(id))
+	s.imageAccountQuotaMu.Lock()
+	if s.imageAccountQuotaDeleted == nil {
+		s.imageAccountQuotaDeleted = make(map[string]bool)
+	}
+	s.imageAccountQuotaDeleted[id] = false
+	s.imageAccountQuotaMu.Unlock()
 	result, err := s.db.Exec(`DELETE FROM upstream_accounts WHERE management_id=?`, id)
 	if err != nil {
+		s.clearDeletedImageAccountQuotaMarker(id)
 		return err
 	}
 	count, err := result.RowsAffected()
 	if err != nil {
+		s.clearDeletedImageAccountQuotaMarker(id)
 		return err
 	}
 	if count == 0 {
+		s.clearDeletedImageAccountQuotaMarker(id)
 		return sql.ErrNoRows
 	}
+	s.imageAccountQuotaMu.Lock()
+	s.markImageAccountQuotaDeletedLocked(id)
+	s.imageAccountQuotaMu.Unlock()
 	s.accountSyncLocks.Delete(id)
 	s.imageAccountSlots.Delete(id)
 	return nil
@@ -1035,10 +1073,29 @@ func (s *Store) DeleteUpstreamAccountBatch(ids []string) ([]string, error) {
 	if len(uniqueIDs) == 0 {
 		return []string{}, nil
 	}
+	s.imageAccountQuotaMu.Lock()
+	if s.imageAccountQuotaDeleted == nil {
+		s.imageAccountQuotaDeleted = make(map[string]bool)
+	}
+	for _, id := range uniqueIDs {
+		s.imageAccountQuotaDeleted[id] = false
+	}
+	s.imageAccountQuotaMu.Unlock()
 	tx, err := s.db.Begin()
 	if err != nil {
+		for _, id := range uniqueIDs {
+			s.clearDeletedImageAccountQuotaMarker(id)
+		}
 		return nil, err
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			for _, id := range uniqueIDs {
+				s.clearDeletedImageAccountQuotaMarker(id)
+			}
+		}
+	}()
 	defer tx.Rollback()
 	deleted := make([]string, 0, len(uniqueIDs))
 	for _, id := range uniqueIDs {
@@ -1054,8 +1111,18 @@ func (s *Store) DeleteUpstreamAccountBatch(ids []string) ([]string, error) {
 			deleted = append(deleted, id)
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
+	if err := tx.Commit(); err != nil { return nil, err }
+	committed = true
+	deletedSet := make(map[string]struct{}, len(deleted))
+	for _, id := range deleted { deletedSet[id] = struct{}{} }
+	for _, id := range uniqueIDs {
+		s.imageAccountQuotaMu.Lock()
+		if _, ok := deletedSet[id]; ok {
+			s.markImageAccountQuotaDeletedLocked(id)
+		} else {
+			delete(s.imageAccountQuotaDeleted, id)
+		}
+		s.imageAccountQuotaMu.Unlock()
 	}
 	for _, id := range deleted {
 		s.accountSyncLocks.Delete(id)

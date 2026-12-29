@@ -37,9 +37,20 @@ func (s *Store) HTTPClientForAccount(account *UpstreamAccount, timeout time.Dura
 	return s.httpClientForResolution(s.resolveProxyForAccount(account, resource), timeout)
 }
 
+// HTTPClientFactoryForAccount 固定代理解析结果，并延迟创建客户端和 Transport。
+func (s *Store) HTTPClientFactoryForAccount(account *UpstreamAccount, timeout time.Duration, resource bool) func() *http.Client {
+	resolution := s.resolveProxyForAccount(account, resource)
+	return func() *http.Client { return s.httpClientForResolution(resolution, timeout) }
+}
+
 // HTTPClientDefault 返回按默认/回退代理配置构建的 HTTP 客户端。
 func (s *Store) HTTPClientDefault(timeout time.Duration, resource bool) *http.Client {
 	return s.httpClientForResolution(s.resolveProxyForAccount(nil, resource), timeout)
+}
+
+func (s *Store) HTTPClientFactoryDefault(timeout time.Duration, resource bool) func() *http.Client {
+	resolution := s.resolveProxyForAccount(nil, resource)
+	return func() *http.Client { return s.httpClientForResolution(resolution, timeout) }
 }
 
 // HTTPClientSystemProxy 返回显式使用 Windows 系统代理的客户端。
