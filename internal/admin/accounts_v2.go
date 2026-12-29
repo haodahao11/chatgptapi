@@ -182,7 +182,7 @@ func (h *Handler) listAccountsV2(w http.ResponseWriter, r *http.Request) {
 		if left.RowID != right.RowID { return left.RowID < right.RowID }
 		return left.ManagementID < right.ManagementID
 	})
-	matched = len(candidates)
+	matched := len(candidates)
 	if start < matched {
 		end := start + size
 		if end > matched { end = matched }
