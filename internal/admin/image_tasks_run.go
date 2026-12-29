@@ -1046,9 +1046,9 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				var ok bool
 				slotReleases, acquiredSlots, ok = h.store.TryAcquireImageAccountSlotReleases(target.Account.ManagementID, h.store.ImageAccountConcurrencyFor(target.Account), requestedSlots)
 				if !ok {
-					// 账号并发已满时等待槽位释放，并从排序第一的账号重新检查。
+					// 当前账号并发已满时继续检查后续候选账号，避免空闲账号被跳过。
 					waitForAccountSlot = true
-					break
+					continue
 				}
 				reservedSlots = max(1, acquiredSlots)
 				quotaUnits := int64(reservedSlots)
@@ -1533,7 +1533,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 			stopSwitching = true
 			break
 		}
-		if waitForAccountSlot {
+		if waitForAccountSlot && completedCount() < requested && attempts < maxAttempts && !stopSwitching {
 			if !h.store.waitForImageSlot(h.taskContext(), waitDeadline) {
 				break
 			}

@@ -1,10 +1,12 @@
 # ChatGPTAPI Go
 
-Current release **v3.3.81**. Account failures are counted only when an error is attributable to the upstream account. Content-policy refusals, invalid image input, unsupported models, text-only upstream replies, request validation, a full queue, unavailable accounts, client cancellations, and local image-delivery errors do not increment account failures. HTTP 429 and exhausted quotas keep their existing cooldown and recovery handling without incrementing failures. This release also reclaims image-quota budget records after account deletion or token rotation, while retaining reservations until in-flight requests settle. Startup and periodic maintenance remove OAuth sessions and account-operation progress after their existing expiration periods. HTTP clients for candidate accounts are initialized only when an account is attempted. Image-edit requests are replayed from temporary files to avoid loading the full request body into memory again. The dashboard aggregates account statistics incrementally instead of loading every account record at once.
+Current release **v3.3.82**. This release aligns account concurrency-slot scheduling between Studio and the API, and rejects requests at API admission when a user key exceeds its concurrency limit. Account failures are counted only when an error is attributable to the upstream account. Content-policy refusals, invalid image input, unsupported models, text-only upstream replies, request validation, a full queue, unavailable accounts, client cancellations, and local image-delivery errors do not increment account failures. HTTP 429 and exhausted quotas keep their existing cooldown and recovery handling without incrementing failures. This release also reclaims image-quota budget records after account deletion or token rotation, while retaining reservations until in-flight requests settle. Startup and periodic maintenance remove OAuth sessions and account-operation progress after their existing expiration periods. HTTP clients for candidate accounts are initialized only when an account is attempted. Image-edit requests are replayed from temporary files to avoid loading the full request body into memory again. The dashboard aggregates account statistics incrementally instead of loading every account record at once.
 
-## 3.3.81 release notes
+## 3.3.82 release notes
 
-- Add the missing request context import required by images.go to fix the compile failure.
+- Studio and API image requests allocate account concurrency slots in account order. When an account is full, scheduling checks later candidates and retries in order after a slot is released.
+- Chat and image API requests enforce user-key concurrency limits at admission and reject excess requests immediately instead of queueing them. Occupancy is released when a request completes or is canceled.
+- API account failover acquires a slot for the new account and releases it on failure or completion.
 
 ## 3.3.80 release notes
 

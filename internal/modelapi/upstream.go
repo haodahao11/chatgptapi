@@ -286,14 +286,19 @@ func (h *Handler) imageTargetConcurrency() int {
 }
 
 func (h *Handler) acquireImageTargetSlot(target *upstreamTarget, limit int, quotaUnits int64) (func(), bool) {
+	release, acquired, _ := h.acquireImageTargetSlotDetailed(target, limit, quotaUnits)
+	return release, acquired
+}
+
+func (h *Handler) acquireImageTargetSlotDetailed(target *upstreamTarget, limit int, quotaUnits int64) (func(), bool, bool) {
 	if target == nil || target.Account == nil {
-		return func() {}, true
+		return func() {}, true, false
 	}
 	h.mu.RLock()
 	store := h.store
 	h.mu.RUnlock()
 	if store == nil {
-		return func() {}, true
+		return func() {}, true, false
 	}
 	// 账号显式并发优先于系统默认值。调用方传入的 limit 仅用于兼容
 	// 旧调用链，不能覆盖账号自己的并发配置。
@@ -303,7 +308,7 @@ func (h *Handler) acquireImageTargetSlot(target *upstreamTarget, limit int, quot
 	}
 	releaseSlot, acquired := store.TryAcquireImageAccountSlot(target.Account.ManagementID, accountLimit)
 	if !acquired {
-		return nil, false
+		return nil, false, true
 	}
 	if quotaUnits < 1 {
 		quotaUnits = 1
@@ -311,11 +316,11 @@ func (h *Handler) acquireImageTargetSlot(target *upstreamTarget, limit int, quot
 	reservation, reserved := store.TryReserveImageAccountQuota(*target.Account, quotaUnits)
 	if !reserved {
 		releaseSlot()
-		return nil, false
+		return nil, false, false
 	}
 	target.imageQuotaReservation = reservation
 	target.imageQuotaUnits = quotaUnits
-	return releaseSlot, true
+	return releaseSlot, true, false
 }
 
 func (h *Handler) doUpstream(ctx context.Context, target upstreamTarget, method, path string, body []byte, contentType string) (upstreamResponse, error) {
@@ -393,130 +398,144 @@ func (h *Handler) forwardWithFailoverTrackedLimit(ctx context.Context, method, p
 		maxAttempts = maxAttemptsOverride
 	}
 	attemptsUsed := 0
-	for targetIndex := 0; targetIndex < len(targets); targetIndex++ {
-		target := targets[targetIndex]
-		if attemptsUsed >= maxAttempts {
-			break
-		}
-		started := time.Now()
-		lastTarget = target
-		target.attemptMonitor = newUpstreamAttemptMonitor()
-		release := func() {}
-		if image {
-			var acquired bool
-			release, acquired = h.acquireImageTargetSlot(&target, imageLimit, requestedImageQuotaUnits(body))
-			if !acquired {
-				if imageTargetHasNoUsableQuota(target) {
-					continue
-				}
-				lastErr = fmt.Errorf("上游账号图片并发已满")
-				if target.Account != nil {
-					timer := time.NewTimer(500 * time.Millisecond)
-					select {
-					case <-ctx.Done():
-						if !timer.Stop() {
-							<-timer.C
-						}
-						return upstreamResponse{}, target, ctx.Err(), attempts
-					case <-timer.C:
-					}
-					targetIndex = -1
-					continue
-				}
-				// 并发满不是一次上游尝试，不写入 attempts，也不计账号失败。
+	attemptedTargets := make([]bool, len(targets))
+	for attemptsUsed < maxAttempts {
+		slotBlocked := false
+		blockedTarget := upstreamTarget{}
+		for targetIndex := range targets {
+			if attemptedTargets[targetIndex] || attemptsUsed >= maxAttempts {
 				continue
 			}
-		}
-		attemptsUsed++
-		target.ensureClient()
-		if target.ChatGPT != nil {
-			target.ChatGPT.ImageStageCallback = target.attemptMonitor.recordStage
-		}
-		if target.Mode == "chatgpt" {
-			response, err := h.forwardChatGPT(ctx, target, path, body, contentType)
+			target := targets[targetIndex]
+			started := time.Now()
+			lastTarget = target
+			target.attemptMonitor = newUpstreamAttemptMonitor()
+			release := func() {}
+			if image {
+				var acquired bool
+				var full bool
+				release, acquired, full = h.acquireImageTargetSlotDetailed(&target, imageLimit, requestedImageQuotaUnits(body))
+				if !acquired {
+					if imageTargetHasNoUsableQuota(target) {
+						attemptedTargets[targetIndex] = true
+						continue
+					}
+					if full {
+						lastErr = fmt.Errorf("上游账号图片并发已满")
+						slotBlocked = true
+						blockedTarget = target
+					} else {
+						attemptedTargets[targetIndex] = true
+						lastErr = fmt.Errorf("上游账号可用图片额度不足")
+					}
+					// 并发满不是一次上游尝试，不写入 attempts，也不计账号失败。
+					continue
+				}
+			}
+			attemptedTargets[targetIndex] = true
+			attemptsUsed++
+			target.ensureClient()
+			if target.ChatGPT != nil {
+				target.ChatGPT.ImageStageCallback = target.attemptMonitor.recordStage
+			}
+			if target.Mode == "chatgpt" {
+				response, err := h.forwardChatGPT(ctx, target, path, body, contentType)
+				release()
+				if err != nil {
+					if ctx.Err() != nil {
+						h.releaseImageTargetQuota(target)
+						return upstreamResponse{}, target, ctx.Err(), attempts
+					}
+					statusCode, _, errorCode, _ := imageProtocolError(err)
+					if statusCode == 0 {
+						statusCode = statusCodeFromError(err)
+					}
+					if accountStatus, retry := conversationAccountFailure(err); retry {
+						statusCode = accountStatus
+						if accountStatus == http.StatusUnauthorized {
+							errorCode = "auth_invalid"
+						} else {
+							errorCode = "account_quota_exhausted"
+						}
+					}
+					h.recordTargetResult(target, false, statusCode, err.Error())
+					lastErr = err
+					appendAttempt(target, started, "failed", statusCode, err.Error(), errorCode)
+					if statusCode == http.StatusBadRequest && !retryConversationAccountFailure(err) {
+						return upstreamResponse{}, target, err, attempts
+					}
+					continue
+				}
+				if !image {
+					h.recordTargetResult(target, true, response.Status, "")
+				}
+				appendAttempt(target, started, "success", response.Status, "", "")
+				return response, target, nil, attempts
+			}
+			requestBody := body
+			requestContentType := contentType
+			if path == "/images/edits" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "application/json") {
+				converted, convertedType, convertErr := buildOpenAICompatibleImageEditMultipart(ctx, target, body)
+				if convertErr != nil {
+					release()
+					if ctx.Err() != nil {
+						h.releaseImageTargetQuota(target)
+						return upstreamResponse{}, target, ctx.Err(), attempts
+					}
+					statusCode, _, errorCode, message := imageProtocolError(convertErr)
+					h.recordTargetResult(target, false, statusCode, message)
+					lastErr = convertErr
+					appendAttempt(target, started, "failed", statusCode, message, errorCode)
+					if statusCode == http.StatusBadRequest && !retryConversationAccountFailure(convertErr) {
+						return upstreamResponse{}, target, convertErr, attempts
+					}
+					continue
+				}
+				requestBody = converted
+				requestContentType = convertedType
+			}
+			response, err := h.doUpstream(ctx, target, method, path, requestBody, requestContentType)
 			release()
 			if err != nil {
 				if ctx.Err() != nil {
 					h.releaseImageTargetQuota(target)
 					return upstreamResponse{}, target, ctx.Err(), attempts
 				}
-				statusCode, _, errorCode, _ := imageProtocolError(err)
-				if statusCode == 0 {
-					statusCode = statusCodeFromError(err)
-				}
-				if accountStatus, retry := conversationAccountFailure(err); retry {
-					statusCode = accountStatus
-					if accountStatus == http.StatusUnauthorized {
-						errorCode = "auth_invalid"
-					} else {
-						errorCode = "account_quota_exhausted"
-					}
+				statusCode := statusCodeFromError(err)
+				errorCode := "upstream_error"
+				if statusCode > 0 {
+					errorCode = fmt.Sprintf("http_%d", statusCode)
 				}
 				h.recordTargetResult(target, false, statusCode, err.Error())
 				lastErr = err
 				appendAttempt(target, started, "failed", statusCode, err.Error(), errorCode)
-				if statusCode == http.StatusBadRequest && !retryConversationAccountFailure(err) {
-					return upstreamResponse{}, target, err, attempts
-				}
 				continue
 			}
-			if !image {
-				h.recordTargetResult(target, true, response.Status, "")
-			}
-			appendAttempt(target, started, "success", response.Status, "", "")
-			return response, target, nil, attempts
-		}
-		requestBody := body
-		requestContentType := contentType
-		if path == "/images/edits" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "application/json") {
-			converted, convertedType, convertErr := buildOpenAICompatibleImageEditMultipart(ctx, target, body)
-			if convertErr != nil {
-				release()
-				if ctx.Err() != nil {
-					h.releaseImageTargetQuota(target)
-					return upstreamResponse{}, target, ctx.Err(), attempts
+			if response.Status >= 200 && response.Status < 300 {
+				if !image {
+					h.recordTargetResult(target, true, response.Status, "")
 				}
-				statusCode, _, errorCode, message := imageProtocolError(convertErr)
-				h.recordTargetResult(target, false, statusCode, message)
-				lastErr = convertErr
-				appendAttempt(target, started, "failed", statusCode, message, errorCode)
-				if statusCode == http.StatusBadRequest && !retryConversationAccountFailure(convertErr) {
-					return upstreamResponse{}, target, convertErr, attempts
-				}
-				continue
+				appendAttempt(target, started, "success", response.Status, "", "")
+				return response, target, nil, attempts
 			}
-			requestBody = converted
-			requestContentType = convertedType
+			h.recordTargetResult(target, false, response.Status, string(response.Body))
+			lastErr = fmt.Errorf("上游返回 HTTP %d: %s", response.Status, truncate(string(response.Body), 300))
+			appendAttempt(target, started, "failed", response.Status, lastErr.Error(), fmt.Sprintf("http_%d", response.Status))
+			if response.Status == http.StatusBadRequest && !retryConversationAccountFailure(lastErr) {
+				return response, target, lastErr, attempts
+			}
 		}
-		response, err := h.doUpstream(ctx, target, method, path, requestBody, requestContentType)
-		release()
-		if err != nil {
-			if ctx.Err() != nil {
-				h.releaseImageTargetQuota(target)
-				return upstreamResponse{}, target, ctx.Err(), attempts
-			}
-			statusCode := statusCodeFromError(err)
-			errorCode := "upstream_error"
-			if statusCode > 0 {
-				errorCode = fmt.Sprintf("http_%d", statusCode)
-			}
-			h.recordTargetResult(target, false, statusCode, err.Error())
-			lastErr = err
-			appendAttempt(target, started, "failed", statusCode, err.Error(), errorCode)
-			continue
+		if attemptsUsed >= maxAttempts || !slotBlocked {
+			break
 		}
-		if response.Status >= 200 && response.Status < 300 {
-			if !image {
-				h.recordTargetResult(target, true, response.Status, "")
+		timer := time.NewTimer(500 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
 			}
-			appendAttempt(target, started, "success", response.Status, "", "")
-			return response, target, nil, attempts
-		}
-		h.recordTargetResult(target, false, response.Status, string(response.Body))
-		lastErr = fmt.Errorf("上游返回 HTTP %d: %s", response.Status, truncate(string(response.Body), 300))
-		appendAttempt(target, started, "failed", response.Status, lastErr.Error(), fmt.Sprintf("http_%d", response.Status))
-		if response.Status == http.StatusBadRequest && !retryConversationAccountFailure(lastErr) {
-			return response, target, lastErr, attempts
+			return upstreamResponse{}, blockedTarget, ctx.Err(), attempts
+		case <-timer.C:
 		}
 	}
 	return upstreamResponse{}, lastTarget, lastErr, attempts
@@ -755,94 +774,107 @@ func (h *Handler) forwardImageEditFileTrackedLimit(ctx context.Context, path, bo
 		maxAttempts = maxAttemptsOverride
 	}
 	attemptsUsed := 0
-	for targetIndex := 0; targetIndex < len(targets); targetIndex++ {
-		target := targets[targetIndex]
-		if attemptsUsed >= maxAttempts {
+	attemptedTargets := make([]bool, len(targets))
+	for attemptsUsed < maxAttempts {
+		slotBlocked := false
+		blockedTarget := upstreamTarget{}
+		for targetIndex := range targets {
+			if attemptedTargets[targetIndex] || attemptsUsed >= maxAttempts {
+				continue
+			}
+			target := targets[targetIndex]
+			started := time.Now()
+			lastTarget = target
+			target.attemptMonitor = newUpstreamAttemptMonitor()
+			release, acquired, full := h.acquireImageTargetSlotDetailed(&target, imageLimit, quotaUnits)
+			if !acquired {
+				if imageTargetHasNoUsableQuota(target) {
+					attemptedTargets[targetIndex] = true
+					continue
+				}
+				if full {
+					lastErr = fmt.Errorf("上游账号图片并发已满")
+					slotBlocked = true
+					blockedTarget = target
+				} else {
+					attemptedTargets[targetIndex] = true
+					lastErr = fmt.Errorf("上游账号可用图片额度不足")
+				}
+				// 并发满不是一次上游尝试，不写入 attempts，也不计账号失败。
+				continue
+			}
+			attemptedTargets[targetIndex] = true
+			attemptsUsed++
+			target.ensureClient()
+			if target.ChatGPT != nil {
+				target.ChatGPT.ImageStageCallback = target.attemptMonitor.recordStage
+			}
+			body, err := os.Open(bodyPath)
+			if err != nil {
+				release()
+				h.releaseImageTargetQuota(target)
+				return upstreamResponse{}, upstreamTarget{}, err, attempts
+			}
+			info, err := body.Stat()
+			if err != nil {
+				_ = body.Close()
+				release()
+				h.releaseImageTargetQuota(target)
+				return upstreamResponse{}, upstreamTarget{}, err, attempts
+			}
+			var response upstreamResponse
+			if target.Mode == "chatgpt" {
+				response, err = h.forwardChatGPTImageEdit(ctx, target, body, contentType)
+			} else {
+				// 初始文件由本层关闭；HTTP 传输层只拥有包装器及重定向时新打开的文件。
+				response, err = h.doUpstreamReader(ctx, target, http.MethodPost, path, io.NopCloser(body), info.Size(), contentType, func() (io.ReadCloser, error) {
+					return os.Open(bodyPath)
+				})
+			}
+			closeErr := body.Close()
+			if err == nil {
+				err = closeErr
+			}
+			release()
+			if err != nil {
+				if ctx.Err() != nil {
+					h.releaseImageTargetQuota(target)
+					return upstreamResponse{}, target, ctx.Err(), attempts
+				}
+				statusCode, _, errorCode, _ := imageProtocolError(err)
+				if statusCode == 0 {
+					statusCode = statusCodeFromError(err)
+				}
+				h.recordTargetResult(target, false, statusCode, err.Error())
+				lastErr = err
+				appendAttempt(target, started, "failed", statusCode, err.Error(), errorCode)
+				if statusCode == http.StatusBadRequest {
+					return upstreamResponse{}, target, err, attempts
+				}
+				continue
+			}
+			if response.Status >= 200 && response.Status < 300 {
+				appendAttempt(target, started, "success", response.Status, "", "")
+				return response, target, nil, attempts
+			}
+			h.recordTargetResult(target, false, response.Status, string(response.Body))
+			lastErr = fmt.Errorf("上游返回 HTTP %d: %s", response.Status, truncate(string(response.Body), 300))
+			appendAttempt(target, started, "failed", response.Status, lastErr.Error(), fmt.Sprintf("http_%d", response.Status))
+			if response.Status == http.StatusBadRequest {
+				return response, target, lastErr, attempts
+			}
+		}
+		if attemptsUsed >= maxAttempts || !slotBlocked {
 			break
 		}
-		started := time.Now()
-		lastTarget = target
-		target.attemptMonitor = newUpstreamAttemptMonitor()
-		release, acquired := h.acquireImageTargetSlot(&target, imageLimit, quotaUnits)
-		if !acquired {
-			if imageTargetHasNoUsableQuota(target) {
-				continue
+		timer := time.NewTimer(500 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
 			}
-			lastErr = fmt.Errorf("上游账号图片并发已满")
-			if target.Account != nil {
-				timer := time.NewTimer(500 * time.Millisecond)
-				select {
-				case <-ctx.Done():
-					if !timer.Stop() {
-						<-timer.C
-					}
-					return upstreamResponse{}, target, ctx.Err(), attempts
-				case <-timer.C:
-				}
-				targetIndex = -1
-				continue
-			}
-			// 并发满不是一次上游尝试，不写入 attempts，也不计账号失败。
-			continue
-		}
-		attemptsUsed++
-		target.ensureClient()
-		if target.ChatGPT != nil {
-			target.ChatGPT.ImageStageCallback = target.attemptMonitor.recordStage
-		}
-		body, err := os.Open(bodyPath)
-		if err != nil {
-			release()
-			h.releaseImageTargetQuota(target)
-			return upstreamResponse{}, upstreamTarget{}, err, attempts
-		}
-		info, err := body.Stat()
-		if err != nil {
-			_ = body.Close()
-			release()
-			h.releaseImageTargetQuota(target)
-			return upstreamResponse{}, upstreamTarget{}, err, attempts
-		}
-		var response upstreamResponse
-		if target.Mode == "chatgpt" {
-			response, err = h.forwardChatGPTImageEdit(ctx, target, body, contentType)
-		} else {
-			// 初始文件由本层关闭；HTTP 传输层只拥有包装器及重定向时新打开的文件。
-			response, err = h.doUpstreamReader(ctx, target, http.MethodPost, path, io.NopCloser(body), info.Size(), contentType, func() (io.ReadCloser, error) {
-				return os.Open(bodyPath)
-			})
-		}
-		closeErr := body.Close()
-		if err == nil {
-			err = closeErr
-		}
-		release()
-		if err != nil {
-			if ctx.Err() != nil {
-				h.releaseImageTargetQuota(target)
-				return upstreamResponse{}, target, ctx.Err(), attempts
-			}
-			statusCode, _, errorCode, _ := imageProtocolError(err)
-			if statusCode == 0 {
-				statusCode = statusCodeFromError(err)
-			}
-			h.recordTargetResult(target, false, statusCode, err.Error())
-			lastErr = err
-			appendAttempt(target, started, "failed", statusCode, err.Error(), errorCode)
-			if statusCode == http.StatusBadRequest {
-				return upstreamResponse{}, target, err, attempts
-			}
-			continue
-		}
-		if response.Status >= 200 && response.Status < 300 {
-			appendAttempt(target, started, "success", response.Status, "", "")
-			return response, target, nil, attempts
-		}
-		h.recordTargetResult(target, false, response.Status, string(response.Body))
-		lastErr = fmt.Errorf("上游返回 HTTP %d: %s", response.Status, truncate(string(response.Body), 300))
-		appendAttempt(target, started, "failed", response.Status, lastErr.Error(), fmt.Sprintf("http_%d", response.Status))
-		if response.Status == http.StatusBadRequest {
-			return response, target, lastErr, attempts
+			return upstreamResponse{}, blockedTarget, ctx.Err(), attempts
+		case <-timer.C:
 		}
 	}
 	return upstreamResponse{}, lastTarget, lastErr, attempts
@@ -1704,6 +1736,9 @@ func (h *Handler) beginLimitedRequest(w http.ResponseWriter, identity requestIde
 }
 
 func (h *Handler) acquireConcurrency(identity requestIdentity) (func(), error) {
+	if identity.admission != nil {
+		return identity.admission.releaseOnce, nil
+	}
 	limit := identity.Key.ConcurrencyLimit
 	if identity.Admin || limit <= 0 {
 		return func() {}, nil

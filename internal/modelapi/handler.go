@@ -410,6 +410,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	if kind, required := requestConcurrencyKind(r.Method, r.URL.Path); required {
+		admission, status, message, ok := h.admitRequestConcurrency(r, kind)
+		if !ok {
+			writeError(w, status, message)
+			return
+		}
+		if admission != nil {
+			r = r.WithContext(context.WithValue(r.Context(), requestAdmissionContextKey{}, admission))
+			defer admission.releaseOnce()
+		}
+	}
 	if strings.HasPrefix(r.URL.Path, "/v1/") || strings.HasPrefix(r.URL.Path, "/files/") {
 		h.mu.RLock()
 		limiter := h.requestLimiter
@@ -499,11 +510,71 @@ func equalSecret(candidate, expected string) bool {
 }
 
 type requestIdentity struct {
-	Admin bool
-	Key   admin.ManagedUserKey
+	Admin     bool
+	Key       admin.ManagedUserKey
+	admission *requestAdmission
+}
+
+type requestAdmissionContextKey struct{}
+
+type requestAdmission struct {
+	kind     string
+	identity requestIdentity
+	release  func()
+	once     sync.Once
+}
+
+func (admission *requestAdmission) releaseOnce() {
+	if admission == nil {
+		return
+	}
+	admission.once.Do(func() {
+		if admission.release != nil {
+			admission.release()
+		}
+	})
+}
+
+func requestConcurrencyKind(method, path string) (string, bool) {
+	if method != http.MethodPost {
+		return "", false
+	}
+	switch path {
+	case "/v1/chat/completions", "/v1/responses", "/v1/messages":
+		return "chat", true
+	case "/v1/images/generations", "/v1/images/edits":
+		return "image", true
+	default:
+		return "", false
+	}
+}
+
+func (h *Handler) admitRequestConcurrency(r *http.Request, kind string) (*requestAdmission, int, string, bool) {
+	identity, status, ok, message := h.authenticate(r, kind)
+	if !ok {
+		return nil, status, message, false
+	}
+	admission := &requestAdmission{kind: kind, identity: identity}
+	if !identity.Admin && identity.Key.ID != "" && identity.Key.ConcurrencyLimit > 0 {
+		h.mu.RLock()
+		store := h.store
+		h.mu.RUnlock()
+		if store != nil {
+			release, acquired := store.TryAcquireUserKeyConcurrency(identity.Key.ID, identity.Key.ConcurrencyLimit)
+			if !acquired {
+				return nil, http.StatusTooManyRequests, admin.ErrUserKeyConcurrencyLimit.Error(), false
+			}
+			admission.release = release
+		}
+	}
+	admission.identity.admission = admission
+	return admission, 0, "", true
 }
 
 func (h *Handler) authenticate(r *http.Request, kind string) (requestIdentity, int, bool, string) {
+	if admission, ok := r.Context().Value(requestAdmissionContextKey{}).(*requestAdmission); ok && admission != nil && admission.kind == kind {
+		return admission.identity, 0, true, ""
+	}
 	authorization := strings.TrimSpace(r.Header.Get("Authorization"))
 	// Anthropic 客户端允许通过 x-api-key 调用 Messages；与 Python 路由保持一致。
 	if authorization == "" && r.URL.Path == "/v1/messages" {
