@@ -144,3 +144,12 @@ func (s *Store) notifyImageResponseProcessingSettingsChanged() {
 	s.signalImageResponseProcessingChangedLocked()
 	s.imageResponseProcessingMu.Unlock()
 }
+
+func (s *Store) ImageResponseProcessingSnapshot() (active, queued int) {
+	if s == nil {
+		return 0, 0
+	}
+	s.imageResponseProcessingMu.Lock()
+	defer s.imageResponseProcessingMu.Unlock()
+	return s.imageResponseProcessingActive, len(s.imageResponseProcessingWaiters) + len(s.imageResponseProcessingAdmissionWaiters)
+}

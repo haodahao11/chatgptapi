@@ -160,6 +160,8 @@ func (h *Handler) dashboard() (map[string]any, error) {
 		return nil, err
 	}
 	imageSettings, _ := effective["image_storage"].(map[string]any)
+	imageTaskActive, imageTaskQueued := h.imageTaskRuntimeSnapshot()
+	imageResponseActive, imageResponseQueued := h.store.ImageResponseProcessingSnapshot()
 	// Go 版直接从 SQLite 聚合当前 call_records，没有 Python 版的异步指标快照。
 	// 因此只要聚合查询成功，即使当前调用数为 0，也代表数据已成功读取，不能误报为 stale。
 	metricsReady := true
@@ -178,7 +180,7 @@ func (h *Handler) dashboard() (map[string]any, error) {
 		"meta":       map[string]any{"schema_version": 5, "generated_at": time.Now().In(beijingTime).Format(time.RFC3339), "available_ranges": []string{"24h", "7d", "30d"}},
 		"metrics":    dashboardMetrics{Status: status, Ready: metricsReady, Stale: !metricsReady, Source: "go-sqlite-live", RetentionDays: 30},
 		"runtime":    runtimeEnvironmentSnapshot(h.store.dataDirectory),
-		"operations": map[string]int{"active_requests": len(h.store.ListActiveCalls())},
+		"operations": map[string]int{"active_requests": len(h.store.ListActiveCalls()), "image_task_active": imageTaskActive, "image_task_queued": imageTaskQueued, "image_response_active": imageResponseActive, "image_response_queued": imageResponseQueued},
 		"accounts":   map[string]any{"total": accountCounts.total, "cumulative_total": accountCounts.total, "active": accountCounts.active, "limited": accountCounts.limited, "abnormal": accountCounts.abnormal, "disabled": accountCounts.disabled, "total_quota": totalQuota, "unlimited_quota_count": unlimitedQuota, "unknown_quota_count": unknownQuota, "total_success": totalSuccess, "total_fail": totalFail, "by_type": byType, "healthy": accountHealthy},
 		// 与 Python 概览一致：只投影配置，不在概览轮询时检查图片存储或扫描图片目录。
 		"storage": map[string]any{"application_database": map[string]any{"backend": "sqlite", "status": "ready"}, "image_storage": map[string]any{"enabled": imageSettings["enabled"], "mode": imageSettings["mode"], "status": "not_checked", "available": nil, "image_count": nil, "image_size_bytes": nil}},

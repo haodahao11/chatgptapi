@@ -181,10 +181,12 @@ function validateRuntime(value: unknown) {
 
 function validateOperations(value: unknown) {
   const operations = expectObject(value, 'response.operations')
-  expectNumber(operations.active_requests, 'response.operations.active_requests', true)
-  if (Number(operations.active_requests) < 0) {
-    contractError('response.operations.active_requests', 'non-negative integer')
-  }
+  ;['active_requests', 'image_task_active', 'image_task_queued', 'image_response_active', 'image_response_queued'].forEach((field) => {
+    expectNumber(operations[field], `response.operations.${field}`, true)
+    if (Number(operations[field]) < 0) {
+      contractError(`response.operations.${field}`, 'non-negative integer')
+    }
+  })
 }
 
 function validateWindow(value: unknown, path: string, expectedRange: DashboardTimeRangeKey) {

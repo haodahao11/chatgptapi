@@ -330,6 +330,10 @@ export interface DashboardRuntime {
 
 export interface DashboardOperations {
   active_requests: number
+  image_task_active: number
+  image_task_queued: number
+  image_response_active: number
+  image_response_queued: number
 }
 
 export interface DashboardAccountStats {

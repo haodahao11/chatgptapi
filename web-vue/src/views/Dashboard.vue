@@ -32,10 +32,10 @@
 
     <section
       aria-label="账号概览"
-      class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6"
+      class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-7"
     >
       <StatCard
-        v-for="stat in accountStats"
+        v-for="stat in accountOverviewStats"
         :key="stat.label"
         :label="stat.label"
         :value="stat.value"
@@ -47,7 +47,7 @@
 
     <section
       aria-label="调用概览"
-      class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6"
+      class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-7"
     >
       <StatCard
         v-for="stat in callStats"
@@ -266,28 +266,47 @@ const {
   modelChartRef,
 } = useDashboardPage()
 
+const accountOverviewStats = computed(() => [
+  accountStats.value[0],
+  {
+    label: '成功率',
+    value: formatPercent(dashboardRanges.value?.['24h']?.totals.success_rate),
+    meta: '近24小时',
+    icon: 'lucide:circle-check',
+    iconBg: 'bg-emerald-100',
+    iconColor: 'text-emerald-600',
+  },
+  ...accountStats.value.slice(1),
+])
+
 const callStats = computed(() => {
   const range = dashboardRanges.value?.['24h']
   const totals = range?.totals
   const switching = range?.switching
   return [
     {
-      label: '当前并发',
-      value: formatCount(dashboardOperations.value?.active_requests),
+      label: '当前任务并发',
+      value: formatCount(dashboardOperations.value?.image_task_active),
       icon: 'lucide:layers-3',
       iconTone: 'info' as const,
+    },
+    {
+      label: '图片响应并发',
+      value: formatCount(dashboardOperations.value?.image_response_active),
+      icon: 'lucide:image',
+      iconTone: 'info' as const,
+    },
+    {
+      label: '任务排队 / 图片响应排队',
+      value: `${formatCount(dashboardOperations.value?.image_task_queued)}/${formatCount(dashboardOperations.value?.image_response_queued)}`,
+      icon: 'lucide:list-ordered',
+      iconTone: 'warning' as const,
     },
     {
       label: '总调用量',
       value: formatCount(totals?.total),
       icon: 'lucide:messages-square',
       iconTone: 'neutral' as const,
-    },
-    {
-      label: '成功率',
-      value: formatPercent(totals?.success_rate),
-      icon: 'lucide:circle-check',
-      iconTone: 'success' as const,
     },
     {
       label: '平均成功耗时',

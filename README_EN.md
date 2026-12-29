@@ -1,8 +1,16 @@
 # ChatGPTAPI Go
 
-Current release **v3.3.86**. This release adds independent concurrency and queue settings for image-response processing, defaulting to 16 processors and 256 queued items. Upstream image responses are spooled to temporary files before bounded parsing and storage to reduce peak memory use. The image-task worker limit is now 256, and requests wait for task-queue capacity with client cancellation supported. Known image quota reaching zero now places the account on cooldown until recovery synchronization. Unknown-quota accounts remain eligible under their per-account concurrency slots and are limited only after upstream exhaustion is confirmed.
+Current release **v3.3.87**. This release adds image-task and image-response concurrency and queue statistics to the dashboard and live monitoring, and updates the dashboard card layout.
+
+## 3.3.87 release notes
+
+- Show active image tasks, active image-response processing, and both queue lengths separately on the dashboard.
+- Move the success-rate card into the account overview row and display seven cards in each overview row.
+- Add image-task and image-response concurrency and queue counts to live monitoring.
 
 ## 3.3.86 release notes
+
+This release adds independent concurrency and queue settings for image-response processing, defaulting to 16 processors and 256 queued items. Upstream image responses are spooled to temporary files before bounded parsing and storage to reduce peak memory use. The image-task worker limit is now 256, and requests wait for task-queue capacity with client cancellation supported. Known image quota reaching zero now places the account on cooldown until recovery synchronization. Unknown-quota accounts remain eligible under their per-account concurrency slots and are limited only after upstream exhaustion is confirmed.
 
 - Add independent image-response processing concurrency and queue settings, defaulting to 16 and 256.
 - Spool upstream image responses to temporary files before bounded parsing and storage, then clean them up on success or failure.

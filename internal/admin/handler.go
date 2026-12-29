@@ -119,6 +119,20 @@ func (h *Handler) notifyImageTaskSettingsChanged() {
 	h.imageTaskSlotMu.Unlock()
 }
 
+func (h *Handler) imageTaskRuntimeSnapshot() (active, queued int) {
+	if h == nil {
+		return 0, 0
+	}
+	h.imageTaskSlotMu.Lock()
+	accepted := h.imageTaskSlotUsed
+	h.imageTaskSlotMu.Unlock()
+	h.imageTaskRunMu.Lock()
+	active = h.imageTaskRunning
+	h.imageTaskRunMu.Unlock()
+	queued = max(0, accepted-active)
+	return active, queued
+}
+
 func imageTaskWorkersSetting(store *Store) int {
 	if store != nil {
 		if value := toInt(store.PublicSettings()["image_task_workers"], 16); value >= 1 {
