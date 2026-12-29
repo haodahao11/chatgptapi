@@ -1055,9 +1055,9 @@ func (h *Handler) processImageResponseWithUsage(raw []byte, outputFormat, respon
 		if key == "data" || (usageBuilder != nil && key == "usage") {
 			continue
 		}
-		writeRawJSONField(&encoded, &firstField, key, value)
+		writeRawJSONField(encoded, &firstField, key, value)
 	}
-	writeRawJSONFieldStart(&encoded, &firstField, "data")
+	writeRawJSONFieldStart(encoded, &firstField, "data")
 	encoded.WriteByte('[')
 	for index, itemRaw := range items {
 		if index > 0 {
@@ -1113,7 +1113,7 @@ func (h *Handler) processImageResponseWithUsage(raw []byte, outputFormat, respon
 				delete(item, "path")
 			}
 		}
-		writeRawJSONItem(&encoded, item, replacementBase64)
+		writeRawJSONItem(encoded, item, replacementBase64)
 		bytesData = nil
 	}
 	encoded.WriteByte(']')
@@ -1123,7 +1123,7 @@ func (h *Handler) processImageResponseWithUsage(raw []byte, outputFormat, respon
 			_ = encoded.Close()
 			return nil, imageURLs, resultImages, err
 		}
-		writeRawJSONField(&encoded, &firstField, "usage", usageJSON)
+		writeRawJSONField(encoded, &firstField, "usage", usageJSON)
 	}
 	encoded.WriteByte('}')
 	if err := encoded.Err(); err != nil {
