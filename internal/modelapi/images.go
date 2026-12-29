@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"chatgpt2api-go-prototype/internal/admin"
-	"chatgpt2api-go-prototype/internal/logging"
+	"chatgptapi/internal/admin"
+	"chatgptapi/internal/logging"
 )
 
 func (h *Handler) serveImageGenerations(w http.ResponseWriter, r *http.Request) {
