@@ -346,6 +346,9 @@ func (h *Handler) serveSearch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "prompt is required")
 		return
 	}
+	if !h.checkUserAPIModel(w, identity, "auto", "chat") {
+		return
+	}
 	done := h.registerActive("/v1/search", "auto", identity)
 	defer done()
 	done("request_normalized", "请求已解析", "已完成搜索参数解析")

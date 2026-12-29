@@ -179,6 +179,20 @@ func chatImageMarkdown(processed []byte) string {
 	return strings.Join(images, "\n\n")
 }
 
+func chatImageMarkdownFromURLs(imageURLs []string) string {
+	images := make([]string, 0, len(imageURLs))
+	for index, link := range imageURLs {
+		if strings.TrimSpace(link) == "" {
+			continue
+		}
+		images = append(images, fmt.Sprintf("![image_%d](%s)", index+1, link))
+	}
+	if len(images) == 0 {
+		return "Image generation completed."
+	}
+	return strings.Join(images, "\n\n")
+}
+
 func parseImageChatCount(value any) (int, error) {
 	if value == nil {
 		return 1, nil
@@ -355,9 +369,13 @@ func (h *Handler) handleImageChat(w http.ResponseWriter, r *http.Request, identi
 		writeImageProtocolError(w, err)
 		return
 	}
-	processed, imageURLs, resultImages, processErr := h.processImageResponseWithResults(response.Body, outputFormat, "b64_json", prompt, size)
+	processed, imageURLs, resultImages, processErr := h.processUpstreamImageResponse(&response, outputFormat, "url", prompt, size, n, nil)
 	// 图片结果已经完成解析，尽快释放上游响应字节，避免后续响应组装继续持有大对象。
 	response.Body = nil
+	response.Images = nil
+	if processed != nil {
+		_ = processed.Close()
+	}
 	if processErr != nil {
 		status, _, code, message := imageProtocolError(processErr)
 		policyFailure := admin.IsContentPolicyViolation(code, message)
@@ -387,7 +405,7 @@ func (h *Handler) handleImageChat(w http.ResponseWriter, r *http.Request, identi
 		writeError(w, http.StatusBadGateway, message)
 		return
 	}
-	markdown := chatImageMarkdown(processed)
+	markdown := chatImageMarkdownFromURLs(imageURLs)
 	usage := chatImageUsage(payload, prompt, model, quality, resultImages)
 	meta := map[string]any{
 		"business": "image_chat", "image_results": resultImages, "result_images": resultImages,

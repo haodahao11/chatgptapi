@@ -332,6 +332,9 @@ func (h *Handler) serveEditableTasks(w http.ResponseWriter, r *http.Request) {
 		if !h.checkRequestContent(w, input.Prompt) {
 			return
 		}
+		if !h.checkUserAPIModel(w, identity, "auto", "chat") {
+			return
+		}
 		task, err := h.createEditableTask(store, identity, input.Kind, input.Prompt, input.ClientTaskID, input.Base64Images)
 		if err != nil {
 			status := http.StatusInternalServerError
@@ -728,6 +731,9 @@ func (h *Handler) serveEditableGeneration(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if !h.checkRequestContent(w, input.Prompt) {
+		return
+	}
+	if !h.checkUserAPIModel(w, identity, "auto", "chat") {
 		return
 	}
 	task, err := h.createEditableTask(store, identity, kind, input.Prompt, input.ClientTaskID, input.Base64Images)

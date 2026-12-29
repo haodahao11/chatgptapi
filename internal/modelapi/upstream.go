@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -120,10 +119,12 @@ func toInt(value any, fallback int) int {
 }
 
 type upstreamResponse struct {
-	Status int
-	Header http.Header
-	Body   []byte
-	Meta   map[string]any
+	Status      int
+	Header      http.Header
+	Body        []byte
+	Meta        map[string]any
+	Images      []chatgpt.ImageResult
+	ImagePrompt string
 }
 
 func (h *Handler) upstreamTargets(image bool) []upstreamTarget {
@@ -262,16 +263,6 @@ func (h *Handler) upstreamTargetsWithContext(ctx context.Context, image bool) []
 		}
 		targets = append(targets, target)
 	}
-	if !image && len(targets) > 1 {
-		// 文本请求保留原有轮换策略，图片请求使用稳定账号顺序。
-		shift := int(h.targetRotation.Add(1) % uint64(len(targets)))
-		if shift > 0 {
-			rotated := make([]upstreamTarget, 0, len(targets))
-			rotated = append(rotated, targets[shift:]...)
-			rotated = append(rotated, targets[:shift]...)
-			targets = rotated
-		}
-	}
 	return targets
 }
 
@@ -378,8 +369,18 @@ func (h *Handler) forwardWithFailoverTrackedLimit(ctx context.Context, method, p
 		return upstreamResponse{}, upstreamTarget{}, fmt.Errorf("未配置可用的 OpenAI 兼容上游。请设置 CHATGPT2API_GO_UPSTREAM_BASE_URL 或为账号配置 base_url"), nil
 	}
 	imageLimit := 0
+	imageSlotWaitDeadline := time.Time{}
 	if image {
 		imageLimit = h.imageTargetConcurrency()
+		settings := map[string]any{}
+		if h.store != nil {
+			settings = h.store.PublicSettings()
+		}
+		waitSeconds := toInt(settings["image_stream_timeout_secs"], 80) + toInt(settings["image_poll_timeout_secs"], 60) + 30
+		if waitSeconds < 30 {
+			waitSeconds = 30
+		}
+		imageSlotWaitDeadline = time.Now().Add(time.Duration(waitSeconds) * time.Second)
 	}
 	attempts := []map[string]any{}
 	appendAttempt := func(target upstreamTarget, started time.Time, outcome string, statusCode int, message, errorCode string) {
@@ -439,7 +440,7 @@ func (h *Handler) forwardWithFailoverTrackedLimit(ctx context.Context, method, p
 				target.ChatGPT.ImageStageCallback = target.attemptMonitor.recordStage
 			}
 			if target.Mode == "chatgpt" {
-				response, err := h.forwardChatGPT(ctx, target, path, body, contentType)
+				response, err := h.forwardChatGPT(ctx, target, path, body, contentType, release)
 				release()
 				if err != nil {
 					if ctx.Err() != nil {
@@ -457,6 +458,9 @@ func (h *Handler) forwardWithFailoverTrackedLimit(ctx context.Context, method, p
 						} else {
 							errorCode = "account_quota_exhausted"
 						}
+					}
+					if image && errorCode == "account_quota_exhausted" {
+						h.markImageTargetQuotaSyncRequired(target)
 					}
 					h.recordTargetResult(target, false, statusCode, err.Error())
 					lastErr = err
@@ -519,6 +523,9 @@ func (h *Handler) forwardWithFailoverTrackedLimit(ctx context.Context, method, p
 				return response, target, nil, attempts
 			}
 			h.recordTargetResult(target, false, response.Status, string(response.Body))
+			if image && response.Status == http.StatusTooManyRequests {
+				h.markImageTargetRateLimited(target, response.Header.Get("Retry-After"))
+			}
 			lastErr = fmt.Errorf("上游返回 HTTP %d: %s", response.Status, truncate(string(response.Body), 300))
 			appendAttempt(target, started, "failed", response.Status, lastErr.Error(), fmt.Sprintf("http_%d", response.Status))
 			if response.Status == http.StatusBadRequest && !retryConversationAccountFailure(lastErr) {
@@ -528,7 +535,11 @@ func (h *Handler) forwardWithFailoverTrackedLimit(ctx context.Context, method, p
 		if attemptsUsed >= maxAttempts || !slotBlocked {
 			break
 		}
-		timer := time.NewTimer(500 * time.Millisecond)
+		remainingWait := time.Until(imageSlotWaitDeadline)
+		if remainingWait <= 0 {
+			break
+		}
+		timer := time.NewTimer(min(500*time.Millisecond, remainingWait))
 		select {
 		case <-ctx.Done():
 			if !timer.Stop() {
@@ -536,6 +547,9 @@ func (h *Handler) forwardWithFailoverTrackedLimit(ctx context.Context, method, p
 			}
 			return upstreamResponse{}, blockedTarget, ctx.Err(), attempts
 		case <-timer.C:
+			if !time.Now().Before(imageSlotWaitDeadline) {
+				break
+			}
 		}
 	}
 	return upstreamResponse{}, lastTarget, lastErr, attempts
@@ -729,6 +743,27 @@ func (h *Handler) releaseImageTargetQuota(target upstreamTarget) {
 	}
 }
 
+func (h *Handler) markImageTargetRateLimited(target upstreamTarget, retryAfter string) {
+	if h.store == nil || target.Account == nil {
+		return
+	}
+	seconds := 60
+	if parsed, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil && parsed > 0 {
+		seconds = parsed
+	} else if retryAt, err := http.ParseTime(strings.TrimSpace(retryAfter)); err == nil {
+		if remaining := time.Until(retryAt); remaining > 0 {
+			seconds = max(1, int(remaining.Seconds()))
+		}
+	}
+	h.store.MarkAccountCooldown(target.Account.ManagementID, seconds)
+}
+
+func (h *Handler) markImageTargetQuotaSyncRequired(target upstreamTarget) {
+	if h.store != nil && target.Account != nil {
+		h.store.MarkAccountImageQuotaSyncRequired(target.Account.ManagementID)
+	}
+}
+
 func requestedImageQuotaUnits(body []byte) int64 {
 	var payload map[string]any
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -858,6 +893,9 @@ func (h *Handler) forwardImageEditFileTrackedLimit(ctx context.Context, path, bo
 				return response, target, nil, attempts
 			}
 			h.recordTargetResult(target, false, response.Status, string(response.Body))
+			if response.Status == http.StatusTooManyRequests {
+				h.markImageTargetRateLimited(target, response.Header.Get("Retry-After"))
+			}
 			lastErr = fmt.Errorf("上游返回 HTTP %d: %s", response.Status, truncate(string(response.Body), 300))
 			appendAttempt(target, started, "failed", response.Status, lastErr.Error(), fmt.Sprintf("http_%d", response.Status))
 			if response.Status == http.StatusBadRequest {
@@ -1313,12 +1351,12 @@ func chatGPTThinkingEffort(payload map[string]any) string {
 	return ""
 }
 
-func (h *Handler) forwardChatGPT(ctx context.Context, target upstreamTarget, path string, body []byte, contentType string) (upstreamResponse, error) {
+func (h *Handler) forwardChatGPT(ctx context.Context, target upstreamTarget, path string, body []byte, contentType string, readyCallbacks ...func()) (upstreamResponse, error) {
 	if target.ChatGPT == nil {
 		return upstreamResponse{}, fmt.Errorf("ChatGPT 后端客户端不可用")
 	}
 	if path == "/images/edits" {
-		return h.forwardChatGPTImageEdit(ctx, target, bytes.NewReader(body), contentType)
+		return h.forwardChatGPTImageEdit(ctx, target, bytes.NewReader(body), contentType, readyCallbacks...)
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -1341,7 +1379,7 @@ func (h *Handler) forwardChatGPT(ctx context.Context, target upstreamTarget, pat
 		results := make([]chatgpt.ImageResult, 0, n)
 		conversationID := ""
 		for i := 0; i < n; i++ {
-			generated, currentConversationID, err := target.ChatGPT.GenerateImageWithConversation(ctx, prompt, model, nil)
+			generated, currentConversationID, err := target.ChatGPT.GenerateImageWithConversation(ctx, prompt, model, nil, readyCallbacks...)
 			if err != nil {
 				return upstreamResponse{}, err
 			}
@@ -1927,18 +1965,10 @@ func logSummaryText(business, outcome string) string {
 	return prefix + suffix
 }
 func chatGPTImageResponse(prompt string, results []chatgpt.ImageResult) upstreamResponse {
-	data := make([]any, 0, len(results))
-	for index := range results {
-		result := &results[index]
-		data = append(data, map[string]any{"b64_json": base64.StdEncoding.EncodeToString(result.Data), "revised_prompt": prompt})
-		// 响应正文已生成，释放结果对象中的原始图片字节，避免与 Base64 响应同时驻留。
-		result.Data = nil
-	}
-	encoded, _ := json.Marshal(map[string]any{"created": time.Now().Unix(), "data": data})
-	return upstreamResponse{Status: http.StatusOK, Body: encoded}
+	return upstreamResponse{Status: http.StatusOK, Images: results, ImagePrompt: prompt}
 }
 
-func (h *Handler) forwardChatGPTImageEdit(ctx context.Context, target upstreamTarget, body io.Reader, contentType string) (upstreamResponse, error) {
+func (h *Handler) forwardChatGPTImageEdit(ctx context.Context, target upstreamTarget, body io.Reader, contentType string, readyCallbacks ...func()) (upstreamResponse, error) {
 	fields := map[string]string{}
 	images := []imageEditInput{}
 	defer func() { cleanupImageEditInputs(images) }()
@@ -2037,7 +2067,7 @@ func (h *Handler) forwardChatGPTImageEdit(ctx context.Context, target upstreamTa
 	prompt = chatgpt.BuildImagePrompt(prompt, size, quality, outputFormat)
 	results := make([]chatgpt.ImageResult, 0, n)
 	for i := 0; i < n; i++ {
-		generated, err := target.ChatGPT.GenerateImage(ctx, prompt, model, references)
+		generated, err := target.ChatGPT.GenerateImage(ctx, prompt, model, references, readyCallbacks...)
 		if err != nil {
 			return upstreamResponse{}, err
 		}

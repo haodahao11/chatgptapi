@@ -50,6 +50,8 @@ type Store struct {
 	settingsMu               sync.Mutex
 	settingsCache            *settingsCacheEntry
 	settingsAt               time.Time
+	userAPIModelMu           sync.RWMutex
+	userAPIModelCache        *userAPIModelCacheEntry
 	callLogCacheMu           sync.Mutex
 	callLogCacheVersion      uint64
 	callLogCache             map[string]callLogCacheEntry

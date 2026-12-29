@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"chatgptapi/internal/admin"
@@ -32,6 +31,18 @@ func writeCompleteResponse(w http.ResponseWriter, status int, contentType string
 		return io.ErrShortWrite
 	}
 	return nil
+}
+
+func writeCompleteImageResponse(w http.ResponseWriter, status int, contentType string, body *imageResponsePayload) error {
+	if body == nil {
+		return errors.New("图片响应内容为空")
+	}
+	if contentType != "" {
+		w.Header().Set("Content-Type", contentType)
+	}
+	w.Header().Set("Content-Length", strconv.FormatInt(body.Size(), 10))
+	w.WriteHeader(status)
+	return body.WriteTo(w)
 }
 
 func writeCompleteJSONResponse(w http.ResponseWriter, status int, value any) error {
@@ -63,7 +74,6 @@ type Handler struct {
 	editableTaskContext context.Context
 	editableTaskCancel  context.CancelFunc
 	editableTaskDone    chan struct{}
-	targetRotation      atomic.Uint64
 	requestLimiter      *admin.RequestLimiter
 	modelCatalogMu      sync.RWMutex
 	modelCatalogRefresh sync.Mutex
@@ -360,6 +370,39 @@ func (h *Handler) requireAPIModel(w http.ResponseWriter, model, kind string) boo
 	}})
 	return false
 }
+
+// checkUserAPIModel 校验模型目录和 User Key 能力，避免工作台入口绕过模型限制。
+func (h *Handler) checkUserAPIModel(w http.ResponseWriter, identity requestIdentity, model, kind string) bool {
+	model = strings.TrimSpace(model)
+	if !identity.Admin {
+		if kind == "image" && !identity.Key.AllowImage {
+			writeError(w, http.StatusForbidden, "当前密钥不支持画图")
+			return false
+		}
+		if kind == "chat" && !identity.Key.AllowChat {
+			writeError(w, http.StatusForbidden, "当前密钥不支持对话")
+			return false
+		}
+	}
+	if model == "" || strings.EqualFold(model, "auto") {
+		if _, err := h.defaultAPIModel(kind); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]any{"message": "不支持该模型！", "type": "invalid_request_error", "param": "model", "code": "unsupported_model"}})
+			return false
+		}
+		return true
+	}
+	enabled, err := h.apiModelEnabled(model, kind)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取系统启用模型失败")
+		return false
+	}
+	if !enabled {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]any{"message": "不支持该模型！", "type": "invalid_request_error", "param": "model", "code": "unsupported_model"}})
+		return false
+	}
+	return true
+}
+
 func (h *Handler) rebuildModels() error {
 	encoded, err := marshalModelList(h.models)
 	if err != nil {

@@ -223,6 +223,11 @@ func accountInt(data map[string]any, key string, fallback int64) int64 {
 	}
 }
 
+// AccountBool 兼容 SQLite、导入 JSON 中的布尔值、数字和字符串表示。
+func AccountBool(data map[string]any, key string, fallback bool) bool {
+	return accountBool(data, key, fallback)
+}
+
 func accountBool(data map[string]any, key string, fallback bool) bool {
 	// SQLite json_set 可能把布尔值读回为 0/1 数字，导入数据也可能使用字符串。
 	// 统一兼容这些表示，避免 image_quota_unknown=0 被误判为未知。

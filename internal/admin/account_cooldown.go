@@ -139,6 +139,15 @@ func clampCooldown(seconds int) int {
 }
 
 // MarkAccountCooldown 把账号标记为冷却中，后续请求在冷却期内跳过该账号。
+// MarkAccountImageQuotaSyncRequired 标记图片额度需要同步，保留账号当前状态用于对话链路。
+func (s *Store) MarkAccountImageQuotaSyncRequired(accountID string) {
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" {
+		return
+	}
+	_, _ = s.db.Exec(`UPDATE upstream_accounts SET data=json_set(data,'$.image_quota_sync_required',json('true')),updated_at=? WHERE management_id=?`, time.Now().UTC().Format(time.RFC3339Nano), accountID)
+}
+
 func (s *Store) MarkAccountCooldown(accountID string, seconds int) {
 	if strings.TrimSpace(accountID) == "" || seconds <= 0 {
 		return

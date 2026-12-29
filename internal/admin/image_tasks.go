@@ -424,6 +424,17 @@ func (h *Handler) serveImageTasks(w http.ResponseWriter, r *http.Request) {
 				}
 				return
 			}
+			modelAllowed, modelErr := h.store.UserAPIModelAllowed(textValue(existing["model"]), "image")
+			if modelErr != nil {
+				h.releaseImageTaskSlot()
+				writeStoreError(w, modelErr)
+				return
+			}
+			if !modelAllowed {
+				h.releaseImageTaskSlot()
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "不支持该模型！"})
+				return
+			}
 			canResume := imageTaskBool(existing["can_resume_poll"])
 			if _, exists := existing["can_resume_poll"]; !exists {
 				canResume = textValue(existing["status"]) == "failed" && textValue(existing["error_code"]) == "image_poll_timeout" &&

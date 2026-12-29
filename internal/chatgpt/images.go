@@ -831,7 +831,13 @@ func (c *Client) conversationImageIDsWithTimeout(ctx context.Context, conversati
 }
 
 // GenerateImage 通过 ChatGPT 网页后端生成图片。
-func (c *Client) GenerateImageWithConversation(ctx context.Context, prompt, model string, references []UploadedFile) ([]ImageResult, string, error) {
+func (c *Client) GenerateImageWithConversation(ctx context.Context, prompt, model string, references []UploadedFile, readyCallbacks ...func()) ([]ImageResult, string, error) {
+	var readyOnce sync.Once
+	notifyReady := func() {
+		if len(readyCallbacks) > 0 && readyCallbacks[0] != nil {
+			readyOnce.Do(readyCallbacks[0])
+		}
+	}
 	timings := map[string]int{}
 	setTiming := func(key string, started time.Time) { timings[key] = int(time.Since(started).Milliseconds()) }
 	defer func() { c.LastImageTimings = timings }()
@@ -950,6 +956,9 @@ func (c *Client) GenerateImageWithConversation(ctx context.Context, prompt, mode
 		timings["sse_last_gap_ms"] = int(streamEnded.Sub(streamStarted).Milliseconds())
 	}
 	c.LastImageConversationID = conversationID
+	if len(fileIDs) > 0 || len(sedimentIDs) > 0 || len(downloadLinks) > 0 {
+		notifyReady()
+	}
 	if len(fileIDs) == 0 && len(sedimentIDs) == 0 && len(downloadLinks) == 0 {
 		if imageQuotaText(toolError) || imageQuotaText(terminalText) {
 			message := terminalText
@@ -1026,7 +1035,7 @@ func (c *Client) GenerateImageWithConversation(ctx context.Context, prompt, mode
 		if c.ImagePollInterval > 0 {
 			interval = c.ImagePollInterval
 		}
-		polled, err := c.PollImageConversationWithInitial(ctx, conversationID, timeout, initialWait, interval, fileIDs, sedimentIDs)
+		polled, err := c.PollImageConversationWithInitial(ctx, conversationID, timeout, initialWait, interval, fileIDs, sedimentIDs, notifyReady)
 		if err == nil {
 			results = append(results, polled...)
 		} else {
@@ -1060,8 +1069,8 @@ func (c *Client) GenerateImageWithConversation(ctx context.Context, prompt, mode
 }
 
 // GenerateImage 保持原有调用契约；需要恢复轮询状态的调用方使用 GenerateImageWithConversation。
-func (c *Client) GenerateImage(ctx context.Context, prompt, model string, references []UploadedFile) ([]ImageResult, error) {
-	results, _, err := c.GenerateImageWithConversation(ctx, prompt, model, references)
+func (c *Client) GenerateImage(ctx context.Context, prompt, model string, references []UploadedFile, readyCallbacks ...func()) ([]ImageResult, error) {
+	results, _, err := c.GenerateImageWithConversation(ctx, prompt, model, references, readyCallbacks...)
 	return results, err
 }
 
@@ -1069,7 +1078,13 @@ func (c *Client) PollImageConversation(ctx context.Context, conversationID strin
 	return c.PollImageConversationWithInitial(ctx, conversationID, timeout, initialWait, interval, nil, nil)
 }
 
-func (c *Client) PollImageConversationWithInitial(ctx context.Context, conversationID string, timeout, initialWait, interval time.Duration, initialFileIDs, initialSedimentIDs []string) ([]ImageResult, error) {
+func (c *Client) PollImageConversationWithInitial(ctx context.Context, conversationID string, timeout, initialWait, interval time.Duration, initialFileIDs, initialSedimentIDs []string, readyCallbacks ...func()) ([]ImageResult, error) {
+	var readyOnce sync.Once
+	notifyReady := func() {
+		if len(readyCallbacks) > 0 && readyCallbacks[0] != nil {
+			readyOnce.Do(readyCallbacks[0])
+		}
+	}
 	conversationID = strings.TrimSpace(conversationID)
 	if conversationID == "" {
 		return nil, errors.New("conversation_id is required")
@@ -1247,6 +1262,7 @@ func (c *Client) PollImageConversationWithInitial(ctx context.Context, conversat
 			}
 			continue
 		}
+		notifyReady()
 		currentHit := hitKey()
 		if c.ImageCheckBeforeHitEnabled {
 			if lastHitKey != currentHit {

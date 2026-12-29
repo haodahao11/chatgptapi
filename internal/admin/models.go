@@ -17,6 +17,53 @@ import (
 var fallbackImageModels = []string{"gpt-image-2", "gpt-image-2.5", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2.6", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"}
 var fallbackChatModels = []string{"gpt-5.6", "auto"}
 
+type userAPIModelCacheEntry struct {
+	models    map[string]map[string]struct{}
+	expiresAt time.Time
+}
+
+// UserAPIModelAllowed 只接受系统设置中启用的模型，并使用短时缓存减少设置读取。
+func (s *Store) UserAPIModelAllowed(model, kind string) (bool, error) {
+	model = strings.TrimSpace(model)
+	s.userAPIModelMu.RLock()
+	entry := s.userAPIModelCache
+	if entry != nil && time.Now().Before(entry.expiresAt) {
+		_, allowed := entry.models[kind][model]
+		s.userAPIModelMu.RUnlock()
+		return allowed, nil
+	}
+	s.userAPIModelMu.RUnlock()
+
+	s.userAPIModelMu.Lock()
+	defer s.userAPIModelMu.Unlock()
+	entry = s.userAPIModelCache
+	if entry != nil && time.Now().Before(entry.expiresAt) {
+		_, allowed := entry.models[kind][model]
+		return allowed, nil
+	}
+	chat, image, _, _, _, _, err := s.modelCatalogState()
+	if err != nil {
+		return false, err
+	}
+	sets := map[string]map[string]struct{}{
+		"chat":  {},
+		"image": {},
+	}
+	for _, value := range chat {
+		sets["chat"][strings.TrimSpace(value)] = struct{}{}
+	}
+	for _, value := range image {
+		sets["image"][strings.TrimSpace(value)] = struct{}{}
+	}
+	entry = &userAPIModelCacheEntry{
+		models:    sets,
+		expiresAt: time.Now().Add(30 * time.Minute),
+	}
+	s.userAPIModelCache = entry
+	_, allowed := entry.models[kind][model]
+	return allowed, nil
+}
+
 func isImageModel(model string) bool {
 	return strings.HasPrefix(model, "gpt-image-") || model == "codex-gpt-image-2" || strings.HasSuffix(model, "-codex-gpt-image-2")
 }

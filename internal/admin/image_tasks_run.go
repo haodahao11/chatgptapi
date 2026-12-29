@@ -244,6 +244,15 @@ func (h *Handler) submitImageTask(w http.ResponseWriter, r *http.Request, owner 
 		writeStoreError(w, err)
 		return
 	}
+	modelAllowed, modelErr := h.store.UserAPIModelAllowed(model, "image")
+	if modelErr != nil {
+		writeStoreError(w, modelErr)
+		return
+	}
+	if !modelAllowed {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "不支持该模型！"})
+		return
+	}
 	if owner != "admin" {
 		var acquired bool
 		releaseUserKeyTask, acquired = h.store.TryAcquireUserKeyConcurrency(owner, ownerConcurrencyLimit)
@@ -1035,16 +1044,11 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 			var quotaReservation *ImageAccountQuotaReservation
 			var quotaReservations []*ImageAccountQuotaReservation
 			reservedSlots := 1
+			remainingSlots := max(1, requested-completedCount())
 			if target.Account != nil {
-				requestedSlots := max(1, requested-completedCount())
-				// ChatGPT 网页上游每张图是一次独立生成调用，可以按账号
-				// 并发上限批量预留。OpenAI 兼容上游仍保持原有单请求语义。
-				if !target.ChatGPTMode {
-					requestedSlots = 1
-				}
 				var acquiredSlots int
 				var ok bool
-				slotReleases, acquiredSlots, ok = h.store.TryAcquireImageAccountSlotReleases(target.Account.ManagementID, h.store.ImageAccountConcurrencyFor(target.Account), requestedSlots)
+				slotReleases, acquiredSlots, ok = h.store.TryAcquireImageAccountSlotReleases(target.Account.ManagementID, h.store.ImageAccountConcurrencyFor(target.Account), remainingSlots)
 				if !ok {
 					// 当前账号并发已满时继续检查后续候选账号，避免空闲账号被跳过。
 					waitForAccountSlot = true
@@ -1052,9 +1056,6 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				}
 				reservedSlots = max(1, acquiredSlots)
 				quotaUnits := int64(reservedSlots)
-				if !target.ChatGPTMode {
-					quotaUnits = int64(max(1, requested-completedCount()))
-				}
 				var reservedQuota int64
 				var quotaOK bool
 				if target.ChatGPTMode {
@@ -1064,7 +1065,6 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 					for slot := 0; slot < reservedSlots; slot++ {
 						reservation, reserved, ok := h.store.TryReserveImageAccountQuotaUpTo(*target.Account, 1)
 						if !ok || reserved < 1 {
-							quotaOK = false
 							break
 						}
 						quotaReservations = append(quotaReservations, reservation)
@@ -1073,11 +1073,10 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 					if len(quotaReservations) > 0 {
 						quotaReservation = quotaReservations[0]
 					}
+					quotaOK = reservedQuota > 0
 				} else {
-					quotaReservation, quotaOK = h.store.TryReserveImageAccountQuota(*target.Account, quotaUnits)
-					if quotaOK {
-						reservedQuota = quotaUnits
-					}
+					quotaReservation, reservedQuota, quotaOK = h.store.TryReserveImageAccountQuotaUpTo(*target.Account, quotaUnits)
+					quotaOK = quotaOK && reservedQuota > 0
 				}
 				if !quotaOK {
 					for _, reservation := range quotaReservations {
@@ -1250,10 +1249,13 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 					if slotOffset < len(quotaReservations) {
 						activeQuotaReservation = quotaReservations[slotOffset]
 					}
-					images, conversationID, err := target.ChatGPT.GenerateImageWithConversation(h.taskContext(), generationPrompt, textValue(task["model"]), references)
-					// 上游一次生成调用结束后，该图片槽位已经进入终态候选。
-					// 立即释放对应名额，避免必须等待同账号批次全部结束。
-					if slotOffset >= 0 && slotOffset < len(slotReleases) {
+					var releaseImageSlot func()
+					if slotOffset < len(slotReleases) {
+						releaseImageSlot = slotReleases[slotOffset]
+					}
+					images, conversationID, err := target.ChatGPT.GenerateImageWithConversation(h.taskContext(), generationPrompt, textValue(task["model"]), references, releaseImageSlot)
+					// 上游图片响应已经返回，账号生成并发槽位可以立即复用。
+					if slotOffset < len(slotReleases) {
 						slotReleases[slotOffset]()
 					}
 					accumulateImageAttemptTimings(attemptUpstreamTimings, target.ChatGPT.LastImageTimings)
@@ -1277,6 +1279,8 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 									if resetAt, ok := parseQuotaResetTime(publicError, time.Now()); ok {
 										h.store.MarkAccountQuotaCooldown(target.Account.ManagementID, resetAt, publicError)
 									}
+								} else if code == "rate_limited" {
+									h.store.MarkAccountCooldown(target.Account.ManagementID, 60)
 								}
 							}
 							lastErrorCode, lastError = code, publicError
@@ -1366,19 +1370,36 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				}
 				continue
 			}
-			var requestBody io.Reader = bytes.NewReader(originalBody)
+			requestPayload := originalBody
+			if !target.ChatGPTMode && reservedSlots > 0 {
+				if normalized, normalizeErr := imageRequestBodyWithCount(originalBody, reservedSlots); normalizeErr == nil {
+					requestPayload = normalized
+				}
+			}
+			var requestBody io.Reader = bytes.NewReader(requestPayload)
 			attemptSlot = completedCount() + 1
 			for slot := attemptSlot; slot <= requested; slot++ {
 				markPreviousSlotAttemptSwitched(slot)
 			}
 			recordAttemptStage("generating")
 			var editBody *os.File
+			temporaryEditBody := ""
+			requestContentType := contentType
 			if bodyFile != "" {
-				openedBody, openErr := os.Open(bodyFile)
+				openPath := bodyFile
+				if !target.ChatGPTMode && reservedSlots > 0 {
+					if normalizedPath, normalizedType, normalizeErr := rewriteMultipartImageCount(bodyFile, contentType, reservedSlots, filepath.Dir(bodyFile), textValue(task["response_format"])); normalizeErr == nil {
+						openPath = normalizedPath
+						temporaryEditBody = normalizedPath
+						requestContentType = normalizedType
+					}
+				}
+				openedBody, openErr := os.Open(openPath)
 				if openErr != nil {
 					lastErrorCode, lastError = "request_failed", openErr.Error()
 					finishAttempt("failed", lastErrorCode, lastError, 502)
 					release()
+					if temporaryEditBody != "" { _ = os.Remove(temporaryEditBody) }
 					continue
 				}
 				editBody = openedBody
@@ -1402,7 +1423,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 			if target.APIKey != "" {
 				request.Header.Set("Authorization", "Bearer "+target.APIKey)
 			}
-			request.Header.Set("Content-Type", contentType)
+			request.Header.Set("Content-Type", requestContentType)
 			request.Header.Set("Accept", "application/json")
 			client := target.Client
 			if client == nil {
@@ -1412,6 +1433,8 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 			if editBody != nil {
 				_ = editBody.Close()
 			}
+				if temporaryEditBody != "" { _ = os.Remove(temporaryEditBody) }
+			if temporaryEditBody != "" { _ = os.Remove(temporaryEditBody) }
 			if err != nil {
 				lastErrorCode, lastError = "upstream_request_failed", err.Error()
 				finishAttempt("failed", lastErrorCode, lastError, 502)
@@ -1457,6 +1480,8 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 			var payload map[string]any
 			decodeErr := json.NewDecoder(io.LimitReader(response.Body, 64<<20)).Decode(&payload)
 			response.Body.Close()
+			// 上游响应体已经完整读取，账号并发槽位立即可复用。额度预留继续保留到结果结算。
+			for _, releaseSlot := range slotReleases { releaseSlot() }
 			if decodeErr != nil {
 				lastErrorCode, lastError = "invalid_response", "上游响应不是有效 JSON"
 				if target.Account != nil {
@@ -1529,8 +1554,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				}
 				finishAttempt("failed", lastErrorCode, lastError, response.StatusCode)
 			}
-			release()
-			stopSwitching = true
+			stopSwitching = completedCount() >= requested
 			break
 		}
 		if waitForAccountSlot && completedCount() < requested && attempts < maxAttempts && !stopSwitching {

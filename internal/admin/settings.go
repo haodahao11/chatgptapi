@@ -342,6 +342,9 @@ func (s *Store) saveStoredSettings(settings map[string]any) error {
 		s.settingsMu.Lock()
 		s.settingsCache = nil
 		s.settingsMu.Unlock()
+		s.userAPIModelMu.Lock()
+		s.userAPIModelCache = nil
+		s.userAPIModelMu.Unlock()
 	}
 	return err
 }

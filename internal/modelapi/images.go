@@ -1,6 +1,7 @@
 package modelapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"chatgptapi/internal/admin"
+	"chatgptapi/internal/chatgpt"
 	"chatgptapi/internal/logging"
 )
 
@@ -228,6 +230,8 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 	if n > maxN {
 		n = maxN
 	}
+	// 请求数量保留在日志元数据中，实际调度统一使用系统上限规范化后的数量。
+	effectiveN := n
 	if edit && bodyFile != "" && n != requestedN {
 		normalizedPath, normalizedType, rewriteErr := rewriteMultipartImageCount(bodyFile, contentType, n)
 		if rewriteErr != nil {
@@ -268,14 +272,14 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 	}
 	requestMeta := map[string]any{
 		"size": size, "quality": quality, "output_format": outputFormat,
-		"response_format": responseFormat, "n": requestedN, "stream": stream,
+		"response_format": responseFormat, "n": effectiveN, "stream": stream,
 	}
 	if !edit {
 		requestMeta["quality"] = firstValue(input["quality"], "")
 	}
 	// 上游请求体已规范化，释放包含 Base64 图片内容的解码对象，避免与编码后的 body 同时长期驻留。
 	input = nil
-	callMeta := map[string]any{"request_meta": requestMeta, "image_requested_count": requestedN}
+	callMeta := map[string]any{"request_meta": requestMeta, "image_requested_count": requestedN, "image_effective_count": effectiveN}
 	quotaReservation, release, ok := h.beginLimitedRequest(w, identity, "image", int64(n))
 	if !ok {
 		return
@@ -299,6 +303,10 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 	start := time.Now()
 	if stream {
 		done("upstream_streaming", "连接上游", "正在转发图片流式响应")
+		if effectiveN > 1 {
+			h.streamImageRequestByUnit(w, r, identity, path, endpoint, body, bodyFile, contentType, model, prompt, outputFormat, responseFormat, size, requestMeta, callMeta, quotaReservation, &quotaSettled, start)
+			return
+		}
 		var replayBody func() (io.ReadCloser, error)
 		if bodyFile != "" {
 			replayBody = func() (io.ReadCloser, error) { return os.Open(bodyFile) }
@@ -346,8 +354,11 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 	if target.Email != "" {
 		done("account_selected", "已选择账号", "已选择上游账号", target.Email)
 	}
-	processed, images, resultImages, processErr := h.processImageResponseWithResults(response.Body, outputFormat, responseFormat, prompt, size)
+	processed, images, resultImages, processErr := h.processUpstreamImageResponse(&response, outputFormat, responseFormat, prompt, size, effectiveN, func(results []map[string]any) map[string]any {
+		return imageUsagePayload(prompt, model, toInt(response.Meta["input_image_tokens"], 0), results, quality)
+	})
 	response.Body = nil
+	response.Images = nil
 	callMeta["result_images"] = resultImages
 	callMeta["image_results"] = resultImages
 	if processErr != nil {
@@ -376,6 +387,7 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 		}
 		return
 	}
+	defer processed.Close()
 	if len(images) == 0 {
 		message := "上游响应未返回图片结果"
 		if len(targetReservations) == 0 {
@@ -392,13 +404,6 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 			h.autoPushGenBoxImage(relative)
 		}
 	}
-	var processedPayload map[string]any
-	if json.Unmarshal(processed, &processedPayload) == nil && processedPayload != nil {
-		processedPayload["usage"] = imageUsagePayload(prompt, model, toInt(response.Meta["input_image_tokens"], 0), resultImages, quality)
-		if encoded, marshalErr := json.Marshal(processedPayload); marshalErr == nil {
-			processed = encoded
-		}
-	}
 	for key, value := range response.Meta {
 		callMeta[key] = value
 	}
@@ -406,14 +411,14 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 	logOutcome := "success"
 	if len(images) == 0 {
 		logOutcome = "failed"
-	} else if len(images) < requestedN {
+	} else if len(images) < effectiveN {
 		logOutcome = "partial_success"
 	}
 	publicLogError := ""
 	if logOutcome == "failed" {
 		publicLogError = "未生成图片"
 	}
-	if err := writeCompleteResponse(w, response.Status, "application/json; charset=utf-8", processed); err != nil {
+	if err := writeCompleteImageResponse(w, response.Status, "application/json; charset=utf-8", processed); err != nil {
 		releaseImageForwardTargets(targetReservations)
 		h.recordCallWithMeta(identity, target, endpoint, model, start, http.StatusBadGateway, "failed", err.Error(), prompt, "", images, callMeta)
 		return
@@ -448,8 +453,10 @@ func releaseImageForwardTargets(items []imageForwardTargetResult) {
 // forwardImageRequestByUnit 将 API 多图请求拆成单图调用，复用统一账号排序、额度预占和失败切换。
 // 子请求成功后暂不结算账号额度，等最终响应成功写给客户端后统一结算。
 func (h *Handler) forwardImageRequestByUnit(ctx context.Context, path string, body []byte, bodyFile, contentType string, count int) (upstreamResponse, upstreamTarget, []imageForwardTargetResult, []map[string]any, error) {
-	var merged map[string]any
-	var mergedItems []any
+	var merged map[string]json.RawMessage
+	var mergedItems []json.RawMessage
+	var mergedChatGPTResults []chatgpt.ImageResult
+	mergedChatGPTPrompt := ""
 	var reserved []imageForwardTargetResult
 	var lastTarget upstreamTarget
 	var attempts []map[string]any
@@ -492,15 +499,65 @@ func (h *Handler) forwardImageRequestByUnit(ctx context.Context, path string, bo
 		attempts = append(attempts, partAttempts...)
 		attemptsUsed += len(partAttempts)
 		if err != nil {
-			if completed > 0 && merged != nil {
+			if completed > 0 && (merged != nil || len(mergedChatGPTResults) > 0) {
 				break
 			}
 			releaseImageForwardTargets(reserved)
 			return response, target, nil, attempts, err
 		}
 		lastResponse = response
-		var payload map[string]any
+		if response.Images != nil {
+			if len(response.Images) == 0 {
+				h.releaseImageTargetQuota(target)
+				if completed == 0 {
+					return response, target, nil, attempts, fmt.Errorf("上游响应未返回图片结果")
+				}
+				break
+			}
+			for index := 1; index < len(response.Images); index++ {
+				response.Images[index].Data = nil
+			}
+			item := response.Images[0]
+			if merged == nil && len(mergedItems) == 0 {
+				mergedChatGPTResults = append(mergedChatGPTResults, item)
+				if mergedChatGPTPrompt == "" {
+					mergedChatGPTPrompt = response.ImagePrompt
+				}
+				lastTarget = target
+				reserved = append(reserved, imageForwardTargetResult{target: target, units: 1})
+				completed++
+				continue
+			}
+			if merged == nil {
+				created, _ := json.Marshal(time.Now().Unix())
+				merged = map[string]json.RawMessage{"created": created}
+				for index := range mergedChatGPTResults {
+					mergedItems = append(mergedItems, chatGPTImageResultJSON(mergedChatGPTResults[index], mergedChatGPTPrompt))
+					mergedChatGPTResults[index].Data = nil
+				}
+				mergedChatGPTResults = nil
+			}
+			mergedItems = append(mergedItems, chatGPTImageResultJSON(item, response.ImagePrompt))
+			item.Data = nil
+			response.Images[0].Data = nil
+			lastResponse.Images = nil
+			lastTarget = target
+			reserved = append(reserved, imageForwardTargetResult{target: target, units: 1})
+			completed++
+			continue
+		}
+		if len(mergedChatGPTResults) > 0 {
+			created, _ := json.Marshal(time.Now().Unix())
+			merged = map[string]json.RawMessage{"created": created}
+			for index := range mergedChatGPTResults {
+				mergedItems = append(mergedItems, chatGPTImageResultJSON(mergedChatGPTResults[index], mergedChatGPTPrompt))
+				mergedChatGPTResults[index].Data = nil
+			}
+			mergedChatGPTResults = nil
+		}
+		var payload map[string]json.RawMessage
 		if err := json.Unmarshal(response.Body, &payload); err != nil {
+			h.releaseImageTargetQuota(target)
 			if completed > 0 && merged != nil {
 				break
 			}
@@ -510,7 +567,15 @@ func (h *Handler) forwardImageRequestByUnit(ctx context.Context, path string, bo
 		if merged == nil {
 			merged = payload
 		}
-		items, _ := payload["data"].([]any)
+		var items []json.RawMessage
+		if err := json.Unmarshal(payload["data"], &items); err != nil {
+			h.releaseImageTargetQuota(target)
+			if completed > 0 && merged != nil {
+				break
+			}
+			releaseImageForwardTargets(reserved)
+			return response, target, nil, attempts, err
+		}
 		if len(items) == 0 {
 			h.releaseImageTargetQuota(target)
 			if completed == 0 {
@@ -518,23 +583,169 @@ func (h *Handler) forwardImageRequestByUnit(ctx context.Context, path string, bo
 			}
 			break
 		}
+		if len(items) > 1 {
+			items = items[:1]
+		}
 		lastTarget = target
 		reserved = append(reserved, imageForwardTargetResult{target: target, units: int64(len(items))})
 		mergedItems = append(mergedItems, items...)
 		completed += len(items)
 	}
+	if len(mergedChatGPTResults) > 0 && merged == nil && len(mergedItems) == 0 {
+		lastResponse.Images = mergedChatGPTResults
+		lastResponse.ImagePrompt = mergedChatGPTPrompt
+		return lastResponse, lastTarget, reserved, attempts, nil
+	}
 	if merged == nil || len(mergedItems) == 0 {
 		releaseImageForwardTargets(reserved)
 		return lastResponse, lastTarget, nil, attempts, fmt.Errorf("上游响应未返回图片结果")
 	}
-	merged["data"] = mergedItems
-	encoded, err := json.Marshal(merged)
-	if err != nil {
-		releaseImageForwardTargets(reserved)
-		return lastResponse, lastTarget, nil, attempts, err
+	delete(merged, "data")
+	var encoded bytes.Buffer
+	encoded.WriteByte('{')
+	firstField := true
+	for key, value := range merged {
+		if key != "data" {
+			writeRawJSONField(&encoded, &firstField, key, value)
+		}
 	}
-	lastResponse.Body = encoded
+	writeRawJSONFieldStart(&encoded, &firstField, "data")
+	encoded.WriteByte('[')
+	for index := range mergedItems {
+		if index > 0 {
+			encoded.WriteByte(',')
+		}
+		encoded.Write(mergedItems[index])
+		mergedItems[index] = nil
+	}
+	encoded.WriteString(`]}`)
+	lastResponse.Body = encoded.Bytes()
 	return lastResponse, lastTarget, reserved, attempts, nil
+}
+
+func chatGPTImageResultJSON(result chatgpt.ImageResult, prompt string) json.RawMessage {
+	var encoded bytes.Buffer
+	encoded.WriteString(`{"b64_json":"`)
+	encoder := base64.NewEncoder(base64.StdEncoding, &encoded)
+	_, _ = encoder.Write(result.Data)
+	_ = encoder.Close()
+	encoded.WriteString(`","revised_prompt":`)
+	promptJSON, _ := json.Marshal(prompt)
+	encoded.Write(promptJSON)
+	encoded.WriteByte('}')
+	return encoded.Bytes()
+}
+
+func (h *Handler) streamImageRequestByUnit(w http.ResponseWriter, r *http.Request, identity requestIdentity, path, endpoint string, body []byte, bodyFile, contentType, model, prompt, outputFormat, responseFormat, size string, requestMeta, callMeta map[string]any, quotaReservation *admin.QuotaReservation, quotaSettled *bool, start time.Time) {
+	response, target, targetReservations, attempts, err := h.forwardImageRequestByUnit(r.Context(), path, body, bodyFile, contentType, toInt(requestMeta["n"], 1))
+	applyImageAttemptMeta(callMeta, attempts)
+	if err != nil {
+		status, _, code, message := imageProtocolError(err)
+		policyFailure := admin.IsContentPolicyViolation(code, message)
+		if policyFailure {
+			if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, message, fmt.Sprint(time.Now().UnixNano())); settleErr == nil {
+				*quotaSettled = true
+				message = h.appendUserKeyPolicyNotice(identity, message)
+			}
+		}
+		releaseImageForwardTargets(targetReservations)
+		callMeta["error_code"] = code
+		outcome := "failed"
+		if policyFailure {
+			outcome = "text_review"
+		}
+		h.recordCallWithMeta(identity, target, endpoint, model, start, status, outcome, message, prompt, "", nil, callMeta)
+		if policyFailure {
+			writeImageProtocolErrorWithMessage(w, err, message)
+		} else {
+			writeImageProtocolError(w, err)
+		}
+		return
+	}
+	processed, images, resultImages, processErr := h.processUpstreamImageResponse(&response, outputFormat, responseFormat, prompt, size, toInt(requestMeta["n"], 1), nil)
+	response.Body = nil
+	response.Images = nil
+	callMeta["result_images"] = resultImages
+	callMeta["image_results"] = resultImages
+	callMeta["image_succeeded_count"] = len(images)
+	if processErr != nil {
+		releaseImageForwardTargets(targetReservations)
+		status, _, code, message := imageProtocolError(processErr)
+		policyFailure := admin.IsContentPolicyViolation(code, message)
+		if policyFailure {
+			if settleErr := h.settleQuotaWithPolicy(quotaReservation, 0, true, message, fmt.Sprint(time.Now().UnixNano())); settleErr == nil {
+				*quotaSettled = true
+				message = h.appendUserKeyPolicyNotice(identity, message)
+			}
+		}
+		callMeta["error_code"] = code
+		outcome := "failed"
+		if policyFailure {
+			outcome = "text_review"
+		}
+		h.recordCallWithMeta(identity, target, endpoint, model, start, status, outcome, message, prompt, "", images, callMeta)
+		if policyFailure {
+			writeImageProtocolErrorWithMessage(w, processErr, message)
+		} else {
+			writeImageProtocolError(w, processErr)
+		}
+		return
+	}
+	defer processed.Close()
+	if len(images) == 0 {
+		releaseImageForwardTargets(targetReservations)
+		message := "上游响应未返回图片结果"
+		callMeta["error_code"] = "no_image_generated"
+		h.recordCallWithMeta(identity, target, endpoint, model, start, http.StatusBadGateway, "failed", message, prompt, "", nil, callMeta)
+		writeError(w, http.StatusBadGateway, message)
+		return
+	}
+	quality := firstValue(requestMeta["quality"], "auto")
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	itemIndex := 0
+	streamErr := forEachImageResponseItem(processed, func(rawItem json.RawMessage) error {
+		result := map[string]any{}
+		if itemIndex < len(resultImages) {
+			result = resultImages[itemIndex]
+		}
+		itemIndex++
+		usage := imageUsagePayload(prompt, model, 0, []map[string]any{result}, quality)
+		encoded, encodeErr := completedImageStreamPayloadRaw(rawItem, result, usage, images)
+		if encodeErr != nil {
+			return encodeErr
+		}
+		if _, err := fmt.Fprintf(w, "event: image_generation.completed\ndata: %s\n\n", encoded); err != nil {
+			return err
+		}
+		return nil
+	})
+	if streamErr != nil {
+		releaseImageForwardTargets(targetReservations)
+		h.recordCallWithMeta(identity, target, endpoint, model, start, http.StatusBadGateway, "failed", streamErr.Error(), prompt, "", images, callMeta)
+		return
+	}
+	if _, err := fmt.Fprint(w, "data: [DONE]\n\n"); err != nil {
+		releaseImageForwardTargets(targetReservations)
+		h.recordCallWithMeta(identity, target, endpoint, model, start, http.StatusBadGateway, "failed", err.Error(), prompt, "", images, callMeta)
+		return
+	}
+	if flusher != nil {
+		flusher.Flush()
+	}
+	for _, item := range targetReservations {
+		h.recordImageTargetResult(item.target, true, response.Status, "", true, item.units)
+	}
+	*quotaSettled = true
+	if err := h.settleDeliveredQuotaWithPolicy(quotaReservation, int64(len(images)), false, "", ""); err != nil {
+		logging.Errorf("图片流式响应已写出，但额度结算失败：%v", err)
+	}
+	for key, value := range response.Meta {
+		callMeta[key] = value
+	}
+	h.recordCallWithMeta(identity, target, endpoint, model, start, http.StatusOK, "success", "", prompt, "", images, callMeta)
 }
 
 func imageRequestBodyWithCount(body []byte, count int) ([]byte, error) {
@@ -638,84 +849,363 @@ func firstValue(value any, fallback string) string {
 
 func (h *Handler) processImageResponse(raw []byte, outputFormat, responseFormat, prompt, size string) ([]byte, []string, error) {
 	encoded, urls, _, err := h.processImageResponseWithResults(raw, outputFormat, responseFormat, prompt, size)
-	return encoded, urls, err
+	if err != nil {
+		if encoded != nil {
+			_ = encoded.Close()
+		}
+		return nil, urls, err
+	}
+	if encoded == nil {
+		return nil, urls, err
+	}
+	defer encoded.Close()
+	data, err := encoded.Bytes()
+	return data, urls, err
 }
 
-func (h *Handler) processImageResponseWithResults(raw []byte, outputFormat, responseFormat, prompt, size string) ([]byte, []string, []map[string]any, error) {
+func (h *Handler) processUpstreamImageResponse(response *upstreamResponse, outputFormat, responseFormat, prompt, size string, requestedCount int, usageBuilder func([]map[string]any) map[string]any) (*imageResponsePayload, []string, []map[string]any, error) {
+	if response == nil || response.Images == nil {
+		if response == nil {
+			return nil, nil, nil, errors.New("图片上游响应为空")
+		}
+		return h.processImageResponseWithUsage(response.Body, outputFormat, responseFormat, prompt, size, usageBuilder, requestedCount)
+	}
+	return h.processChatGPTImageResults(response.Images, firstValue(response.ImagePrompt, prompt), responseFormat, size, requestedCount, usageBuilder)
+}
+
+func (h *Handler) processChatGPTImageResults(results []chatgpt.ImageResult, prompt, responseFormat, size string, requestedCount int, usageBuilder func([]map[string]any) map[string]any) (*imageResponsePayload, []string, []map[string]any, error) {
+	defer func() {
+		for index := range results {
+			results[index].Data = nil
+		}
+	}()
+	resultCount := len(results)
+	if requestedCount > 0 && resultCount > requestedCount {
+		resultCount = requestedCount
+	}
 	h.mu.RLock()
 	store := h.store
 	h.mu.RUnlock()
-	var payload map[string]any
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return raw, nil, nil, nil
-	}
-	items, ok := payload["data"].([]any)
-	if !ok {
-		return raw, nil, nil, nil
-	}
-	// 已确认响应包含图片数据结构，后续不再需要原始响应字节。
-	raw = nil
-	imageURLs := []string{}
-	resultImages := []map[string]any{}
-	for _, rawItem := range items {
-		item, _ := rawItem.(map[string]any)
-		if item == nil {
+
+	encoded := &imageResponsePayload{}
+	encoded.WriteString(`{"created":`)
+	encoded.WriteString(strconv.FormatInt(time.Now().Unix(), 10))
+	encoded.WriteString(`,"data":[`)
+	imageURLs := make([]string, 0, resultCount)
+	resultImages := make([]map[string]any, 0, resultCount)
+	itemCount := 0
+	for index := 0; index < resultCount; index++ {
+		result := &results[index]
+		imageData := result.Data
+		if len(imageData) == 0 {
 			continue
 		}
-		extension := normalizeImageExtension(outputFormat)
-		var bytesData []byte
-		originalEncoded := firstValue(item["b64_json"], "")
-		if originalEncoded != "" {
-			decoded, err := base64.StdEncoding.DecodeString(originalEncoded)
-			if err == nil {
-				bytesData = decoded
+		revisedPrompt := prompt
+		link := ""
+		if store != nil {
+			originalData := imageData
+			imageData = store.MaybeUpscaleImage(originalData, size)
+			extension := admin.ImageExtensionFromBytes(imageData)
+			metadata := map[string]any{"prompt": prompt, "revised_prompt": revisedPrompt}
+			saved, err := store.SaveImageBytes(imageData, extension, metadata)
+			if err != nil {
+				_ = encoded.Close()
+				return nil, imageURLs, resultImages, fmt.Errorf("图片存储失败：%w", err)
+			}
+			link = store.ImageAssetURL(saved)
+			imageURLs = append(imageURLs, link)
+			resultImages = append(resultImages, map[string]any{
+				"url": link, "path": firstValue(saved["path"], ""), "revised_prompt": revisedPrompt,
+				"width": saved["width"], "height": saved["height"],
+			})
+		}
+		if itemCount > 0 {
+			encoded.WriteByte(',')
+		}
+		encoded.WriteByte('{')
+		if store != nil && responseFormat != "b64_json" {
+			urlJSON, _ := json.Marshal(link)
+			encoded.WriteString(`"url":`)
+			encoded.Write(urlJSON)
+		} else {
+			encoded.WriteString(`"b64_json":"`)
+			base64Encoder := base64.NewEncoder(base64.StdEncoding, &encoded)
+			if _, err := base64Encoder.Write(imageData); err != nil {
+				_ = encoded.Close()
+				return nil, imageURLs, resultImages, err
+			}
+			if err := base64Encoder.Close(); err != nil {
+				_ = encoded.Close()
+				return nil, imageURLs, resultImages, err
+			}
+			encoded.WriteByte('"')
+		}
+		promptJSON, _ := json.Marshal(revisedPrompt)
+		encoded.WriteString(`,"revised_prompt":`)
+		encoded.Write(promptJSON)
+		encoded.WriteByte('}')
+		itemCount++
+		result.Data = nil
+		imageData = nil
+	}
+	encoded.WriteByte(']')
+	if usageBuilder != nil {
+		usageJSON, err := json.Marshal(usageBuilder(resultImages))
+		if err != nil {
+			_ = encoded.Close()
+			return nil, imageURLs, resultImages, err
+		}
+		encoded.WriteString(`,"usage":`)
+		encoded.Write(usageJSON)
+	}
+	encoded.WriteByte('}')
+	if err := encoded.Err(); err != nil {
+		_ = encoded.Close()
+		return nil, imageURLs, resultImages, err
+	}
+	return encoded, imageURLs, resultImages, nil
+}
+
+func (h *Handler) processImageResponseWithResults(raw []byte, outputFormat, responseFormat, prompt, size string, requestedCounts ...int) (*imageResponsePayload, []string, []map[string]any, error) {
+	return h.processImageResponseWithUsage(raw, outputFormat, responseFormat, prompt, size, nil, requestedCounts...)
+}
+
+func forEachImageResponseItem(payload *imageResponsePayload, visit func(json.RawMessage) error) error {
+	reader, err := payload.Reader()
+	if err != nil {
+		return err
+	}
+	decoder := json.NewDecoder(reader)
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
+		return errors.New("图片响应 JSON 对象无效")
+	}
+	foundData := false
+	for decoder.More() {
+		keyToken, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := keyToken.(string)
+		if !ok {
+			return errors.New("图片响应字段名无效")
+		}
+		if key != "data" {
+			var ignored json.RawMessage
+			if err := decoder.Decode(&ignored); err != nil {
+				return err
+			}
+			continue
+		}
+		foundData = true
+		arrayToken, err := decoder.Token()
+		if err != nil || arrayToken != json.Delim('[') {
+			return errors.New("图片响应 data 字段无效")
+		}
+		for decoder.More() {
+			var item json.RawMessage
+			if err := decoder.Decode(&item); err != nil {
+				return err
+			}
+			if err := visit(item); err != nil {
+				return err
 			}
 		}
+		if _, err := decoder.Token(); err != nil {
+			return err
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return err
+	}
+	if !foundData {
+		return errors.New("图片响应缺少 data 字段")
+	}
+	return nil
+}
+
+func (h *Handler) processImageResponseWithUsage(raw []byte, outputFormat, responseFormat, prompt, size string, usageBuilder func([]map[string]any) map[string]any, requestedCounts ...int) (*imageResponsePayload, []string, []map[string]any, error) {
+	h.mu.RLock()
+	store := h.store
+	h.mu.RUnlock()
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		result, copyErr := imageResponsePayloadFromBytes(raw)
+		return result, nil, nil, copyErr
+	}
+	dataRaw := bytes.TrimSpace(payload["data"])
+	if len(dataRaw) == 0 || dataRaw[0] != '[' {
+		result, copyErr := imageResponsePayloadFromBytes(raw)
+		return result, nil, nil, copyErr
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(dataRaw, &items); err != nil {
+		result, copyErr := imageResponsePayloadFromBytes(raw)
+		return result, nil, nil, copyErr
+	}
+	if len(requestedCounts) > 0 && requestedCounts[0] > 0 && len(items) > requestedCounts[0] {
+		items = items[:requestedCounts[0]]
+	}
+	imageURLs := make([]string, 0, len(items))
+	resultImages := make([]map[string]any, 0, len(items))
+	encoded := &imageResponsePayload{}
+	encoded.WriteByte('{')
+	firstField := true
+	for key, value := range payload {
+		if key == "data" || (usageBuilder != nil && key == "usage") {
+			continue
+		}
+		writeRawJSONField(&encoded, &firstField, key, value)
+	}
+	writeRawJSONFieldStart(&encoded, &firstField, "data")
+	encoded.WriteByte('[')
+	for index, itemRaw := range items {
+		if index > 0 {
+			encoded.WriteByte(',')
+		}
+		if store == nil {
+			encoded.Write(itemRaw)
+			continue
+		}
+		var item map[string]json.RawMessage
+		if err := json.Unmarshal(itemRaw, &item); err != nil || item == nil {
+			encoded.Write(itemRaw)
+			continue
+		}
+		originalEncoded := item["b64_json"]
+		bytesData, hasBase64 := decodeImageBase64JSON(originalEncoded)
 		if len(bytesData) == 0 {
-			if link := firstValue(item["url"], ""); link != "" {
-				if data, err := downloadImage(store, link); err == nil {
-					bytesData = data
+			if link := rawJSONString(item["url"]); link != "" {
+				if downloaded, err := downloadImage(store, link); err == nil {
+					bytesData = downloaded
 				}
 			}
 		}
-		if len(bytesData) > 0 && store != nil {
+		replacementBase64 := []byte(nil)
+		if len(bytesData) > 0 {
 			originalData := bytesData
 			bytesData = store.MaybeUpscaleImage(originalData, size)
 			upscaled := len(bytesData) > 0 && len(originalData) > 0 && &bytesData[0] != &originalData[0]
-			extension = admin.ImageExtensionFromBytes(bytesData)
-			metadata := map[string]any{"prompt": prompt, "model": firstValue(item["model"], ""), "revised_prompt": firstValue(item["revised_prompt"], "")}
-			saved, err := store.SaveImageBytes(bytesData, extension, metadata)
+			saved, err := store.SaveImageBytes(bytesData, admin.ImageExtensionFromBytes(bytesData), map[string]any{
+				"prompt": prompt, "model": rawJSONString(item["model"]), "revised_prompt": rawJSONString(item["revised_prompt"]),
+			})
 			if err != nil {
+				_ = encoded.Close()
 				return nil, imageURLs, resultImages, fmt.Errorf("图片存储失败：%w", err)
 			}
 			link := store.ImageAssetURL(saved)
 			imageURLs = append(imageURLs, link)
 			resultImages = append(resultImages, map[string]any{
-				"url": link, "path": firstValue(saved["path"], ""),
-				"revised_prompt": firstValue(item["revised_prompt"], ""),
-				"width":          saved["width"], "height": saved["height"],
+				"url": link, "path": firstValue(saved["path"], ""), "revised_prompt": rawJSONString(item["revised_prompt"]),
+				"width": saved["width"], "height": saved["height"],
 			})
 			if responseFormat == "b64_json" {
-				// 对齐 Python format_image_result：b64_json 交付不暴露内部存储路径。
-				if upscaled || originalEncoded == "" {
-					item["b64_json"] = base64.StdEncoding.EncodeToString(bytesData)
-				}
 				delete(item, "url")
 				delete(item, "path")
+				if upscaled || !hasBase64 {
+					replacementBase64 = bytesData
+					item["b64_json"] = json.RawMessage(`""`)
+				}
 			} else {
-				item["url"] = link
+				linkJSON, _ := json.Marshal(link)
+				item["url"] = linkJSON
 				delete(item, "b64_json")
 				delete(item, "path")
 			}
-			// 当前图片已经完成持久化和响应格式转换，避免下一张图片处理期间继续保留字节缓冲。
-			bytesData = nil
 		}
-		// 无论是没有结果、存储失败还是存储被禁用，单张图片的临时字节都不能跨图片循环继续存活。
+		writeRawJSONItem(&encoded, item, replacementBase64)
 		bytesData = nil
 	}
-	encoded, _ := json.Marshal(payload)
-	payload = nil
+	encoded.WriteByte(']')
+	if usageBuilder != nil {
+		usageJSON, err := json.Marshal(usageBuilder(resultImages))
+		if err != nil {
+			_ = encoded.Close()
+			return nil, imageURLs, resultImages, err
+		}
+		writeRawJSONField(&encoded, &firstField, "usage", usageJSON)
+	}
+	encoded.WriteByte('}')
+	if err := encoded.Err(); err != nil {
+		_ = encoded.Close()
+		return nil, imageURLs, resultImages, err
+	}
 	return encoded, imageURLs, resultImages, nil
+}
+
+func writeRawJSONFieldStart(encoded imageJSONWriter, firstField *bool, key string) {
+	if !*firstField {
+		encoded.WriteByte(',')
+	}
+	*firstField = false
+	keyJSON, _ := json.Marshal(key)
+	encoded.Write(keyJSON)
+	encoded.WriteByte(':')
+}
+
+func writeRawJSONField(encoded imageJSONWriter, firstField *bool, key string, value []byte) {
+	writeRawJSONFieldStart(encoded, firstField, key)
+	encoded.Write(value)
+}
+
+func writeRawJSONItem(encoded imageJSONWriter, item map[string]json.RawMessage, replacementBase64 []byte) {
+	encoded.WriteByte('{')
+	firstField := true
+	wroteBase64 := false
+	for key, value := range item {
+		writeRawJSONFieldStart(encoded, &firstField, key)
+		if key == "b64_json" && replacementBase64 != nil {
+			encoded.WriteString(`"`)
+			encoder := base64.NewEncoder(base64.StdEncoding, encoded)
+			_, _ = encoder.Write(replacementBase64)
+			_ = encoder.Close()
+			encoded.WriteByte('"')
+			wroteBase64 = true
+		} else {
+			encoded.Write(value)
+			if key == "b64_json" {
+				wroteBase64 = true
+			}
+		}
+	}
+	if replacementBase64 != nil && !wroteBase64 {
+		writeRawJSONFieldStart(encoded, &firstField, "b64_json")
+		encoded.WriteByte('"')
+		encoder := base64.NewEncoder(base64.StdEncoding, encoded)
+		_, _ = encoder.Write(replacementBase64)
+		_ = encoder.Close()
+		encoded.WriteByte('"')
+	}
+	encoded.WriteByte('}')
+}
+
+func rawJSONString(raw json.RawMessage) string {
+	var value string
+	if len(raw) == 0 || json.Unmarshal(raw, &value) != nil {
+		return ""
+	}
+	return value
+}
+
+func decodeImageBase64JSON(raw json.RawMessage) ([]byte, bool) {
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return nil, false
+	}
+	encoded := raw[1 : len(raw)-1]
+	if bytes.IndexByte(encoded, '\\') >= 0 {
+		var value string
+		if json.Unmarshal(raw, &value) != nil {
+			return nil, false
+		}
+		decoded, err := base64.StdEncoding.DecodeString(value)
+		return decoded, err == nil && len(decoded) > 0
+	}
+	decoded := make([]byte, base64.StdEncoding.DecodedLen(len(encoded)))
+	length, err := base64.StdEncoding.Decode(decoded, encoded)
+	if err != nil {
+		return nil, false
+	}
+	return decoded[:length], length > 0
 }
 func (h *Handler) normalizePublicImageOutputFormat(model, outputFormat string, stream, edit bool) (string, error) {
 	format := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(outputFormat), "."))

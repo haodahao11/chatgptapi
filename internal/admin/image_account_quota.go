@@ -24,7 +24,25 @@ type ImageAccountQuotaReservation struct {
 	units     int64
 	known     bool
 	held      bool
+	mu        sync.Mutex
+	settling  bool
+	settled   bool
+	released  bool
 	once      sync.Once
+}
+
+// claimSettlement 保证同一个账号额度预留只能完成一次数据库结算。
+func (r *ImageAccountQuotaReservation) claimSettlement() bool {
+	if r == nil {
+		return true
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.settling || r.settled || r.released {
+		return false
+	}
+	r.settling = true
+	return true
 }
 
 func (s *Store) TryReserveImageAccountQuota(account UpstreamAccount, units int64) (*ImageAccountQuotaReservation, bool) {
@@ -104,16 +122,45 @@ func (r *ImageAccountQuotaReservation) Release() {
 	if r == nil || r.store == nil || !r.held {
 		return
 	}
-	r.once.Do(func() {
-		r.store.imageAccountQuotaMu.Lock()
-		defer r.store.imageAccountQuotaMu.Unlock()
-		if remaining := r.store.imageAccountQuotaHeld[r.accountID] - r.units; remaining > 0 {
-			r.store.imageAccountQuotaHeld[r.accountID] = remaining
-		} else {
-			delete(r.store.imageAccountQuotaHeld, r.accountID)
-			r.store.cleanupDeletedImageAccountQuotaLocked(r.accountID)
-		}
-	})
+	r.mu.Lock()
+	if r.released || r.settling || r.settled {
+		r.mu.Unlock()
+		return
+	}
+	r.released = true
+	r.mu.Unlock()
+	r.once.Do(r.releaseHeldQuota)
+}
+
+func (r *ImageAccountQuotaReservation) releaseHeldQuota() {
+	if r == nil || r.store == nil || !r.held {
+		return
+	}
+	r.store.imageAccountQuotaMu.Lock()
+	defer r.store.imageAccountQuotaMu.Unlock()
+	if remaining := r.store.imageAccountQuotaHeld[r.accountID] - r.units; remaining > 0 {
+		r.store.imageAccountQuotaHeld[r.accountID] = remaining
+	} else {
+		delete(r.store.imageAccountQuotaHeld, r.accountID)
+		r.store.cleanupDeletedImageAccountQuotaLocked(r.accountID)
+	}
+}
+
+// completeWithoutQuota 结束失败调用的额度预留，不扣额度并且只释放一次占用。
+func (r *ImageAccountQuotaReservation) completeWithoutQuota() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.released || r.settled {
+		r.mu.Unlock()
+		return
+	}
+	r.settling = false
+	r.settled = true
+	r.released = true
+	r.mu.Unlock()
+	r.once.Do(r.releaseHeldQuota)
 }
 
 // RecordImageAccountResultWithQuota 在一条数据库更新中记录结果、累计计数并结算已返回图片的额度。
@@ -125,13 +172,15 @@ func (s *Store) RecordImageAccountResultWithQuota(accountID string, success bool
 		}
 		return nil
 	}
+	if reservation != nil && !reservation.claimSettlement() {
+		return nil
+	}
 	if !success {
-		defer func() {
-			if reservation != nil {
-				reservation.Release()
-			}
-		}()
-		return s.recordImageAccountFailure(accountID, statusCode, detail, failureCode...)
+		err := s.recordImageAccountFailure(accountID, statusCode, detail, failureCode...)
+		if reservation != nil {
+			reservation.completeWithoutQuota()
+		}
+		return err
 	}
 	if quotaUnits < 0 {
 		quotaUnits = 0
@@ -196,6 +245,16 @@ RETURNING CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER),
 func (s *Store) finishImageAccountQuotaReservation(accountID string, reservation *ImageAccountQuotaReservation, persisted bool, remaining int64, known bool, updatedAt time.Time, blocked bool) {
 	if reservation != nil && (reservation.store != s || !reservation.held) {
 		return
+	}
+	if reservation != nil {
+		reservation.mu.Lock()
+		if reservation.released || reservation.settled {
+			reservation.mu.Unlock()
+			return
+		}
+		reservation.settling = false
+		reservation.settled = true
+		reservation.mu.Unlock()
 	}
 	finish := func() {
 		s.imageAccountQuotaMu.Lock()

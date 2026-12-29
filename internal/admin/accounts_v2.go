@@ -1490,7 +1490,7 @@ func (h *Handler) syncAccountOnce(account *UpstreamAccount) error {
 	}
 	quotaKnown := false
 	quota := float64(0)
-	account.Data["restore_at"] = nil
+	var quotaRestoreAt string
 	if limits, ok := quotaPayload["limits_progress"].([]any); ok {
 		for _, raw := range limits {
 			item, _ := raw.(map[string]any)
@@ -1498,7 +1498,7 @@ func (h *Handler) syncAccountOnce(account *UpstreamAccount) error {
 				quotaKnown = true
 				quota = remaining
 				if reset != "" {
-					account.Data["restore_at"] = reset
+					quotaRestoreAt = reset
 				}
 			}
 		}
@@ -1508,6 +1508,11 @@ func (h *Handler) syncAccountOnce(account *UpstreamAccount) error {
 	}
 	account.Data["quota"] = quota
 	account.Data["image_quota_unknown"] = !quotaKnown
+	if quotaRestoreAt != "" {
+		account.Data["restore_at"] = quotaRestoreAt
+	} else if quotaKnown && quota > 0 {
+		account.Data["restore_at"] = nil
+	}
 	delete(account.Data, "last_quota_estimated_empty_at")
 	accountDisabled := accountText(account.Data, "status") == "禁用" || accountBool(account.Data, "auto_disabled", false)
 	if enabled, exists := account.Data["enabled"].(bool); exists && !enabled {
