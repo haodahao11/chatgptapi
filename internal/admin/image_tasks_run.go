@@ -261,8 +261,8 @@ func (h *Handler) submitImageTask(w http.ResponseWriter, r *http.Request, owner 
 			return
 		}
 	}
-	if !h.tryAcquireImageTaskSlot() {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "image_task_queue_full", "error": "图片任务繁忙，请稍后重试"})
+	if !h.acquireImageTaskSlot(r.Context()) {
+		writeJSON(w, http.StatusRequestTimeout, map[string]string{"code": "request_cancelled", "error": "等待图片任务队列空位时请求已取消"})
 		return
 	}
 	slotHeld = true
@@ -940,6 +940,39 @@ func (h *Handler) saveTaskImage(task map[string]any, prompt string, data []byte,
 	return map[string]any{"url": h.store.ImageAssetURL(saved), "path": savedPath, "b64_json": "", "revised_prompt": revisedPrompt, "width": width, "height": height}, true, nil
 }
 
+func (h *Handler) saveTaskImageWithResponseSlot(task map[string]any, prompt string, data *[]byte, extension, revisedPrompt string) (map[string]any, bool, error) {
+	if data == nil || len(*data) == 0 {
+		return nil, false, errors.New("图片数据为空")
+	}
+	file, err := os.CreateTemp("", "chatgptapi-studio-image-*.tmp")
+	if err != nil {
+		return nil, false, err
+	}
+	path := file.Name()
+	defer os.Remove(path)
+	if _, err := file.Write(*data); err != nil {
+		_ = file.Close()
+		*data = nil
+		return nil, false, err
+	}
+	if err := file.Close(); err != nil {
+		*data = nil
+		return nil, false, err
+	}
+	*data = nil
+	release, err := h.store.AcquireImageResponseProcessingSlot(h.taskContext())
+	if err != nil {
+		return nil, false, err
+	}
+	defer release()
+	processedData, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { processedData = nil }()
+	return h.saveTaskImage(task, prompt, processedData, extension, revisedPrompt)
+}
+
 func releaseOnce(release func()) func() {
 	var once sync.Once
 	return func() {
@@ -1335,7 +1368,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 						}
 						recordAttemptStage("resolving")
 						image := &images[imageIndex]
-						if item, ok, saveErr := h.saveTaskImage(task, prompt, image.Data, extension, prompt); ok {
+						if item, ok, saveErr := h.saveTaskImageWithResponseSlot(task, prompt, &image.Data, extension, prompt); ok {
 							recordAttemptStage("delivering")
 							results = append(results, item)
 							generationSucceeded = true
@@ -1477,12 +1510,60 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				release()
 				break
 			}
+			responseSpool, responseReadErr := os.CreateTemp("", "chatgpt2api-image-response-*.json")
+			responseSpoolPath := ""
+			var responseSize int64
+			if responseReadErr == nil {
+				responseSpoolPath = responseSpool.Name()
+				responseSize, responseReadErr = io.Copy(responseSpool, io.LimitReader(response.Body, (64<<20)+1))
+			}
+			if closeErr := response.Body.Close(); responseReadErr == nil && closeErr != nil {
+				responseReadErr = closeErr
+			}
+			if responseReadErr == nil && responseSize > 64<<20 {
+				responseReadErr = fmt.Errorf("上游响应超过 64MB 限制")
+			}
+			if responseSpool != nil {
+				if closeErr := responseSpool.Close(); responseReadErr == nil && closeErr != nil {
+					responseReadErr = closeErr
+				}
+			}
+			// 上游响应已落盘，先释放账号生成槽位，再等待图片响应处理队列。
+			// 后续 release() 保留作为额度预留和异常路径的兜底清理。
+			for _, releaseSlot := range slotReleases {
+				releaseSlot()
+			}
+			if responseReadErr != nil {
+				if responseSpoolPath != "" {
+					_ = os.Remove(responseSpoolPath)
+				}
+				lastErrorCode, lastError = "response_read_failed", responseReadErr.Error()
+				if target.Account != nil {
+					_ = h.store.RecordImageAccountResultWithQuota(target.Account.ManagementID, false, 502, lastError, 0, quotaReservation, lastErrorCode)
+				}
+				finishAttempt("failed", lastErrorCode, lastError, 502)
+				release()
+				break
+			}
+			releaseResponseProcessing, processingErr := h.store.AcquireImageResponseProcessingSlot(h.taskContext())
+			if processingErr != nil {
+				_ = os.Remove(responseSpoolPath)
+				lastErrorCode, lastError = "request_cancelled", processingErr.Error()
+				finishAttempt("failed", lastErrorCode, lastError, 503)
+				release()
+				break
+			}
 			var payload map[string]any
-			decodeErr := json.NewDecoder(io.LimitReader(response.Body, 64<<20)).Decode(&payload)
-			response.Body.Close()
-			// 上游响应体已经完整读取，账号并发槽位立即可复用。额度预留继续保留到结果结算。
-			for _, releaseSlot := range slotReleases { releaseSlot() }
+			responseFile, decodeErr := os.Open(responseSpoolPath)
+			if decodeErr == nil {
+				decodeErr = json.NewDecoder(io.LimitReader(responseFile, (64<<20)+1)).Decode(&payload)
+				if closeErr := responseFile.Close(); decodeErr == nil && closeErr != nil {
+					decodeErr = closeErr
+				}
+			}
+			_ = os.Remove(responseSpoolPath)
 			if decodeErr != nil {
+				releaseResponseProcessing()
 				lastErrorCode, lastError = "invalid_response", "上游响应不是有效 JSON"
 				if target.Account != nil {
 					_ = h.store.RecordImageAccountResultWithQuota(target.Account.ManagementID, false, 502, lastError, 0, quotaReservation, lastErrorCode)
@@ -1533,6 +1614,7 @@ func (h *Handler) runImageTask(task map[string]any, body []byte, bodyFile, conte
 				}
 				imageBytes = nil
 			}
+			releaseResponseProcessing()
 			items = nil
 			payload = nil
 			attemptSavedCount := len(results) - slotResultStart
@@ -1692,7 +1774,7 @@ func (h *Handler) runResumeImageTask(task map[string]any, timeout time.Duration,
 	results := make([]any, 0, len(images))
 	extension := normalizeImageExtension(textValue(task["output_format"]))
 	for _, image := range images {
-		if saved, ok, saveErr := h.saveTaskImage(task, textValue(task["prompt"]), image.Data, extension, textValue(task["prompt"])); ok {
+		if saved, ok, saveErr := h.saveTaskImageWithResponseSlot(task, textValue(task["prompt"]), &image.Data, extension, textValue(task["prompt"])); ok {
 			results = append(results, saved)
 		} else if saveErr != nil {
 			image.Data = nil

@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -408,8 +409,8 @@ func (h *Handler) serveImageTasks(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "extra_timeout_secs 必须在 5 到 120 秒之间"})
 			return
 		}
-		if !h.tryAcquireImageTaskSlot() {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "image_task_queue_full", "error": "图片任务繁忙，请稍后重试"})
+		if !h.acquireImageTaskSlot(r.Context()) {
+			writeJSON(w, http.StatusRequestTimeout, map[string]string{"code": "request_cancelled", "error": "等待图片任务队列空位时请求已取消"})
 			return
 		}
 		var quotaReservation *QuotaReservation
@@ -524,15 +525,23 @@ func writeImageTaskJSON(w http.ResponseWriter, status int, value any) bool {
 	return err == nil && written == len(encoded)
 }
 
-func (h *Handler) tryAcquireImageTaskSlot() bool {
-	limit := imageTaskWorkersSetting(h.store) + imageTaskQueueSizeSetting(h.store)
-	h.imageTaskSlotMu.Lock()
-	defer h.imageTaskSlotMu.Unlock()
-	if h.imageTaskSlotUsed >= limit {
-		return false
+func (h *Handler) acquireImageTaskSlot(ctx context.Context) bool {
+	for {
+		h.imageTaskSlotMu.Lock()
+		limit := imageTaskWorkersSetting(h.store) + imageTaskQueueSizeSetting(h.store)
+		if h.imageTaskSlotUsed < limit {
+			h.imageTaskSlotUsed++
+			h.imageTaskSlotMu.Unlock()
+			return true
+		}
+		changed := h.imageTaskSlotChanged
+		h.imageTaskSlotMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-changed:
+		}
 	}
-	h.imageTaskSlotUsed++
-	return true
 }
 
 func (h *Handler) releaseImageTaskSlot() {
@@ -540,6 +549,8 @@ func (h *Handler) releaseImageTaskSlot() {
 	if h.imageTaskSlotUsed > 0 {
 		h.imageTaskSlotUsed--
 	}
+	close(h.imageTaskSlotChanged)
+	h.imageTaskSlotChanged = make(chan struct{})
 	h.imageTaskSlotMu.Unlock()
 }
 

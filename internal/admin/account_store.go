@@ -540,9 +540,14 @@ func accountProjectionWithConcurrency(account UpstreamAccount, fallbackConcurren
 	case category == "abnormal":
 		reasonCode, reason = "credentials_unavailable", "AT 已失效，且没有可用 RT，账号无法参与调度"
 	case backendCategory == "limited":
-		if accountText(d, "last_remote_check_event") == "image_rate_limited" {
+		switch accountText(d, "last_remote_check_event") {
+		case "image_quota_local_exhausted":
+			reasonCode, reason = "image_quota_exhausted", "图片额度已在本地扣减至 0，等待恢复时间后同步"
+		case "image_rate_limited":
 			reasonCode, reason = "upstream_rate_limited", "上游图片生成触发限流，预计恢复时间到达后核验；对话仍可使用"
-		} else {
+		case "image_quota_exhausted":
+			reasonCode, reason = "image_quota_exhausted", "上游已确认图片额度用完，等待恢复时间后同步"
+		default:
 			reasonCode, reason = "image_quota_exhausted", "远程确认图片额度已用完"
 		}
 	case remoteResult == "pending":

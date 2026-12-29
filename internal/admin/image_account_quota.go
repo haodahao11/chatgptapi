@@ -12,7 +12,6 @@ type imageAccountQuotaBudget struct {
 	updatedAt time.Time
 	remaining int64
 	known     bool
-	unlimited bool
 	blocked   bool
 }
 
@@ -74,8 +73,6 @@ func (s *Store) TryReserveImageAccountQuotaUpTo(account UpstreamAccount, units i
 	if !known && quota == 0 && accountText(account.Data, "last_quota_estimated_empty_at") != "" {
 		known = true
 	}
-	plan := strings.ToLower(normalizeAccountType(accountText(account.Data, "type")))
-	unlimited := !known && (plan == "pro" || plan == "prolite")
 	updatedAt, _ := time.Parse(time.RFC3339Nano, account.UpdatedAt)
 
 	s.imageAccountQuotaMu.Lock()
@@ -91,7 +88,7 @@ func (s *Store) TryReserveImageAccountQuotaUpTo(account UpstreamAccount, units i
 	}
 	budget, exists := s.imageAccountQuotaBudget[accountID]
 	if !exists || updatedAt.After(budget.updatedAt) {
-		budget = imageAccountQuotaBudget{updatedAt: updatedAt, remaining: quota, known: known, unlimited: unlimited}
+		budget = imageAccountQuotaBudget{updatedAt: updatedAt, remaining: quota, known: known}
 	}
 	if budget.blocked {
 		return nil, 0, false
@@ -106,11 +103,6 @@ func (s *Store) TryReserveImageAccountQuotaUpTo(account UpstreamAccount, units i
 		if reservedUnits > available {
 			reservedUnits = available
 		}
-	} else if !budget.unlimited {
-		if held > 0 {
-			return nil, 0, false
-		}
-		reservedUnits = 1
 	}
 	s.imageAccountQuotaBudget[accountID] = budget
 	s.imageAccountQuotaHeld[accountID] = held + reservedUnits
@@ -194,8 +186,8 @@ func (s *Store) RecordImageAccountResultWithQuota(accountID string, success bool
 	}
 	now := time.Now()
 	stamp := now.UTC().Format(time.RFC3339Nano)
-	const statement = `UPDATE upstream_accounts
-SET data=json_set(
+const statement = `UPDATE upstream_accounts
+SET data=json_patch(json_set(
   data,
   '$.last_used_at', ?,
   '$.success', CAST(COALESCE(json_extract(data,'$.success'),0) AS INTEGER)+1,
@@ -212,7 +204,20 @@ SET data=json_set(
       CASE WHEN CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER) > 0 THEN 0 ELSE 1 END)=0 THEN 0
     ELSE 1
   END
-), updated_at=?
+), CASE
+  WHEN ? > 0 AND ? = 1
+    AND CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER) <= ?
+    AND COALESCE(json_extract(data,'$.status'),'正常') NOT IN ('禁用','异常')
+  THEN json_object(
+    'status','限流',
+    'cooldown_reason','image_quota_exhausted',
+    'status_reason_code','image_quota_exhausted',
+    'status_reason','图片额度已用完，等待恢复时间后同步',
+    'last_remote_check_event','image_quota_local_exhausted',
+    'image_quota_sync_required',json('true')
+  )
+  ELSE '{}'
+END), updated_at=?
 WHERE management_id=?
 RETURNING CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER),
           COALESCE(CAST(json_extract(data,'$.image_quota_unknown') AS INTEGER),1), updated_at,
@@ -226,7 +231,8 @@ RETURNING CAST(COALESCE(json_extract(data,'$.quota'),0) AS INTEGER),
 	var updatedAtText string
 	var exhausted int
 	err := s.db.QueryRow(statement,
-		now.Unix(), quotaUnits, quotaKnown, quotaUnits, quotaUnits, quotaKnown, stamp, accountID, quotaUnits,
+		now.Unix(), quotaUnits, quotaKnown, quotaUnits, quotaUnits, quotaKnown,
+		quotaUnits, quotaKnown, quotaUnits, stamp, accountID, quotaUnits,
 	).Scan(&remaining, &unknown, &updatedAtText, &exhausted)
 	if err == nil {
 		updatedAt, _ := time.Parse(time.RFC3339Nano, updatedAtText)

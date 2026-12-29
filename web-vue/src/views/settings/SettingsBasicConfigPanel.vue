@@ -56,9 +56,9 @@
           <SettingsNumberInput :field="imageAccountConcurrencyField" />
         </FormField>
 
-        <FormField label="图片任务 worker 并发">
+        <FormField label="图片任务并发数（Worker）">
           <template #label-extra>
-            <HelpTip text="控制异步图片任务同时执行的数量，默认 16，范围 1–64。保存后立即生效，正在执行的任务不会中断。" />
+            <HelpTip text="控制异步图片任务同时执行的数量，默认 16，范围 1–256。保存后立即生效，正在执行的任务不会中断。" />
           </template>
           <SettingsNumberInput :field="imageTaskWorkersField" />
         </FormField>
@@ -70,11 +70,25 @@
           <SettingsNumberInput :field="imageMaxNField" />
         </FormField>
 
-        <FormField label="图片任务排队上限">
+        <FormField label="图片任务排队数量">
           <template #label-extra>
-            <HelpTip text="控制异步图片任务等待队列的最大数量，默认 256，范围 1–1024。保存后立即生效，缩小时不会删除已有任务，超出后返回繁忙提示。" />
+            <HelpTip text="控制异步图片任务等待队列的最大数量，默认 256，范围 1–1024。保存后立即生效，缩小时不会删除已有任务，队列满时请求等待空位，客户端取消后停止等待。" />
           </template>
           <SettingsNumberInput :field="imageTaskQueueSizeField" />
+        </FormField>
+
+        <FormField label="图片响应处理并发">
+          <template #label-extra>
+            <HelpTip text="限制工作台和 API 返回图片后的解析、解码及存储并发，不限制上游图片生成。默认 16，范围 1–256；保存后立即生效。" />
+          </template>
+          <SettingsNumberInput :field="imageResponseProcessingConcurrencyField" />
+        </FormField>
+
+        <FormField label="图片响应处理排队数量">
+          <template #label-extra>
+            <HelpTip text="限制等待图片响应处理的 FIFO 队列容量，默认 256，范围 1–4096。队列满后请求继续等待入队，等待期间可取消。" />
+          </template>
+          <SettingsNumberInput :field="imageResponseProcessingQueueSizeField" />
         </FormField>
 
         <FormField label="账号批量任务并发">
@@ -162,6 +176,8 @@ const props = defineProps<{
   imageAccountConcurrencyField: NumberSettingField
   imageTaskWorkersField: NumberSettingField
   imageTaskQueueSizeField: NumberSettingField
+  imageResponseProcessingConcurrencyField: NumberSettingField
+  imageResponseProcessingQueueSizeField: NumberSettingField
   threadTokensField: NumberSettingField
   imageMaxNField: NumberSettingField
   accountProcessingConcurrencyField: NumberSettingField

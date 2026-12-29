@@ -354,7 +354,7 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 	if target.Email != "" {
 		done("account_selected", "已选择账号", "已选择上游账号", target.Email)
 	}
-	processed, images, resultImages, processErr := h.processUpstreamImageResponse(&response, outputFormat, responseFormat, prompt, size, effectiveN, func(results []map[string]any) map[string]any {
+	processed, images, resultImages, releaseImageResponseProcessing, processErr := h.processImageResponseBounded(r.Context(), &response, outputFormat, responseFormat, prompt, size, effectiveN, func(results []map[string]any) map[string]any {
 		return imageUsagePayload(prompt, model, toInt(response.Meta["input_image_tokens"], 0), results, quality)
 	})
 	response.Body = nil
@@ -388,6 +388,7 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 		return
 	}
 	defer processed.Close()
+	defer releaseImageResponseProcessing()
 	if len(images) == 0 {
 		message := "上游响应未返回图片结果"
 		if len(targetReservations) == 0 {
@@ -662,7 +663,7 @@ func (h *Handler) streamImageRequestByUnit(w http.ResponseWriter, r *http.Reques
 		}
 		return
 	}
-	processed, images, resultImages, processErr := h.processUpstreamImageResponse(&response, outputFormat, responseFormat, prompt, size, toInt(requestMeta["n"], 1), nil)
+	processed, images, resultImages, releaseImageResponseProcessing, processErr := h.processImageResponseBounded(r.Context(), &response, outputFormat, responseFormat, prompt, size, toInt(requestMeta["n"], 1), nil)
 	response.Body = nil
 	response.Images = nil
 	callMeta["result_images"] = resultImages
@@ -692,6 +693,7 @@ func (h *Handler) streamImageRequestByUnit(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer processed.Close()
+	defer releaseImageResponseProcessing()
 	if len(images) == 0 {
 		releaseImageForwardTargets(targetReservations)
 		message := "上游响应未返回图片结果"
@@ -871,6 +873,101 @@ func (h *Handler) processUpstreamImageResponse(response *upstreamResponse, outpu
 		return h.processImageResponseWithUsage(response.Body, outputFormat, responseFormat, prompt, size, usageBuilder, requestedCount)
 	}
 	return h.processChatGPTImageResults(response.Images, firstValue(response.ImagePrompt, prompt), responseFormat, size, requestedCount, usageBuilder)
+}
+
+type spooledImageResult struct {
+	path string
+	mime string
+	url  string
+}
+
+// processImageResponseBounded 把等待中的上游图片数据暂存到磁盘，再进入共享解析队列。
+func (h *Handler) processImageResponseBounded(ctx context.Context, response *upstreamResponse, outputFormat, responseFormat, prompt, size string, requestedCount int, usageBuilder func([]map[string]any) map[string]any) (*imageResponsePayload, []string, []map[string]any, func(), error) {
+	if response == nil {
+		return nil, nil, nil, nil, errors.New("图片上游响应为空")
+	}
+	cleanupPaths := []string{}
+	defer func() {
+		for _, path := range cleanupPaths {
+			_ = os.Remove(path)
+		}
+	}()
+	writeTemp := func(data []byte) (string, error) {
+		file, err := os.CreateTemp("", "chatgptapi-image-response-*.tmp")
+		if err != nil {
+			return "", err
+		}
+		path := file.Name()
+		cleanupPaths = append(cleanupPaths, path)
+		if _, err := file.Write(data); err != nil {
+			_ = file.Close()
+			return "", err
+		}
+		if err := file.Close(); err != nil {
+			return "", err
+		}
+		return path, nil
+	}
+	bodyPath := ""
+	if len(response.Body) > 0 {
+		path, err := writeTemp(response.Body)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		bodyPath = path
+		response.Body = nil
+	}
+	spooledImages := make([]spooledImageResult, len(response.Images))
+	for index := range response.Images {
+		image := &response.Images[index]
+		if len(image.Data) == 0 {
+			continue
+		}
+		path, err := writeTemp(image.Data)
+		if err != nil {
+			response.Images = nil
+			return nil, nil, nil, nil, err
+		}
+		spooledImages[index] = spooledImageResult{path: path, mime: image.Mime, url: image.URL}
+		image.Data = nil
+	}
+	response.Images = nil
+	release, err := h.store.AcquireImageResponseProcessingSlot(ctx)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	if ctx.Err() != nil {
+		release()
+		return nil, nil, nil, nil, ctx.Err()
+	}
+	if bodyPath != "" {
+		response.Body, err = os.ReadFile(bodyPath)
+		if err != nil {
+			release()
+			return nil, nil, nil, nil, err
+		}
+	}
+	if len(spooledImages) > 0 {
+		response.Images = make([]chatgpt.ImageResult, len(spooledImages))
+		for index, item := range spooledImages {
+			response.Images[index].Mime = item.mime
+			response.Images[index].URL = item.url
+			if item.path != "" {
+				response.Images[index].Data, err = os.ReadFile(item.path)
+				if err != nil {
+					response.Images = nil
+					release()
+					return nil, nil, nil, nil, err
+				}
+			}
+		}
+	}
+	processed, images, results, processErr := h.processUpstreamImageResponse(response, outputFormat, responseFormat, prompt, size, requestedCount, usageBuilder)
+	if processErr != nil {
+		release()
+		return nil, images, results, nil, processErr
+	}
+	return processed, images, results, release, nil
 }
 
 func (h *Handler) processChatGPTImageResults(results []chatgpt.ImageResult, prompt, responseFormat, size string, requestedCount int, usageBuilder func([]map[string]any) map[string]any) (*imageResponsePayload, []string, []map[string]any, error) {

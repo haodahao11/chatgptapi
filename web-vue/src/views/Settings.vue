@@ -52,6 +52,8 @@
               :image-account-concurrency-field="imageAccountConcurrencyField"
               :image-task-workers-field="imageTaskWorkersField"
               :image-task-queue-size-field="imageTaskQueueSizeField"
+              :image-response-processing-concurrency-field="imageResponseProcessingConcurrencyField"
+              :image-response-processing-queue-size-field="imageResponseProcessingQueueSizeField"
               :thread-tokens-field="threadTokensField"
               :image-max-n-field="imageMaxNField"
               :account-processing-concurrency-field="accountProcessingConcurrencyField"
@@ -580,6 +582,22 @@ const imageTaskQueueSizeField = useNumberSettingField(
     localSettings.value.image_task_queue_size = value
   },
   { integer: true, metadata: () => fieldMetadata('image_task_queue_size') },
+)
+const imageResponseProcessingConcurrencyField = useNumberSettingField(
+  () => localSettings.value?.image_response_processing_concurrency,
+  (value) => {
+    if (!localSettings.value) return
+    localSettings.value.image_response_processing_concurrency = value
+  },
+  { integer: true, metadata: () => fieldMetadata('image_response_processing_concurrency') },
+)
+const imageResponseProcessingQueueSizeField = useNumberSettingField(
+  () => localSettings.value?.image_response_processing_queue_size,
+  (value) => {
+    if (!localSettings.value) return
+    localSettings.value.image_response_processing_queue_size = value
+  },
+  { integer: true, metadata: () => fieldMetadata('image_response_processing_queue_size') },
 )
 const threadTokensField = useNumberSettingField(
   () => localSettings.value?.thread_tokens,

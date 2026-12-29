@@ -28,7 +28,7 @@ func (s *Store) recordImageAccountFailure(accountID string, statusCode int, deta
 		return nil
 	}
 	rateLimited := statusCode == 429 || isRateLimitedOutcomeCode(code)
-	if statusCode == 429 {
+	if statusCode == 429 && code != "image_quota_exhausted" {
 		code = "rate_limited"
 	} else if code == "insufficient_quota" || code == "quota_exhausted" {
 		code = "image_quota_exhausted"
@@ -58,19 +58,33 @@ func (s *Store) recordImageAccountFailure(accountID string, statusCode int, deta
 	  '$.status', '异常', '$.status_reason_code', 'auth_invalid', '$.status_reason', '账号认证失败')`
 	} else if code == "image_quota_exhausted" || code == "rate_limited" || code == "file_upload_throttled" {
 		seconds := parseCooldownSeconds(detail, 60)
+		if code == "image_quota_exhausted" && seconds <= 0 {
+			seconds = 60
+		}
 		resetAt := now + int64(seconds)
+		if code == "image_quota_exhausted" {
+			if upstreamReset, ok := parseQuotaResetTime(detail, nowTime); ok {
+				resetAt = upstreamReset.Unix()
+			}
+		}
 		statusReason := "上游限流"
 		quotaExpr := `json_extract(data,'$.quota')`
 		unknownExpr := `json_extract(data,'$.image_quota_unknown')`
+		syncRequiredExpr := ""
 		if code == "image_quota_exhausted" {
 			quotaExpr = `0`
 			unknownExpr = `0`
 			statusReason = "图片额度已用尽"
+			syncRequiredExpr = `, '$.image_quota_sync_required', json('true')`
+		}
+		lastCheckEvent := "image_rate_limited"
+		if code == "image_quota_exhausted" {
+			lastCheckEvent = "image_quota_exhausted"
 		}
 		dataExpr = `json_set(` + dataExpr + `,
   '$.status', '限流', '$.cooldown_until', ?, '$.restore_at', ?,
-  '$.cooldown_reason', ?, '$.status_reason_code', ?, '$.last_remote_check_event', 'image_rate_limited',
-  '$.status_reason', ?, '$.quota', ` + quotaExpr + `, '$.image_quota_unknown', ` + unknownExpr + `)`
+	  '$.cooldown_reason', ?, '$.status_reason_code', ?, '$.last_remote_check_event', '` + lastCheckEvent + `',
+	  '$.status_reason', ?, '$.quota', ` + quotaExpr + `, '$.image_quota_unknown', ` + unknownExpr + syncRequiredExpr + `)`
 		args = append(args, resetAt, resetAt, code, code, statusReason)
 	} else if policy.VerifyAccount {
 		// 未确认账号失效的临时错误只进入远程核验，不把账号永久改为异常。
@@ -214,6 +228,7 @@ func (s *Store) MarkAccountQuotaCooldown(accountID string, until time.Time, deta
 	account.Data["status_reason_code"] = "image_quota_exhausted"
 	account.Data["status_reason"] = "图片额度已用尽"
 	account.Data["restore_at"] = beijingTimestamp(until)
+	account.Data["last_remote_check_event"] = "image_quota_exhausted"
 	account.Data["quota"] = 0
 	account.Data["image_quota_unknown"] = false
 	account.Data["image_quota_sync_required"] = true

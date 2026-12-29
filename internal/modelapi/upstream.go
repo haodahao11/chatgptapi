@@ -462,7 +462,7 @@ func (h *Handler) forwardWithFailoverTrackedLimit(ctx context.Context, method, p
 					if image && errorCode == "account_quota_exhausted" {
 						h.markImageTargetQuotaSyncRequired(target)
 					}
-					h.recordTargetResult(target, false, statusCode, err.Error())
+					h.recordTargetResult(target, false, statusCode, err.Error(), errorCode)
 					lastErr = err
 					appendAttempt(target, started, "failed", statusCode, err.Error(), errorCode)
 					if statusCode == http.StatusBadRequest && !retryConversationAccountFailure(err) {
@@ -487,7 +487,7 @@ func (h *Handler) forwardWithFailoverTrackedLimit(ctx context.Context, method, p
 						return upstreamResponse{}, target, ctx.Err(), attempts
 					}
 					statusCode, _, errorCode, message := imageProtocolError(convertErr)
-					h.recordTargetResult(target, false, statusCode, message)
+					h.recordTargetResult(target, false, statusCode, message, errorCode)
 					lastErr = convertErr
 					appendAttempt(target, started, "failed", statusCode, message, errorCode)
 					if statusCode == http.StatusBadRequest && !retryConversationAccountFailure(convertErr) {
@@ -510,7 +510,7 @@ func (h *Handler) forwardWithFailoverTrackedLimit(ctx context.Context, method, p
 				if statusCode > 0 {
 					errorCode = fmt.Sprintf("http_%d", statusCode)
 				}
-				h.recordTargetResult(target, false, statusCode, err.Error())
+				h.recordTargetResult(target, false, statusCode, err.Error(), errorCode)
 				lastErr = err
 				appendAttempt(target, started, "failed", statusCode, err.Error(), errorCode)
 				continue
@@ -522,8 +522,13 @@ func (h *Handler) forwardWithFailoverTrackedLimit(ctx context.Context, method, p
 				appendAttempt(target, started, "success", response.Status, "", "")
 				return response, target, nil, attempts
 			}
-			h.recordTargetResult(target, false, response.Status, string(response.Body))
-			if image && response.Status == http.StatusTooManyRequests {
+			detail := string(response.Body)
+			failureCode := ""
+			if image && response.Status == http.StatusTooManyRequests && isImageQuotaExhaustedResponse(detail) {
+				failureCode = "image_quota_exhausted"
+			}
+			h.recordTargetResult(target, false, response.Status, detail, failureCode)
+			if image && response.Status == http.StatusTooManyRequests && failureCode != "image_quota_exhausted" {
 				h.markImageTargetRateLimited(target, response.Header.Get("Retry-After"))
 			}
 			lastErr = fmt.Errorf("上游返回 HTTP %d: %s", response.Status, truncate(string(response.Body), 300))
@@ -693,7 +698,7 @@ func (h *Handler) limitImageTargetAttempts(targets []upstreamTarget) []upstreamT
 	return h.limitTargetAttempts(targets, true)
 }
 
-func (h *Handler) recordTargetResult(target upstreamTarget, success bool, statusCode int, detail string) {
+func (h *Handler) recordTargetResult(target upstreamTarget, success bool, statusCode int, detail string, failureCode ...string) {
 	if target.Account == nil {
 		return
 	}
@@ -705,10 +710,24 @@ func (h *Handler) recordTargetResult(target upstreamTarget, success bool, status
 		if success && target.imageQuotaReservation != nil {
 			quotaUnits = target.imageQuotaUnits
 		}
-		if err := store.RecordImageAccountResultWithQuota(target.Account.ManagementID, success, statusCode, detail, quotaUnits, target.imageQuotaReservation); err != nil {
+		if err := store.RecordImageAccountResultWithQuota(target.Account.ManagementID, success, statusCode, detail, quotaUnits, target.imageQuotaReservation, failureCode...); err != nil {
 			logging.Errorf("更新上游账号调用结果失败：%v", err)
 		}
 	}
+}
+
+func isImageQuotaExhaustedResponse(detail string) bool {
+	lower := strings.ToLower(detail)
+	for _, marker := range []string{
+		"image_quota_exhausted", "insufficient_quota", "quota_exhausted", "quota exhausted",
+		"no image generation quota", "image generation quota is exhausted", "image quota exhausted",
+		"图片额度已用尽", "图片生成额度已用完", "图片额度不足",
+	} {
+		if strings.Contains(lower, strings.ToLower(marker)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Handler) recordImageTargetResult(target upstreamTarget, success bool, statusCode int, detail string, image bool, consumedUnits ...int64) {
@@ -880,7 +899,7 @@ func (h *Handler) forwardImageEditFileTrackedLimit(ctx context.Context, path, bo
 				if statusCode == 0 {
 					statusCode = statusCodeFromError(err)
 				}
-				h.recordTargetResult(target, false, statusCode, err.Error())
+			h.recordTargetResult(target, false, statusCode, err.Error(), errorCode)
 				lastErr = err
 				appendAttempt(target, started, "failed", statusCode, err.Error(), errorCode)
 				if statusCode == http.StatusBadRequest {
@@ -892,8 +911,13 @@ func (h *Handler) forwardImageEditFileTrackedLimit(ctx context.Context, path, bo
 				appendAttempt(target, started, "success", response.Status, "", "")
 				return response, target, nil, attempts
 			}
-			h.recordTargetResult(target, false, response.Status, string(response.Body))
-			if response.Status == http.StatusTooManyRequests {
+		detail := string(response.Body)
+		failureCode := ""
+		if response.Status == http.StatusTooManyRequests && isImageQuotaExhaustedResponse(detail) {
+			failureCode = "image_quota_exhausted"
+		}
+		h.recordTargetResult(target, false, response.Status, detail, failureCode)
+		if response.Status == http.StatusTooManyRequests && failureCode != "image_quota_exhausted" {
 				h.markImageTargetRateLimited(target, response.Header.Get("Retry-After"))
 			}
 			lastErr = fmt.Errorf("上游返回 HTTP %d: %s", response.Status, truncate(string(response.Body), 300))

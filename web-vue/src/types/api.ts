@@ -84,6 +84,8 @@ export interface Settings {
   image_account_concurrency: number
   image_task_workers: number
   image_task_queue_size: number
+  image_response_processing_concurrency: number
+  image_response_processing_queue_size: number
   thread_tokens: number
   image_max_n: number
   gif_models: string[]

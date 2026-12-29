@@ -21,7 +21,7 @@ const defaultSettingsJSON = `{
   "image_cleanup_interval_minutes": 30, "log_cleanup_interval_minutes": 30,
   "console_request_timeout_secs": 600, "image_poll_timeout_secs": 60, "image_stream_timeout_secs": 80,
   "image_poll_initial_wait_secs": 5.0, "image_poll_interval_secs": 5.0,
-  "image_account_concurrency": 1, "thread_tokens": 120, "image_task_workers": 16, "image_task_queue_size": 256, "image_max_n": 4,
+  "image_account_concurrency": 1, "thread_tokens": 120, "image_task_workers": 16, "image_task_queue_size": 256, "image_response_processing_concurrency": 16, "image_response_processing_queue_size": 256, "image_max_n": 4,
   "gif_models": ["gpt-image-2.6", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"], "account_processing_concurrency": 30,
   "image_account_retry_enabled": true, "image_upscale_enabled": false,
   "image_resolution_2k_enabled": false, "image_resolution_4k_enabled": false,
@@ -207,8 +207,10 @@ var numericSettingSpecs = map[string]numericSettingSpec{
 	"image_poll_initial_wait_secs":              {Min: 0.0, Max: 60.0, Unit: "seconds"},
 	"image_poll_interval_secs":                  {Min: 0.5, Max: 60.0, Unit: "seconds"},
 	"image_account_concurrency":                 {Min: 1, Max: 10},
-	"image_task_workers":                        {Min: 1, Max: 64},
+	"image_task_workers":                        {Min: 1, Max: 256},
 	"image_task_queue_size":                     {Min: 1, Max: 1024},
+	"image_response_processing_concurrency": {Min: 1, Max: 256},
+	"image_response_processing_queue_size":  {Min: 1, Max: 4096},
 	"thread_tokens":                             {Min: 1},
 	"image_max_n":                               {Min: 1, Max: 99},
 	"account_processing_concurrency":            {Min: 1, Max: 100},
@@ -342,6 +344,7 @@ func (s *Store) saveStoredSettings(settings map[string]any) error {
 		s.settingsMu.Lock()
 		s.settingsCache = nil
 		s.settingsMu.Unlock()
+		s.notifyImageResponseProcessingSettingsChanged()
 		s.userAPIModelMu.Lock()
 		s.userAPIModelCache = nil
 		s.userAPIModelMu.Unlock()
@@ -350,7 +353,7 @@ func (s *Store) saveStoredSettings(settings map[string]any) error {
 }
 
 func validateSettingsPatch(patch map[string]any) error {
-	allowed := map[string]bool{"revision": true, "proxy_runtime": true, "base_url": true, "refresh_account_interval_minute": true, "image_retention_hours": true, "log_retention_hours": true, "image_cleanup_interval_minutes": true, "log_cleanup_interval_minutes": true, "console_request_timeout_secs": true, "image_poll_timeout_secs": true, "image_stream_timeout_secs": true, "image_poll_initial_wait_secs": true, "image_poll_interval_secs": true, "image_account_concurrency": true, "thread_tokens": true, "image_task_workers": true, "image_task_queue_size": true, "image_max_n": true, "gif_models": true, "account_processing_concurrency": true, "image_account_retry_enabled": true, "image_upscale_enabled": true, "image_resolution_2k_enabled": true, "image_resolution_4k_enabled": true, "image_upscale_engine": true, "image_max_account_attempts": true, "image_policy_cooldown_enabled": true, "image_policy_violation_threshold": true, "image_policy_cooldown_minutes": true, "image_remove_conversation_after_result": true, "image_settle_enabled": true, "image_settle_secs": true, "auto_remove_invalid_accounts": true, "auto_remove_rate_limited_accounts": true, "log_levels": true, "global_system_prompt": true, "sensitive_words": true, "ai_review": true, "image_storage": true, "genbox_push": true, "third_party_apps": true, "chat_completion_cache": true}
+	allowed := map[string]bool{"revision": true, "proxy_runtime": true, "base_url": true, "refresh_account_interval_minute": true, "image_retention_hours": true, "log_retention_hours": true, "image_cleanup_interval_minutes": true, "log_cleanup_interval_minutes": true, "console_request_timeout_secs": true, "image_poll_timeout_secs": true, "image_stream_timeout_secs": true, "image_poll_initial_wait_secs": true, "image_poll_interval_secs": true, "image_account_concurrency": true, "thread_tokens": true, "image_task_workers": true, "image_task_queue_size": true, "image_response_processing_concurrency": true, "image_response_processing_queue_size": true, "image_max_n": true, "gif_models": true, "account_processing_concurrency": true, "image_account_retry_enabled": true, "image_upscale_enabled": true, "image_resolution_2k_enabled": true, "image_resolution_4k_enabled": true, "image_upscale_engine": true, "image_max_account_attempts": true, "image_policy_cooldown_enabled": true, "image_policy_violation_threshold": true, "image_policy_cooldown_minutes": true, "image_remove_conversation_after_result": true, "image_settle_enabled": true, "image_settle_secs": true, "auto_remove_invalid_accounts": true, "auto_remove_rate_limited_accounts": true, "log_levels": true, "global_system_prompt": true, "sensitive_words": true, "ai_review": true, "image_storage": true, "genbox_push": true, "third_party_apps": true, "chat_completion_cache": true}
 	for key := range patch {
 		if !allowed[key] {
 			return fmt.Errorf("不支持的设置字段：%s", key)

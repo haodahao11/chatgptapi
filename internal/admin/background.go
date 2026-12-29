@@ -153,6 +153,11 @@ func (h *Handler) runAccountLifecycle() {
 		}
 		// 限流账号定时同步，恢复后自动转回正常状态。
 		if status == "限流" {
+			// 已知图片额度归零时保留上游给出的恢复时间，到期后再远程核验，
+			// 避免在恢复窗口内按巡检周期重复请求上游。
+			if restoreAt := accountNumericTimestamp(account.Data, "restore_at"); restoreAt > now {
+				return nil
+			}
 			_ = h.syncAccount(&account)
 		}
 		return nil

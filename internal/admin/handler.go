@@ -54,6 +54,7 @@ type Handler struct {
 	imageTaskWorkers        sync.WaitGroup
 	imageTaskSlotMu         sync.Mutex
 	imageTaskSlotUsed       int
+	imageTaskSlotChanged    chan struct{}
 	imageTaskRunMu          sync.Mutex
 	imageTaskRunning        int
 	imageTaskRunChanged     chan struct{}
@@ -72,11 +73,11 @@ func NewHandler(store *Store, adminKey string, updateModels func([]string) error
 		store: store, adminKey: adminKey, startedAt: time.Now(), updateModel: updateModels,
 		requestLimiter: NewRequestLimiter(store),
 		progress:       map[string]map[string]any{}, progressAt: map[string]time.Time{}, oauth: map[string]oauthSession{},
-		imageTaskQueue: make(chan func(), 1088), imageTaskRunChanged: make(chan struct{}),
+		imageTaskQueue: make(chan func(), 1088), imageTaskRunChanged: make(chan struct{}), imageTaskSlotChanged: make(chan struct{}),
 		imageTaskContext: context.Background(),
 	}
 	handler.accountProcessingCond = sync.NewCond(&handler.accountProcessingMu)
-	for worker := 0; worker < 64; worker++ {
+	for worker := 0; worker < 256; worker++ {
 		handler.imageTaskWorkers.Add(1)
 		go func() {
 			defer handler.imageTaskWorkers.Done()
@@ -112,12 +113,16 @@ func (h *Handler) notifyImageTaskSettingsChanged() {
 	close(h.imageTaskRunChanged)
 	h.imageTaskRunChanged = make(chan struct{})
 	h.imageTaskRunMu.Unlock()
+	h.imageTaskSlotMu.Lock()
+	close(h.imageTaskSlotChanged)
+	h.imageTaskSlotChanged = make(chan struct{})
+	h.imageTaskSlotMu.Unlock()
 }
 
 func imageTaskWorkersSetting(store *Store) int {
 	if store != nil {
 		if value := toInt(store.PublicSettings()["image_task_workers"], 16); value >= 1 {
-			return min(value, 64)
+			return min(value, 256)
 		}
 	}
 	return positiveEnvInt("CHATGPT2API_IMAGE_TASK_WORKERS", 16)

@@ -37,6 +37,11 @@ type Store struct {
 	imageAccountQuotaDeleted map[string]bool
 	imageSlotWaitMu          sync.Mutex
 	imageSlotWaitCh          chan struct{}
+	imageResponseProcessingMu      sync.Mutex
+	imageResponseProcessingChanged chan struct{}
+	imageResponseProcessingWaiters []*imageResponseProcessingWaiter
+	imageResponseProcessingAdmissionWaiters []*imageResponseProcessingWaiter
+	imageResponseProcessingActive  int
 	userKeyConcurrencyMu     sync.Mutex
 	userKeyConcurrency       map[string]int64
 	userKeyPolicyMu          sync.Mutex

@@ -1,6 +1,14 @@
 # ChatGPTAPI Go
 
-Current release **v3.3.85**. This release fixes a Go pointer-type error in image API response encoding so CI verification and Docker image publishing can proceed. This release aligns account concurrency-slot scheduling between Studio and the API, and rejects requests at API admission when a user key exceeds its concurrency limit. Account failures are counted only when an error is attributable to the upstream account. Content-policy refusals, invalid image input, unsupported models, text-only upstream replies, request validation, a full queue, unavailable accounts, client cancellations, and local image-delivery errors do not increment account failures. HTTP 429 and exhausted quotas keep their existing cooldown and recovery handling without incrementing failures. This release also reclaims image-quota budget records after account deletion or token rotation, while retaining reservations until in-flight requests settle. Startup and periodic maintenance remove OAuth sessions and account-operation progress after their existing expiration periods. HTTP clients for candidate accounts are initialized only when an account is attempted. Image-edit requests are replayed from temporary files to avoid loading the full request body into memory again. The dashboard aggregates account statistics incrementally instead of loading every account record at once.
+Current release **v3.3.86**. This release adds independent concurrency and queue settings for image-response processing, defaulting to 16 processors and 256 queued items. Upstream image responses are spooled to temporary files before bounded parsing and storage to reduce peak memory use. The image-task worker limit is now 256, and requests wait for task-queue capacity with client cancellation supported. Known image quota reaching zero now places the account on cooldown until recovery synchronization. Unknown-quota accounts remain eligible under their per-account concurrency slots and are limited only after upstream exhaustion is confirmed.
+
+## 3.3.86 release notes
+
+- Add independent image-response processing concurrency and queue settings, defaulting to 16 and 256.
+- Spool upstream image responses to temporary files before bounded parsing and storage, then clean them up on success or failure.
+- Raise the configurable image-task worker range to 1–256. Requests wait for queue capacity and stop waiting when the client cancels.
+- Mark accounts as limited when known image quota reaches zero, preserve the recovery time, and make them eligible again after synchronization confirms quota is available.
+- Keep unknown-quota accounts in candidate scheduling under their account concurrency limits. Mark them exhausted only after upstream confirmation.
 
 ## 3.3.82 release notes
 

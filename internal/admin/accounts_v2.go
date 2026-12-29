@@ -1514,6 +1514,7 @@ func (h *Handler) syncAccountOnce(account *UpstreamAccount) error {
 		account.Data["restore_at"] = nil
 	}
 	delete(account.Data, "last_quota_estimated_empty_at")
+	quotaSyncRequired := accountBool(account.Data, "image_quota_sync_required", false)
 	accountDisabled := accountText(account.Data, "status") == "禁用" || accountBool(account.Data, "auto_disabled", false)
 	if enabled, exists := account.Data["enabled"].(bool); exists && !enabled {
 		accountDisabled = true
@@ -1521,6 +1522,15 @@ func (h *Handler) syncAccountOnce(account *UpstreamAccount) error {
 	if !accountDisabled {
 		account.Data["status"] = "正常"
 		if quotaKnown && quota <= 0 {
+			account.Data["status"] = "限流"
+		} else if quotaKnown && quota > 0 {
+			// 额度同步已确认恢复时，清除旧的冷却截止时间，避免状态正常后仍被候选过滤。
+			delete(account.Data, "cooldown_until")
+			delete(account.Data, "cooldown_reason")
+			delete(account.Data, "status_reason_code")
+			delete(account.Data, "status_reason")
+		} else if quotaSyncRequired {
+			// 恢复核验没有拿到额度数据时，不能把已确认耗尽的账号重新放回候选池。
 			account.Data["status"] = "限流"
 		}
 	}
@@ -1531,7 +1541,7 @@ func (h *Handler) syncAccountOnce(account *UpstreamAccount) error {
 	account.Data["last_remote_checked_at"] = checkedAt
 	account.Data["last_remote_check_error_at"] = nil
 	account.Data["last_remote_check_event"] = "sync_accounts_and_quota"
-	account.Data["image_quota_sync_required"] = false
+	account.Data["image_quota_sync_required"] = quotaSyncRequired && !quotaKnown
 	return h.store.updateUpstreamAccount(account.ManagementID, account.AccessToken, account.RefreshToken, account.Data)
 }
 func chatGPTBase(account UpstreamAccount) string {
