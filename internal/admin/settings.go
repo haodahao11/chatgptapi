@@ -690,6 +690,8 @@ func (h *Handler) serveCleanupPreview(w http.ResponseWriter, r *http.Request) {
 		removedInvalid, removedRate := 0, 0
 		removeInvalid := effective["auto_remove_invalid_accounts"] == true
 		removeRate := effective["auto_remove_rate_limited_accounts"] == true
+		if !removeInvalid { invalid = 0 }
+		if !removeRate { rate = 0 }
 		if strings.HasSuffix(r.URL.Path, "/run") {
 			if value, ok := body["auto_remove_invalid_accounts"].(bool); ok {
 				removeInvalid = value
@@ -703,7 +705,7 @@ func (h *Handler) serveCleanupPreview(w http.ResponseWriter, r *http.Request) {
 			}
 			err := h.store.ForEachUpstreamAccount(r.Context(), func(account UpstreamAccount) error {
 				category := textValue(h.store.accountProjection(account)["status_category"])
-				if category == "abnormal" && removeInvalid || category == "limited" && removeRate {
+				if category == "abnormal" && removeInvalid || category == "limited" && removeRate && !isTimedImageRateLimit(account.Data) {
 					removeIDs = append(removeIDs, struct {
 						id       string
 						category string

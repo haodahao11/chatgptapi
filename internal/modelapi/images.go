@@ -23,6 +23,24 @@ import (
 	"chatgptapi/internal/logging"
 )
 
+type imageResponseDeliveryError struct{ err error }
+
+func (e imageResponseDeliveryError) Error() string { return e.err.Error() }
+func (e imageResponseDeliveryError) Unwrap() error { return e.err }
+
+type imageResponseDeliveryWriter struct{ http.ResponseWriter }
+
+func (w imageResponseDeliveryWriter) Write(data []byte) (int, error) {
+	written, err := w.ResponseWriter.Write(data)
+	if err != nil {
+		return written, imageResponseDeliveryError{err: err}
+	}
+	if written != len(data) {
+		return written, imageResponseDeliveryError{err: io.ErrShortWrite}
+	}
+	return written, nil
+}
+
 func (h *Handler) serveImageGenerations(w http.ResponseWriter, r *http.Request) {
 	h.handleImageRequest(w, r, false)
 }
@@ -42,10 +60,15 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 		writeError(w, status, authMessage)
 		return
 	}
+	contentType := r.Header.Get("Content-Type")
+	mediaType, params, parseErr := mime.ParseMediaType(contentType)
 	limit := int64(32 << 20)
 	if edit {
 		// 图片与 mask 各允许 100 MiB，另留 multipart 头尾开销。
 		limit = 224 << 20
+		if mediaType == "application/json" {
+			limit = 2 << 20
+		}
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	var body []byte
@@ -59,9 +82,7 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 	responseFormat := "b64_json"
 	size := ""
 	stream := false
-	contentType := r.Header.Get("Content-Type")
 	bodyFile := ""
-	mediaType, params, parseErr := mime.ParseMediaType(contentType)
 	if edit && mediaType == "multipart/form-data" {
 		if parseErr != nil || params["boundary"] == "" {
 			writeImageProtocolError(w, invalidImageInputError("multipart 请求无效"))
@@ -163,7 +184,12 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 		}
 		input, err = decodeProtocolPayload(r.Body)
 		if err != nil {
-			writeImageProtocolError(w, invalidImageInputError("请求内容不是有效 JSON"))
+			var maxBytesErr *http.MaxBytesError
+			if edit && errors.As(err, &maxBytesErr) {
+				writeImageProtocolError(w, invalidImageInputError("JSON 图生图请求超过 2 MiB；不支持 Base64 图片，请改用 multipart/form-data 上传图片，或提供公开 HTTPS image_url"))
+			} else {
+				writeImageProtocolError(w, invalidImageInputError("请求内容不是有效 JSON"))
+			}
 			return
 		}
 		model = firstValue(input["model"], model)
@@ -193,6 +219,14 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 				writeImageProtocolError(w, err)
 				return
 			}
+			urls, err := imageEditHTTPSURLs(input)
+			if err != nil {
+				writeImageProtocolError(w, err)
+				return
+			}
+			prompt = appendImageURLsToPrompt(prompt, urls)
+			input["prompt"] = prompt
+			delete(input, "image_url")
 		}
 	}
 	model = strings.TrimSpace(model)
@@ -419,9 +453,19 @@ func (h *Handler) handleImageRequest(w http.ResponseWriter, r *http.Request, edi
 	if logOutcome == "failed" {
 		publicLogError = "未生成图片"
 	}
-	if err := writeCompleteImageResponse(w, response.Status, "application/json; charset=utf-8", processed); err != nil {
+	if err := writeCompleteImageResponse(imageResponseDeliveryWriter{ResponseWriter: w}, response.Status, "application/json; charset=utf-8", processed); err != nil {
 		releaseImageForwardTargets(targetReservations)
-		h.recordCallWithMeta(identity, target, endpoint, model, start, http.StatusBadGateway, "failed", err.Error(), prompt, "", images, callMeta)
+		var deliveryErr imageResponseDeliveryError
+		if errors.As(err, &deliveryErr) {
+			callMeta["error_code"] = "image_response_delivery_failed"
+			callMeta["failure_scope"] = "delivery"
+			callMeta["image_delivery_status"] = "failed"
+			callMeta["image_result_status"] = "success"
+			h.recordCallWithMeta(identity, target, endpoint, model, start, http.StatusBadGateway, "generated_but_delivery_failed", err.Error(), prompt, "", images, callMeta)
+		} else {
+			callMeta["error_code"] = "image_response_write_failed"
+			h.recordCallWithMeta(identity, target, endpoint, model, start, http.StatusBadGateway, "failed", err.Error(), prompt, "", images, callMeta)
+		}
 		return
 	}
 	if len(targetReservations) > 0 {
@@ -719,19 +763,32 @@ func (h *Handler) streamImageRequestByUnit(w http.ResponseWriter, r *http.Reques
 		if encodeErr != nil {
 			return encodeErr
 		}
-		if _, err := fmt.Fprintf(w, "event: image_generation.completed\ndata: %s\n\n", encoded); err != nil {
+		if _, err := fmt.Fprintf(imageResponseDeliveryWriter{ResponseWriter: w}, "event: image_generation.completed\ndata: %s\n\n", encoded); err != nil {
 			return err
 		}
 		return nil
 	})
 	if streamErr != nil {
 		releaseImageForwardTargets(targetReservations)
-		h.recordCallWithMeta(identity, target, endpoint, model, start, http.StatusBadGateway, "failed", streamErr.Error(), prompt, "", images, callMeta)
+		var deliveryErr imageResponseDeliveryError
+		if errors.As(streamErr, &deliveryErr) {
+			callMeta["error_code"] = "image_response_delivery_failed"
+			callMeta["failure_scope"] = "delivery"
+			callMeta["image_delivery_status"] = "failed"
+			callMeta["image_result_status"] = "success"
+			h.recordCallWithMeta(identity, target, endpoint, model, start, http.StatusBadGateway, "generated_but_delivery_failed", streamErr.Error(), prompt, "", images, callMeta)
+		} else {
+			h.recordCallWithMeta(identity, target, endpoint, model, start, http.StatusBadGateway, "failed", streamErr.Error(), prompt, "", images, callMeta)
+		}
 		return
 	}
-	if _, err := fmt.Fprint(w, "data: [DONE]\n\n"); err != nil {
+	if _, err := fmt.Fprint(imageResponseDeliveryWriter{ResponseWriter: w}, "data: [DONE]\n\n"); err != nil {
 		releaseImageForwardTargets(targetReservations)
-		h.recordCallWithMeta(identity, target, endpoint, model, start, http.StatusBadGateway, "failed", err.Error(), prompt, "", images, callMeta)
+		callMeta["error_code"] = "image_response_delivery_failed"
+		callMeta["failure_scope"] = "delivery"
+		callMeta["image_delivery_status"] = "failed"
+		callMeta["image_result_status"] = "success"
+		h.recordCallWithMeta(identity, target, endpoint, model, start, http.StatusBadGateway, "generated_but_delivery_failed", err.Error(), prompt, "", images, callMeta)
 		return
 	}
 	if flusher != nil {

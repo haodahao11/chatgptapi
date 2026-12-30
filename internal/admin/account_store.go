@@ -228,6 +228,19 @@ func AccountBool(data map[string]any, key string, fallback bool) bool {
 	return accountBool(data, key, fallback)
 }
 
+// AccountImageQuotaEligible 保留未知额度账号的调度资格，只排除已确认额度为零的账号。
+func AccountImageQuotaEligible(data map[string]any) bool {
+	quota := accountInt(data, "quota", 0)
+	unknown := accountBool(data, "image_quota_unknown", true)
+	if _, exists := data["image_quota_unknown"]; !exists && quota > 0 {
+		unknown = false
+	}
+	if unknown && quota <= 0 && accountText(data, "last_quota_estimated_empty_at") != "" {
+		unknown = false
+	}
+	return unknown || quota > 0
+}
+
 func accountBool(data map[string]any, key string, fallback bool) bool {
 	// SQLite json_set 可能把布尔值读回为 0/1 数字，导入数据也可能使用字符串。
 	// 统一兼容这些表示，避免 image_quota_unknown=0 被误判为未知。

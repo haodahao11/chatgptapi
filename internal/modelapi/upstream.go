@@ -153,11 +153,14 @@ func (h *Handler) upstreamTargetsWithContext(ctx context.Context, image bool) []
 				if admin.AccountCooldownUntil(account.Data) > time.Now().Unix() {
 					continue
 				}
-				if admin.AccountBool(account.Data, "image_quota_sync_required", false) {
+				if image && admin.AccountBool(account.Data, "image_quota_sync_required", false) {
 					continue
 				}
 			}
 			if admin.AccountCooldownUntil(account.Data) > time.Now().Unix() {
+				continue
+			}
+			if image && !admin.AccountImageQuotaEligible(account.Data) {
 				continue
 			}
 			accountBase := strings.TrimSpace(fmt.Sprint(account.Data["base_url"]))
@@ -479,7 +482,7 @@ func (h *Handler) forwardWithFailoverTrackedLimit(ctx context.Context, method, p
 			}
 			requestBody := body
 			requestContentType := contentType
-			if path == "/images/edits" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "application/json") {
+			if path == "/images/edits" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "application/json") && imageEditJSONHasEmbeddedImage(body) {
 				converted, convertedType, convertErr := buildOpenAICompatibleImageEditMultipart(ctx, target, body)
 				if convertErr != nil {
 					release()
@@ -525,7 +528,7 @@ func (h *Handler) forwardWithFailoverTrackedLimit(ctx context.Context, method, p
 			}
 			detail := string(response.Body)
 			failureCode := ""
-			if image && response.Status == http.StatusTooManyRequests && isImageQuotaExhaustedResponse(detail) {
+			if image && isImageQuotaExhaustedResponse(detail) {
 				failureCode = "image_quota_exhausted"
 			}
 			h.recordTargetResult(target, false, response.Status, detail, failureCode)
@@ -657,26 +660,7 @@ func imageTargetHasNoUsableQuota(target upstreamTarget) bool {
 	if target.Account == nil {
 		return false
 	}
-	if admin.AccountBool(target.Account.Data, "image_quota_sync_required", false) {
-		return true
-	}
-	// SQLite 的 json_set 可能把布尔值读回为 0/1 数字，必须统一兼容，
-	// 否则未知额度账号会被误判为 quota=0 并提前排除。
-	if admin.AccountBool(target.Account.Data, "image_quota_unknown", false) {
-		return false
-	}
-	quota := 0
-	switch value := target.Account.Data["quota"].(type) {
-	case int:
-		quota = value
-	case int64:
-		quota = int(value)
-	case float64:
-		quota = int(value)
-	case string:
-		quota, _ = strconv.Atoi(strings.TrimSpace(value))
-	}
-	return quota <= 0
+	return !admin.AccountImageQuotaEligible(target.Account.Data)
 }
 
 func (h *Handler) limitTargetAttempts(targets []upstreamTarget, image bool) []upstreamTarget {
@@ -915,7 +899,7 @@ func (h *Handler) forwardImageEditFileTrackedLimit(ctx context.Context, path, bo
 			}
 		detail := string(response.Body)
 		failureCode := ""
-		if response.Status == http.StatusTooManyRequests && isImageQuotaExhaustedResponse(detail) {
+		if isImageQuotaExhaustedResponse(detail) {
 			failureCode = "image_quota_exhausted"
 		}
 		h.recordTargetResult(target, false, response.Status, detail, failureCode)
@@ -1874,7 +1858,7 @@ func (h *Handler) recordCallWithMeta(identity requestIdentity, target upstreamTa
 		if conversationID == "<nil>" {
 			conversationID = ""
 		}
-		for _, key := range []string{"request_meta", "request_shape", "metrics", "perf", "monitor", "events", "step_states", "image_results", "result_images", "error_code", "image_result_status", "attempts", "attempt_count", "switch_count"} {
+		for _, key := range []string{"request_meta", "request_shape", "metrics", "perf", "monitor", "events", "step_states", "image_results", "result_images", "error_code", "failure_scope", "image_delivery_status", "image_result_status", "attempts", "attempt_count", "switch_count"} {
 			if value, exists := meta[key]; exists {
 				recordMeta[key] = value
 			}
@@ -1984,7 +1968,7 @@ func logSummaryText(business, outcome string) string {
 	if prefix == "" {
 		prefix = "调用"
 	}
-	suffix := map[string]string{"success": "调用完成", "failed": "调用失败", "partial_success": "部分完成", "rate_limited": "触发限流", "text_review": "返回文本", "client_canceled": "调用已取消"}[outcome]
+	suffix := map[string]string{"success": "调用完成", "failed": "调用失败", "partial_success": "部分完成", "rate_limited": "触发限流", "text_review": "返回文本", "client_canceled": "调用已取消", "generated_but_delivery_failed": "已生成但响应交付失败"}[outcome]
 	if suffix == "" {
 		suffix = "调用完成"
 	}
@@ -1999,6 +1983,7 @@ func (h *Handler) forwardChatGPTImageEdit(ctx context.Context, target upstreamTa
 	images := []imageEditInput{}
 	defer func() { cleanupImageEditInputs(images) }()
 	mediaType, params, _ := mime.ParseMediaType(contentType)
+	jsonPromptOnly := mediaType == "application/json"
 	if mediaType == "multipart/form-data" && strings.TrimSpace(params["boundary"]) != "" {
 		reader := multipart.NewReader(body, params["boundary"])
 		var err error
@@ -2047,15 +2032,15 @@ func (h *Handler) forwardChatGPTImageEdit(ctx context.Context, target upstreamTa
 		if err := validateImageInputList(masks); err != nil {
 			return upstreamResponse{}, err
 		}
-		if len(images) == 0 {
-			return upstreamResponse{}, invalidImageInputError("image file or image_url is required")
-		}
 		images, err = compositeImageEditInputs(images, masks)
 		if err != nil {
 			return upstreamResponse{}, err
 		}
+		// Base64 JSON 解析和图片落盘完成后，尽早释放原始 JSON 与解码对象。
+		payload = nil
+		encodedBody = nil
 	}
-	if len(images) == 0 {
+	if len(images) == 0 && !jsonPromptOnly {
 		return upstreamResponse{}, invalidImageInputError("image file or image_url is required")
 	}
 	prompt := strings.TrimSpace(fields["prompt"])
@@ -2079,12 +2064,20 @@ func (h *Handler) forwardChatGPTImageEdit(ctx context.Context, target upstreamTa
 	references := make([]chatgpt.UploadedFile, 0, len(images))
 	inputImageTokens := 0
 	for _, image := range images {
-		data, readErr := image.readBytes()
-		if readErr != nil {
-			return upstreamResponse{}, invalidImageInputError("图片输入读取失败")
+		var uploaded chatgpt.UploadedFile
+		var err error
+		if image.path != "" {
+			inputImageTokens += imageInputFileTokens(image.path)
+			uploaded, err = target.ChatGPT.UploadImageFile(ctx, image.path, image.filename, image.mimeType)
+		} else {
+			data, readErr := image.readBytes()
+			if readErr != nil {
+				return upstreamResponse{}, invalidImageInputError("图片输入读取失败")
+			}
+			inputImageTokens += imageInputDataTokens(data)
+			uploaded, err = target.ChatGPT.UploadImage(ctx, data, image.filename)
+			data = nil
 		}
-		inputImageTokens += imageInputDataTokens(data)
-		uploaded, err := target.ChatGPT.UploadImage(ctx, data, image.filename)
 		if err != nil {
 			return upstreamResponse{}, err
 		}

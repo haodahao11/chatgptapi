@@ -20,6 +20,14 @@ import (
 
 const maxProtocolRequestBytes = 32 << 20
 
+func copySafeUpstreamResponseHeaders(destination, source http.Header) {
+	for _, name := range []string{"Content-Type", "Cache-Control", "Content-Language", "Retry-After", "Vary", "X-Accel-Buffering"} {
+		for _, value := range source.Values(name) {
+			destination.Add(name, value)
+		}
+	}
+}
+
 func decodeProtocolPayload(body io.Reader) (map[string]any, error) {
 	decoder := json.NewDecoder(body)
 	var payload map[string]any
@@ -506,7 +514,7 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 						h.recordCallWithMeta(identity, target, "/v1"+path, model, start, statusCode, outcome, message, requestText, "", nil, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), 0))
 						lastErr = imageErr
 						if statusCode == http.StatusBadRequest {
-							writeJSON(w, statusCode, map[string]any{"error": map[string]any{"message": message, "type": "invalid_request_error", "param": nil, "code": errorCode}})
+							writeImageProtocolError(w, imageErr)
 							return 0, quotaFinalized
 						}
 						continue
@@ -627,9 +635,7 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 					h.releaseImageTargetQuota(target)
 					continue
 				}
-				for key, values := range bufferedResponse.Header() {
-					w.Header()[key] = append([]string(nil), values...)
-				}
+				copySafeUpstreamResponseHeaders(w.Header(), bufferedResponse.Header())
 				statusCode := bufferedResponse.Code
 				if statusCode == 0 {
 					statusCode = http.StatusOK
@@ -749,7 +755,7 @@ func (h *Handler) streamForward(w http.ResponseWriter, r *http.Request, identity
 					}
 					h.recordCallWithMeta(identity, target, "/v1"+path, model, start, response.StatusCode, outcome, message, requestText, string(detail), nil, imageStreamCallMeta(imageOptions, imageOptions.requestedCount(), 0))
 					if policyFailure {
-						writeError(w, response.StatusCode, message)
+						writeError(w, response.StatusCode, "请求未通过内容审核，请调整内容后重试。")
 						return 0, quotaFinalized
 					}
 					break

@@ -384,7 +384,7 @@ func (h *Handler) serveSearch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		start := time.Now()
-		responseBody := map[string]any{"conversation_id": result.ConversationID, "status": result.Status, "answer": result.Answer, "sources": result.Sources, "image_groups": result.ImageGroups, "assistant_message_id": result.AssistantMessageID, "create_time": int64(result.CreateTime), "_account_email": chatGPTTarget.Email}
+		responseBody := map[string]any{"conversation_id": result.ConversationID, "status": result.Status, "answer": result.Answer, "sources": result.Sources, "image_groups": result.ImageGroups, "assistant_message_id": result.AssistantMessageID, "create_time": int64(result.CreateTime)}
 		if err := writeCompleteJSONResponse(w, http.StatusOK, responseBody); err != nil {
 			h.recordCall(identity, *chatGPTTarget, "/v1/search", "gpt-5-5", start, http.StatusBadGateway, "failed", err.Error(), input.Prompt, "", nil)
 			return
@@ -421,7 +421,7 @@ func (h *Handler) serveSearch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	responseBody := map[string]any{"conversation_id": "search_" + fmt.Sprint(time.Now().UnixNano()), "status": "finished_successfully", "answer": answer, "sources": sources, "image_groups": []any{}, "assistant_message_id": "msg_" + fmt.Sprint(time.Now().UnixNano()), "create_time": time.Now().Unix(), "_account_email": target.Email}
+	responseBody := map[string]any{"conversation_id": "search_" + fmt.Sprint(time.Now().UnixNano()), "status": "finished_successfully", "answer": answer, "sources": sources, "image_groups": []any{}, "assistant_message_id": "msg_" + fmt.Sprint(time.Now().UnixNano()), "create_time": time.Now().Unix()}
 	if err := writeCompleteJSONResponse(w, http.StatusOK, responseBody); err != nil {
 		h.recordCall(identity, target, "/v1/search", "auto", start, http.StatusBadGateway, "failed", err.Error(), input.Prompt, "", nil)
 		return

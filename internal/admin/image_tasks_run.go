@@ -431,8 +431,6 @@ type taskImageInput struct {
 	mimeType string
 }
 
-const taskImageMemoryLimit = 1 << 20
-
 func newTaskImageInput(data []byte, filename, mimeType string) (taskImageInput, error) {
 	if strings.TrimSpace(filename) == "" {
 		filename = "image.png"
@@ -441,10 +439,6 @@ func newTaskImageInput(data []byte, filename, mimeType string) (taskImageInput, 
 		mimeType = "image/png"
 	}
 	item := taskImageInput{filename: filename, mimeType: mimeType, size: int64(len(data))}
-	if len(data) <= taskImageMemoryLimit {
-		item.data = data
-		return item, nil
-	}
 	temporary, err := os.CreateTemp("", "chatgpt2api-task-image-*")
 	if err != nil {
 		return taskImageInput{}, err
@@ -499,7 +493,6 @@ func cleanupTaskImageInputs(items []taskImageInput) {
 }
 
 func readTaskImageInput(part *multipart.Part, filename, mimeType string) (taskImageInput, error) {
-	var buffer bytes.Buffer
 	var file *os.File
 	var tempPath string
 	total := 0
@@ -522,7 +515,7 @@ func readTaskImageInput(part *multipart.Part, filename, mimeType string) (taskIm
 				cleanup()
 				return taskImageInput{}, errors.New("参考图过大，请压缩在 10MB 以内再使用")
 			}
-			if file == nil && total > taskImageMemoryLimit {
+			if file == nil {
 				temporary, createErr := os.CreateTemp("", "chatgpt2api-task-image-*")
 				if createErr != nil {
 					cleanup()
@@ -530,21 +523,12 @@ func readTaskImageInput(part *multipart.Part, filename, mimeType string) (taskIm
 				}
 				file = temporary
 				tempPath = temporary.Name()
-				if buffer.Len() > 0 {
-					if _, writeErr := file.Write(buffer.Bytes()); writeErr != nil {
-						cleanup()
-						return taskImageInput{}, writeErr
-					}
-					buffer.Reset()
-				}
 			}
 			if file != nil {
 				if _, writeErr := file.Write(chunk[:count]); writeErr != nil {
 					cleanup()
 					return taskImageInput{}, writeErr
 				}
-			} else {
-				_, _ = buffer.Write(chunk[:count])
 			}
 		}
 		if err == io.EOF {
@@ -567,7 +551,7 @@ func readTaskImageInput(part *multipart.Part, filename, mimeType string) (taskIm
 		file = nil
 		return taskImageInput{path: tempPath, size: int64(total), filename: filename, mimeType: mimeType}, nil
 	}
-	return newTaskImageInput(buffer.Bytes(), filename, mimeType)
+	return taskImageInput{}, errors.New("图片附件读取失败")
 }
 
 func taskImagePNGFilename(name string) string {
@@ -768,7 +752,7 @@ func uploadTaskEditImages(ctx context.Context, client *chatgpt.Client, bodyFile,
 		var file chatgpt.UploadedFile
 		var uploadErr error
 		if image.path != "" {
-			// 大图片直接从临时文件流式上传，避免每次切换账号时把整张图片读入内存。
+			// 参考图从临时文件流式上传，避免把整张图片读入内存。
 			file, uploadErr = client.UploadImageFile(ctx, image.path, image.filename, image.mimeType)
 		} else {
 			data, readErr := image.readBytes()
@@ -817,16 +801,20 @@ func (h *Handler) imageUpstreamTargets() []imageUpstreamTarget {
 		groupPriorities[group.ID] = group.Priority
 	}
 	for _, account := range accounts {
-		if status := accountText(account.Data, "status"); status == "禁用" || status == "异常" {
+		status := accountText(account.Data, "status")
+		if status == "禁用" || status == "异常" {
 			continue
 		}
 		if account.Data["enabled"] == false {
 			continue
 		}
+		if status == "限流" && accountBool(account.Data, "image_quota_sync_required", false) {
+			continue
+		}
 		if AccountCooldownUntil(account.Data) > time.Now().Unix() {
 			continue
 		}
-		if accountBool(account.Data, "image_quota_sync_required", false) {
+		if !AccountImageQuotaEligible(account.Data) {
 			continue
 		}
 		base := upstreamOpenAIBase(account)

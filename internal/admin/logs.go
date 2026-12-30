@@ -261,6 +261,8 @@ func ensureCallProjection(data map[string]any) {
 		statusLabel, statusTone = "文本", "warning"
 	case "client_canceled":
 		statusLabel, statusTone = "客户端取消", "muted"
+	case "generated_but_delivery_failed":
+		statusLabel, statusTone = "生成成功，响应交付失败", "warning"
 	case "partial_success":
 		statusLabel, statusTone = "部分成功", "warning"
 	case "running":
@@ -492,6 +494,12 @@ func logResultText(data map[string]any, outcome, business string, requested, suc
 	if outcome == "client_canceled" {
 		return "客户端已取消"
 	}
+	if outcome == "generated_but_delivery_failed" {
+		if publicError != "" {
+			return "图片已生成，响应交付失败：" + publicError
+		}
+		return "图片已生成，响应交付失败"
+	}
 	if outcome == "failed" || outcome == "rate_limited" || outcome == "error" || outcome == "fail" {
 		if publicError != "" {
 			return publicError
@@ -534,7 +542,7 @@ func logResultText(data map[string]any, outcome, business string, requested, suc
 }
 
 func logResultDiagnostics(data map[string]any, outcome string) string {
-	if outcome != "failed" && outcome != "rate_limited" && outcome != "error" && outcome != "fail" {
+	if outcome != "failed" && outcome != "rate_limited" && outcome != "error" && outcome != "fail" && outcome != "generated_but_delivery_failed" {
 		return ""
 	}
 	parts := make([]string, 0, 2)
@@ -1593,7 +1601,7 @@ func attemptStatusPresentation(outcome string) (string, string) {
 func attemptResultStatus(attempt map[string]any, outcome string) string {
 	failureScope := strings.ToLower(textValue(attempt["failure_scope"]))
 	errorCode := strings.ToLower(fallbackText(textValue(attempt["error_code"]), textValue(attempt["failure_code"])))
-	if failureScope == "delivery" || (failureScope == "" && errorCode == "image_download_failed") {
+	if failureScope == "delivery" || errorCode == "image_response_delivery_failed" || (failureScope == "" && errorCode == "image_download_failed") {
 		return "generated_but_delivery_failed"
 	}
 	if outcome == "success" {
@@ -2641,7 +2649,9 @@ func (s *Store) accountCleanupCandidates() (int, int, error) {
 		case "abnormal":
 			invalid++
 		case "limited":
-			rate++
+			if !isTimedImageRateLimit(item.Data) {
+				rate++
+			}
 		}
 		return nil
 	})

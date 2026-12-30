@@ -659,7 +659,11 @@ func (h *Handler) authenticate(r *http.Request, kind string) (requestIdentity, i
 	return requestIdentity{}, http.StatusUnauthorized, false, "unauthorized"
 }
 func writeError(w http.ResponseWriter, status int, message string) {
-	message = admin.SanitizeDiagnosticText(message)
+	if status == http.StatusConflict || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError {
+		message = publicProtocolErrorMessage(status, "", message, nil)
+	} else {
+		message = admin.SanitizeDiagnosticText(message)
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": message, "type": "invalid_request_error", "param": nil, "code": nil}})

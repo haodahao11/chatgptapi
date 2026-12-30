@@ -26,7 +26,6 @@ const (
 	maxImageInputBytes    = 10 << 20
 	maxTotalImageBytes    = 100 << 20
 	maxImageReferenceSize = 10 << 20
-	imageInputMemoryLimit = 1 << 20
 )
 
 var (
@@ -52,10 +51,6 @@ func newImageEditInput(data []byte, filename, mimeType string) (imageEditInput, 
 		mimeType = "image/png"
 	}
 	item := imageEditInput{filename: filename, mimeType: mimeType, size: int64(len(data))}
-	if len(data) <= imageInputMemoryLimit {
-		item.data = data
-		return item, nil
-	}
 	temporary, err := os.CreateTemp("", "chatgpt2api-image-input-*")
 	if err != nil {
 		return imageEditInput{}, err
@@ -104,7 +99,7 @@ func (item *imageEditInput) cleanup() {
 }
 
 func spoolImageEditInput(item imageEditInput) (imageEditInput, error) {
-	if item.path != "" || len(item.data) <= imageInputMemoryLimit {
+	if item.path != "" {
 		if item.size == 0 {
 			item.size = int64(len(item.data))
 		}
@@ -474,7 +469,6 @@ func compositeImageEditInputs(images, masks []imageEditInput) ([]imageEditInput,
 }
 
 func readMultipartImageInput(part *multipart.Part, filename, mimeType string) (imageEditInput, error) {
-	var buffer bytes.Buffer
 	var file *os.File
 	var tempPath string
 	total := 0
@@ -497,7 +491,7 @@ func readMultipartImageInput(part *multipart.Part, filename, mimeType string) (i
 				cleanup()
 				return imageEditInput{}, invalidImageInputError("参考图过大，请压缩在 10MB 以内再使用")
 			}
-			if file == nil && total > imageInputMemoryLimit {
+			if file == nil {
 				temporary, createErr := os.CreateTemp("", "chatgpt2api-image-input-*")
 				if createErr != nil {
 					cleanup()
@@ -505,21 +499,12 @@ func readMultipartImageInput(part *multipart.Part, filename, mimeType string) (i
 				}
 				file = temporary
 				tempPath = temporary.Name()
-				if buffer.Len() > 0 {
-					if _, writeErr := file.Write(buffer.Bytes()); writeErr != nil {
-						cleanup()
-						return imageEditInput{}, writeErr
-					}
-					buffer.Reset()
-				}
 			}
 			if file != nil {
 				if _, writeErr := file.Write(chunk[:count]); writeErr != nil {
 					cleanup()
 					return imageEditInput{}, writeErr
 				}
-			} else {
-				_, _ = buffer.Write(chunk[:count])
 			}
 		}
 		if err == io.EOF {
@@ -542,7 +527,7 @@ func readMultipartImageInput(part *multipart.Part, filename, mimeType string) (i
 		file = nil
 		return imageEditInput{path: tempPath, size: int64(total), filename: filename, mimeType: mimeType}, nil
 	}
-	return newImageEditInput(buffer.Bytes(), filename, mimeType)
+	return imageEditInput{}, invalidImageInputError("image file is empty")
 }
 
 func parseImageFieldValue(ctx context.Context, target upstreamTarget, value string, defaultName string) ([]imageEditInput, error) {
@@ -951,31 +936,81 @@ func buildOpenAICompatibleImageEditMultipart(ctx context.Context, target upstrea
 	return buffer.Bytes(), writer.FormDataContentType(), nil
 }
 
+const imageBase64JSONError = "JSON 图生图不支持 Base64 或内嵌图片数据，请改用 multipart/form-data 上传图片文件，或在 image_url 中提供公开 HTTPS 图片链接"
+const imageURLHTTPSRequiredError = "image_url 只接受公开 HTTPS 图片链接；Base64 或 data:image 不支持，请改用 multipart/form-data 上传图片文件"
+
 func validateImageEditJSONPayload(payload map[string]any) error {
-	imageSizes := []int{}
-	for _, key := range []string{"images", "image", "image_url"} {
-		if value, ok := payload[key]; ok {
-			sizes, err := validateImageSourceShape(value)
-			if err != nil {
-				return err
+	for _, key := range []string{"image", "images", "mask", "base64", "b64_json", "base64_images", "image_base64"} {
+		if value, ok := payload[key]; ok && value != nil {
+			return invalidImageInputError(imageBase64JSONError)
+		}
+	}
+	_, err := imageEditHTTPSURLs(payload)
+	return err
+}
+
+func imageEditHTTPSURLs(payload map[string]any) ([]string, error) {
+	value, ok := payload["image_url"]
+	if !ok || value == nil {
+		return nil, invalidImageInputError("请在 image_url 中提供公开 HTTPS 图片链接，或改用 multipart/form-data 上传图片文件")
+	}
+	urls := []string{}
+	var collect func(any) error
+	collect = func(current any) error {
+		switch item := current.(type) {
+		case string:
+			link := strings.TrimSpace(item)
+			parsed, err := validateImageReferenceURL(link)
+			if err != nil || parsed.Scheme != "https" {
+				return invalidImageInputError(imageURLHTTPSRequiredError)
 			}
-			imageSizes = append(imageSizes, sizes...)
+			urls = append(urls, link)
+			if len(urls) > maxImageInputs {
+				return invalidImageInputError(fmt.Sprintf("最多支持 %d 张参考图", maxImageInputs))
+			}
+			return nil
+		case []any:
+			for _, child := range item {
+				if err := collect(child); err != nil {
+					return err
+				}
+			}
+			return nil
+		case map[string]any:
+			urlValue, exists := item["url"]
+			if !exists {
+				return invalidImageInputError(imageBase64JSONError)
+			}
+			return collect(urlValue)
+		default:
+			return invalidImageInputError(imageBase64JSONError)
 		}
 	}
-	if err := validateImageSizes(imageSizes, "image"); err != nil {
-		return err
+	if err := collect(value); err != nil {
+		return nil, err
 	}
-	if len(imageSizes) == 0 {
-		return invalidImageInputError("image file or image_url is required")
+	if len(urls) == 0 {
+		return nil, invalidImageInputError("请在 image_url 中提供公开 HTTPS 图片链接，或改用 multipart/form-data 上传图片文件")
 	}
-	if value, ok := payload["mask"]; ok {
-		sizes, err := validateImageSourceShape(value)
-		if err != nil {
-			return err
+	return urls, nil
+}
+
+func appendImageURLsToPrompt(prompt string, urls []string) string {
+	if len(urls) == 0 {
+		return strings.TrimSpace(prompt)
+	}
+	return strings.TrimSpace(prompt) + "\n\n参考图片 URL：\n" + strings.Join(urls, "\n")
+}
+
+func imageEditJSONHasEmbeddedImage(body []byte) bool {
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return true
+	}
+	for _, key := range []string{"image", "images", "image_url", "mask"} {
+		if raw, ok := payload[key]; ok && len(bytes.TrimSpace(raw)) > 0 && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return true
 		}
-		if err := validateImageSizes(sizes, "mask"); err != nil {
-			return err
-		}
 	}
-	return nil
+	return false
 }

@@ -11,6 +11,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"math"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -359,6 +360,19 @@ func imageInputDataTokens(data []byte) int {
 		return 0
 	}
 	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || config.Width <= 0 || config.Height <= 0 {
+		return 0
+	}
+	return countImageInputTokens(config.Width, config.Height, "auto")
+}
+
+func imageInputFileTokens(path string) int {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer file.Close()
+	config, _, err := image.DecodeConfig(file)
 	if err != nil || config.Width <= 0 || config.Height <= 0 {
 		return 0
 	}

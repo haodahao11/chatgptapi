@@ -208,7 +208,7 @@ func (h *Handler) dashboardCallMetrics() (map[string]dashboardRange, int, int, i
 
 func (s *Store) dashboardCallAggregates(since time.Time) (map[string]dashboardRange, int, int, int, error) {
 	var total, success, failed int
-	if err := s.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN outcome IN ('success','partial_success') THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN COALESCE(outcome,'') NOT IN ('success','partial_success','text_review','client_canceled') THEN 1 ELSE 0 END),0) FROM call_record_projection`).Scan(&total, &success, &failed); err != nil {
+	if err := s.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN outcome IN ('success','partial_success') THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN COALESCE(outcome,'') NOT IN ('success','partial_success','text_review','client_canceled','generated_but_delivery_failed') THEN 1 ELSE 0 END),0) FROM call_record_projection`).Scan(&total, &success, &failed); err != nil {
 		return nil, 0, 0, 0, err
 	}
 	hourly := newDashboardRangeBuilder("24h", 24, "hour")
@@ -232,7 +232,7 @@ func (s *Store) dashboardCallAggregates(since time.Time) (map[string]dashboardRa
 		normalizedOutcome := outcome.String
 		if normalizedOutcome == "partial_success" {
 			normalizedOutcome = "success"
-		} else if normalizedOutcome == "text_review" {
+		} else if normalizedOutcome == "text_review" || normalizedOutcome == "generated_but_delivery_failed" {
 			normalizedOutcome = "excluded"
 		}
 		for _, builder := range []*dashboardRangeBuilder{hourly, daily, monthly} {
@@ -332,7 +332,7 @@ func buildDashboardRange(name string, count int, unit string, records []map[stri
 				modelDurationSum[model][index] += float64(duration)
 				modelDurationCount[model][index]++
 			}
-		} else if outcome != "excluded" && outcome != "client_canceled" {
+		} else if outcome != "excluded" && outcome != "client_canceled" && outcome != "generated_but_delivery_failed" {
 			bucket.FinalFailedCalls++
 			result.Totals.FinalFailed++
 		}
@@ -456,7 +456,7 @@ func (b *dashboardRangeBuilder) add(started time.Time, outcome, model string, du
 			b.modelDurationSum[model][index] += float64(duration)
 			b.modelDurationCount[model][index]++
 		}
-	} else if outcome != "excluded" && outcome != "client_canceled" {
+	} else if outcome != "excluded" && outcome != "client_canceled" && outcome != "generated_but_delivery_failed" {
 		bucket.FinalFailedCalls++
 		b.result.Totals.FinalFailed++
 	}

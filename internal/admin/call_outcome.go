@@ -18,6 +18,9 @@ func NormalizeCallOutcome(statusCode int, outcome, errorCode string) string {
 	if outcome == "client_canceled" || errorCode == "client_canceled" || statusCode == 499 {
 		return "client_canceled"
 	}
+	if outcome == "generated_but_delivery_failed" || errorCode == "image_response_delivery_failed" {
+		return "generated_but_delivery_failed"
+	}
 	if outcome == "text_review" {
 		return "text_review"
 	}

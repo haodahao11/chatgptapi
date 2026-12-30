@@ -27,15 +27,16 @@ func (s *Store) recordImageAccountFailure(accountID string, statusCode int, deta
 	if accountID == "" {
 		return nil
 	}
-	rateLimited := statusCode == 429 || isRateLimitedOutcomeCode(code)
-	if statusCode == 429 && code != "image_quota_exhausted" {
-		code = "rate_limited"
-	} else if code == "insufficient_quota" || code == "quota_exhausted" {
+	if code == "account_quota_exhausted" || code == "insufficient_quota" || code == "quota_exhausted" {
 		code = "image_quota_exhausted"
 	} else if code == "upstream_rate_limited" || code == "429" {
 		code = "rate_limited"
 	}
-	countFailure := shouldCountImageAccountFailure(statusCode, code, detail)
+	rateLimited := statusCode == 429 || isRateLimitedOutcomeCode(code)
+	if statusCode == 429 && code != "image_quota_exhausted" {
+		code = "rate_limited"
+	}
+	countFailure := shouldCountImageAccountFailure(statusCode, code, detail) || rateLimited || code == "image_quota_exhausted"
 	if !countFailure && !rateLimited {
 		return nil
 	}
@@ -183,9 +184,37 @@ func (s *Store) MarkAccountCooldown(accountID string, seconds int) {
 }
 
 // AccountCooldownUntil 返回账号冷却截止时间（unix 秒），未设置返回 0。
-var quotaResetTimeRe = regexp.MustCompile(`(今天|明天|后天)?\s*(\d{1,2})[:：](\d{2})`)
+var (
+	quotaResetTimeRe = regexp.MustCompile(`(今天|明天|后天)?\s*(\d{1,2})[:：](\d{2})`)
+	quotaResetDateTimeRe = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?`)
+	quotaResetEpochRe = regexp.MustCompile(`(?i)(?:reset(?:_at|s_at)?|restore(?:_at|s_at)?|恢复时间|重置时间)[^0-9]{0,16}(\d{10,13})\b`)
+)
 
 func parseQuotaResetTime(message string, now time.Time) (time.Time, bool) {
+	for _, value := range quotaResetDateTimeRe.FindAllString(message, -1) {
+		layouts := []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05.999999999Z0700", "2006-01-02T15:04Z07:00", "2006-01-02T15:04Z0700"}
+		for _, layout := range layouts {
+			if target, err := time.Parse(layout, value); err == nil && target.After(now) {
+				return target, true
+			}
+		}
+		for _, layout := range []string{"2006-01-02 15:04:05.999999999", "2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02T15:04:05", "2006-01-02T15:04"} {
+			if target, err := time.ParseInLocation(layout, value, beijingTime); err == nil && target.After(now) {
+				return target, true
+			}
+		}
+	}
+	if match := quotaResetEpochRe.FindStringSubmatch(message); len(match) == 2 {
+		if epoch, err := strconv.ParseInt(match[1], 10, 64); err == nil {
+			if epoch >= 1_000_000_000_000 {
+				epoch /= 1000
+			}
+			target := time.Unix(epoch, 0)
+			if target.After(now) {
+				return target, true
+			}
+		}
+	}
 	matches := quotaResetTimeRe.FindAllStringSubmatch(message, -1)
 	localNow := now.In(beijingTime)
 	for _, match := range matches {
@@ -250,4 +279,10 @@ func AccountCooldownUntil(data map[string]any) int64 {
 		return parsed
 	}
 	return 0
+}
+
+func isTimedImageRateLimit(data map[string]any) bool {
+	return accountText(data, "status") == "限流" &&
+		accountText(data, "last_remote_check_event") == "image_rate_limited" &&
+		accountNumericTimestamp(data, "restore_at") > 0
 }

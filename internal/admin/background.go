@@ -206,7 +206,7 @@ func (h *Handler) cleanupAutoRemoveAccounts() {
 	removeIDs := make([]string, 0)
 	err := h.store.ForEachUpstreamAccount(context.Background(), func(account UpstreamAccount) error {
 		status := accountText(account.Data, "status")
-		if status == "异常" && removeInvalid || status == "限流" && removeRate {
+		if status == "异常" && removeInvalid || status == "限流" && removeRate && !isTimedImageRateLimit(account.Data) {
 			removeIDs = append(removeIDs, account.ManagementID)
 		}
 		return nil

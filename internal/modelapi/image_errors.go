@@ -138,7 +138,7 @@ func textProtocolError(err error) (status int, errorType, code, message string) 
 func writeTextProtocolError(w http.ResponseWriter, err error) (int, string) {
 	status, errorType, code, message := textProtocolError(err)
 	writeJSON(w, status, map[string]any{"error": map[string]any{
-		"message": message,
+		"message": publicProtocolErrorMessage(status, code, message, err),
 		"type":    errorType,
 		"param":   nil,
 		"code":    code,
@@ -149,7 +149,7 @@ func writeTextProtocolError(w http.ResponseWriter, err error) (int, string) {
 func writeImageProtocolError(w http.ResponseWriter, err error) (int, string) {
 	status, errorType, code, message := imageProtocolError(err)
 	writeJSON(w, status, map[string]any{"error": map[string]any{
-		"message": message,
+		"message": publicProtocolErrorMessage(status, code, message, err),
 		"type":    errorType,
 		"param":   nil,
 		"code":    code,
@@ -160,7 +160,7 @@ func writeImageProtocolError(w http.ResponseWriter, err error) (int, string) {
 func writeTextProtocolErrorWithMessage(w http.ResponseWriter, err error, message string) (int, string) {
 	status, errorType, code, _ := textProtocolError(err)
 	writeJSON(w, status, map[string]any{"error": map[string]any{
-		"message": message,
+		"message": publicProtocolErrorMessage(status, code, message, err),
 		"type":    errorType,
 		"param":   nil,
 		"code":    code,
@@ -171,10 +171,65 @@ func writeTextProtocolErrorWithMessage(w http.ResponseWriter, err error, message
 func writeImageProtocolErrorWithMessage(w http.ResponseWriter, err error, message string) (int, string) {
 	status, errorType, code, _ := imageProtocolError(err)
 	writeJSON(w, status, map[string]any{"error": map[string]any{
-		"message": message,
+		"message": publicProtocolErrorMessage(status, code, message, err),
 		"type":    errorType,
 		"param":   nil,
 		"code":    code,
 	}})
 	return status, message
+}
+
+func publicProtocolErrorMessage(status int, code, message string, err error) string {
+	code = strings.ToLower(strings.TrimSpace(code))
+	detail := strings.ToLower(message)
+	if err != nil {
+		detail += " " + strings.ToLower(err.Error())
+	}
+	if code == "image_download_failed" && strings.Contains(detail, "所有 cf 图床 api 地址均上传失败") {
+		return "图片返回失败，请重试！"
+	}
+	switch code {
+	case "invalid_image_input":
+		return "图片输入无效，请检查图片格式和请求参数。"
+	case "unsupported_model", "unsupported_image_model":
+		return "不支持该模型！"
+	case "content_policy_violation", "moderation_blocked", "safety_blocked":
+		return "请求未通过内容审核，请调整内容后重试。"
+	case "upstream_text_reply":
+		return "上游未返回图片，请调整请求后重试。"
+	case "image_quota_exhausted", "insufficient_quota":
+		return "当前没有可用的图片额度，请稍后重试。"
+	case "account_quota_exhausted":
+		return "账号对话或文件上传额度已用尽，请稍后重试。"
+	case "upstream_rate_limited", "rate_limited", "rate_limit_error":
+		return "请求受限，请稍后重试。"
+	case "auth_invalid":
+		return "上游账号暂不可用，请稍后重试。"
+	case "no_available_account":
+		return "暂无可用账号，请稍后重试。"
+	case "client_canceled":
+		return "请求已取消。"
+	}
+	switch {
+	case status == http.StatusBadRequest:
+		return "请求参数无效，请检查请求内容。"
+	case status == http.StatusUnauthorized:
+		return "认证失败。"
+	case status == http.StatusForbidden:
+		return "请求未获授权。"
+	case status == http.StatusConflict:
+		return "请求状态冲突，请刷新后重试。"
+	case status == http.StatusTooManyRequests:
+		return "请求受限，请稍后重试。"
+	case status == http.StatusGatewayTimeout:
+		return "请求超时，请稍后重试。"
+	case status == http.StatusBadGateway:
+		return "上游服务暂不可用，请稍后重试。"
+	case status == http.StatusServiceUnavailable:
+		return "服务暂不可用，请稍后重试。"
+	case status >= http.StatusInternalServerError:
+		return "请求处理失败，请稍后重试。"
+	default:
+		return admin.SanitizeDiagnosticText(strings.TrimSpace(message))
+	}
 }

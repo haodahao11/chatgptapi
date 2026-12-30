@@ -1,6 +1,14 @@
 # ChatGPTAPI Go
 
-Current release **v3.3.88**. Account-list ordering now matches account-group priority and dispatch order, and SQLite numeric boolean values are handled correctly for unknown image quotas.
+Current release **v3.3.89**. This release improves image-quota scheduling, image-edit memory use, and public API error handling.
+
+## 3.3.89 release notes
+
+- Put accounts on cooldown when known image quota reaches zero. Unknown-quota accounts remain eligible until upstream exhaustion is confirmed, then wait for recovery synchronization.
+- Stream image-edit inputs to temporary files to reduce in-memory copies. JSON image edits accept public HTTPS image URLs, while image files use multipart uploads.
+- Record generated images whose response delivery failed separately from upstream generation failures, excluding them from failure statistics and the success-rate denominator.
+- Return a concise public message when every CF image-host upload endpoint fails while retaining detailed internal diagnostics.
+- Restrict forwarded upstream response headers and remove the upstream account email from search API responses.
 
 ## 3.3.88 release notes
 
